@@ -2,23 +2,32 @@ const assert = require('node:assert/strict');
 const { app, BrowserWindow, dialog } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
-const { mkdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, renameSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const root = process.env.WARDEN_SMOKE_ROOT;
 assert.ok(root, 'Run the smoke test with npm run smoke');
+const restart = process.env.WARDEN_SMOKE_RESTART === '1';
 const repo = join(root, 'demo-project');
-mkdirSync(repo);
-mkdirSync(join(root, 'profile'));
-app.setPath('userData', join(root, 'profile'));
+const subfolder = join(repo, 'src');
+const profile = join(root, 'profile');
+mkdirSync(profile, { recursive: true });
+app.setPath('userData', profile);
 app.commandLine.appendSwitch('disable-gpu');
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
-dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+let trustPrompts = 0;
+dialog.showMessageBox = async (_window, options) => {
+  if (options.buttons.includes('Trust and open')) trustPrompts++;
+  return { response: restart ? 0 : 1, checkboxChecked: false };
+};
 
 const command = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString();
-command('init', '-b', 'main');
-command('config', 'user.name', 'Smoke Test');
-command('config', 'user.email', 'smoke@example.test');
+if (!restart) {
+  mkdirSync(subfolder, { recursive: true });
+  command('init', '-b', 'main');
+  command('config', 'user.name', 'Smoke Test');
+  command('config', 'user.email', 'smoke@example.test');
+}
 
 require('../dist/main.cjs');
 
@@ -67,6 +76,21 @@ async function main() {
     if (details.level === 'error') process.stderr.write(details.message + '\n');
   });
   await watch("!!document.querySelector('.welcome') && !!window.warden", 'workspace UI and isolated preload');
+
+  if (restart) {
+    const open = path => run(`window.warden.open(${JSON.stringify(path)}, 'open')`);
+    const opened = await open(subfolder);
+    assert.equal(opened?.name, 'demo-project');
+    assert.equal(trustPrompts, 0, 'reopening a trusted repository after restart should not prompt');
+    await run(`window.warden.close(${JSON.stringify(opened.id)})`);
+    renameSync(join(repo, '.git'), join(root, 'old-git-dir'));
+    command('init', '-b', 'main');
+    assert.equal(await open(repo), undefined);
+    assert.equal(await open(repo), undefined);
+    assert.equal(trustPrompts, 2, 'a replacement repository should prompt until approved');
+    console.log('Electron smoke passed: repository trust across restart and replacement.');
+    return;
+  }
 
   const pixels = await run(String.raw`
     (() => {
@@ -140,6 +164,7 @@ async function main() {
 
   await run("document.querySelector('.welcome-actions button').click()");
   await watch("document.body.innerText.includes('demo-project') && document.body.innerText.includes('changed pixels')", 'staged image comparison');
+  assert.equal(trustPrompts, 1, 'opening a repository for the first time should prompt');
   assert.equal(await run("document.querySelectorAll('.image-panels canvas').length"), 3);
   await run("[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes('notes.txt')).click()");
   await watch("document.body.innerText.includes('Stage hunk')", 'unstaged text diff');

@@ -1,10 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { createServer } from 'node:net';
-import { chmod, copyFile, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import type { Action, Change, Comparison, Settings, Theme } from '../shared';
@@ -16,7 +16,8 @@ const repos = new Map<string, { tree: Worktree; stop(): void }>();
 const locks = new Map<string, Promise<unknown>>();
 const pending = new Map<string, (answer?: string) => void>();
 const themeValues: Theme[] = ['dark', 'light', 'system'];
-let settings: Settings = { recent: [], theme: 'dark' };
+type StoredSettings = Settings & { trustedRepositories: Record<string, string> };
+let settings: StoredSettings = { recent: [], theme: 'dark', trustedRepositories: {} };
 let environment: NodeJS.ProcessEnv = {};
 let window: BrowserWindow | undefined;
 let cleanupCredentials: (() => void) | undefined;
@@ -26,10 +27,11 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'warden', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
 } }]);
 
-function writeSettings() {
+function writeSettings(next = settings) {
   const target = settingsFile();
-  writeFileSync(target + '.tmp', JSON.stringify(settings, null, 2), { mode: 0o600 });
+  writeFileSync(target + '.tmp', JSON.stringify(next, null, 2), { mode: 0o600 });
   renameSync(target + '.tmp', target);
+  settings = next;
   return settings;
 }
 
@@ -144,6 +146,33 @@ async function installAskpass() {
   }
 }
 
+async function gitMarker(path: string) {
+  return lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+}
+
+async function repositoryIdentity(folder: string) {
+  const marker = await gitMarker(join(folder, '.git'));
+  if (!marker) return;
+  const { dev, ino, birthtimeNs, ctimeNs } = marker;
+  return [dev, ino, birthtimeNs, marker.isDirectory() ? 0n : ctimeNs].join(':');
+}
+
+async function findTrustedRepository(folder: string) {
+  // Check the nearest Git marker before running Git, including when a subfolder was selected.
+  for (let current = folder; ; current = dirname(current)) {
+    const identity = await repositoryIdentity(current);
+    if (identity) {
+      if (settings.trustedRepositories[current] === identity) return { path: current, identity };
+      return;
+    }
+    if (current === dirname(current)) return;
+    if (await gitMarker(join(current, 'HEAD')) &&
+      (await gitMarker(join(current, 'objects')) || await gitMarker(join(current, 'commondir')))) return;
+  }
+}
+
 async function openRepository(path: string, mode: 'open' | 'init' | 'clone', source?: string) {
   if (typeof path !== 'string' || !isAbsolute(path) || !['open', 'init', 'clone'].includes(mode)) {
     throw new Error('Choose a folder for the repository.');
@@ -153,10 +182,13 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
   if (mode === 'open' && existing) return existing.tree.repo;
   const url = source?.trim();
   if (mode === 'clone' && (!url || /^\s*-/.test(url) || /[\r\n\0]/.test(url))) throw new Error('Enter a valid Git remote URL or local path.');
-  const detail = folder + (mode === 'clone' ? '\nSource: ' + redact(url!) : '') +
-    '\n\nGit can invoke configured credential helpers, hooks, and filters. Continue only for a repository and source you trust.';
-  if (!(await confirm(mode === 'clone' ? 'Clone this repository?' : 'Trust this repository?', detail,
-    mode === 'clone' ? 'Clone and trust' : 'Trust and open'))) return;
+  const trusted = mode === 'open' ? await findTrustedRepository(folder) : undefined;
+  if (!trusted) {
+    const detail = folder + (mode === 'clone' ? '\nSource: ' + redact(url!) : '') +
+      '\n\nGit can invoke configured credential helpers, hooks, and filters. Git Warden will remember your approval for this repository.';
+    if (!(await confirm(mode === 'clone' ? 'Clone this repository?' : 'Trust this repository?', detail,
+      mode === 'clone' ? 'Clone and trust' : 'Trust and open'))) return;
+  }
   const client = git();
   if (mode === 'init') {
     await client.run(folder, ['init']);
@@ -166,9 +198,18 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
       { progress: message => send('progress', { message }) });
   }
   const tree = await client.open(folder);
+  const identity = await repositoryIdentity(tree.repo.path);
+  if (trusted && (trusted.path !== tree.repo.path || trusted.identity !== identity)) {
+    throw new Error('The repository changed while opening. Open it again to confirm trust.');
+  }
+  writeSettings({
+    ...settings,
+    trustedRepositories: !trusted && identity
+      ? { ...settings.trustedRepositories, [tree.repo.path]: identity }
+      : settings.trustedRepositories,
+    recent: [tree.repo.path, ...settings.recent.filter(item => item !== tree.repo.path)].slice(0, 12),
+  });
   if (!repos.has(tree.repo.id)) repos.set(tree.repo.id, { tree, stop: openWatch(tree) });
-  settings.recent = [tree.repo.path, ...settings.recent.filter(item => item !== tree.repo.path)].slice(0, 12);
-  writeSettings();
   return tree.repo;
 }
 
@@ -255,6 +296,10 @@ else void app.whenReady().then(async () => {
     const data = JSON.parse(readFileSync(settingsFile(), 'utf8'));
     settings = {
       recent: Array.isArray(data.recent) ? data.recent.filter((item: unknown) => typeof item === 'string') : [],
+      trustedRepositories: data.trustedRepositories && typeof data.trustedRepositories === 'object'
+        ? Object.fromEntries(Object.entries(data.trustedRepositories).filter(
+          (entry): entry is [string, string] => isAbsolute(entry[0]) && typeof entry[1] === 'string'))
+        : {},
       theme: themeValues.includes(data.theme) ? data.theme : 'dark',
       git: typeof data.git === 'string' && isAbsolute(data.git) ? data.git : undefined,
     };

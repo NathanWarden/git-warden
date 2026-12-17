@@ -11,7 +11,7 @@ npm ci
 npm start
 ```
 
-Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to change the theme or select a Git executable. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks.
+Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to change the theme or select a Git executable. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app.
 
 **Changes** shows staged, unstaged, untracked, and conflicted files. Select a file to review, stage, or unstage it. **History** shows the commit graph and provides revision comparisons. PNG, JPEG, WebP, GIF, and BMP have three synchronized image panels. Animated files use a first-frame preview. The image limit is 24 MiB per file and 16 megapixels per comparison. SVG uses the text view, and Git LFS pointers display their file type.
 
