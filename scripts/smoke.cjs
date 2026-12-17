@@ -8,13 +8,20 @@ const { join } = require('node:path');
 const root = process.env.WARDEN_SMOKE_ROOT;
 assert.ok(root, 'Run the smoke test with npm run smoke');
 const restart = process.env.WARDEN_SMOKE_RESTART === '1';
-const repo = join(root, 'demo-project');
+const repoName = 'David and His Mighty Men';
+const repo = join(root, repoName);
 const subfolder = join(repo, 'src');
+const activeName = 'Active repository';
+const missingName = 'Disconnected repository';
+const closedName = 'Closed repository';
+const missingRepo = join(root, missingName);
+const offlineRepo = join(root, 'offline');
 const profile = join(root, 'profile');
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.commandLine.appendSwitch('disable-gpu');
-dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
+let selectedDirectory = repo;
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selectedDirectory] });
 dialog.showMessageBox = async () => { throw new Error('Expected an in-app confirmation dialog.'); };
 
 const command = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString();
@@ -23,6 +30,10 @@ if (!restart) {
   command('init', '-b', 'main');
   command('config', 'user.name', 'Smoke Test');
   command('config', 'user.email', 'smoke@example.test');
+} else {
+  renameSync(join(repo, '.git'), join(root, 'old-git-dir'));
+  command('init', '-b', 'main');
+  renameSync(missingRepo, offlineRepo);
 }
 
 require('../dist/main.cjs');
@@ -89,6 +100,12 @@ async function main() {
   const confirmation = "document.querySelector('dialog[open]:has(.confirmation-detail)')";
   const waitForConfirmation = title => watch(`${confirmation}?.getAttribute('aria-label') === ${JSON.stringify(title)}`, title);
   const acceptConfirmation = () => run(`${confirmation}.querySelector('button.primary').click()`);
+  const tabButton = name => `[...document.querySelectorAll('.repo-tab-button')].find(button =>
+    button.querySelector('.repo-tab-name').textContent === ${JSON.stringify(name)})`;
+  const tabNames = "[...document.querySelectorAll('.repo-tab-name')].map(label => label.textContent)";
+  const selectTab = name => run(`${tabButton(name)}.click()`);
+  const activeTab = "document.querySelector('.repo-tab-button[aria-current=page] .repo-tab-name')?.textContent";
+  const retry = () => run("document.querySelector('[aria-label=\"Repository unavailable\"] .primary').click()");
   const pressKey = keyCode => {
     window.focus();
     window.webContents.focus();
@@ -99,25 +116,39 @@ async function main() {
   window.webContents.on('console-message', details => {
     if (details.level === 'error') process.stderr.write(details.message + '\n');
   });
-  await watch("!!document.querySelector('.welcome') && !!window.warden", 'workspace UI and isolated preload');
+  await watch("!!window.warden && !!document.querySelector('.navbar')", 'workspace UI and isolated preload');
 
   if (restart) {
-    const open = path => run(`window.warden.open(${JSON.stringify(path)}, 'open')`);
-    const opened = await open(subfolder);
-    assert.equal(opened?.name, 'demo-project');
-    assert.equal(await run(`!!${confirmation}`), false, 'reopening a trusted repository after restart should not prompt');
-    await run(`window.warden.close(${JSON.stringify(opened.id)})`);
-    renameSync(join(repo, '.git'), join(root, 'old-git-dir'));
-    command('init', '-b', 'main');
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await run(`window.openResult = window.warden.open(${JSON.stringify(repo)}, 'open'); true`);
-      await waitForConfirmation('Trust this repository?');
-      assert.equal(await run('document.activeElement.textContent'), 'Trust and open');
-      pressKey('Escape');
-      assert.equal(await run('window.openResult'), undefined);
-      await watch(`!${confirmation}`, 'trust modal closed');
-    }
-    console.log('Electron smoke passed: repository trust across restart and replacement.');
+    await watch("!!document.querySelector('.repo-toolbar')", 'trusted repository restored');
+    assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
+    assert.equal(await run(activeTab), activeName);
+    assert.equal(await run(`!!${confirmation}`), false, 'startup should not ask for trust');
+    await selectTab(repoName);
+    await watch("document.querySelector('[aria-label=\"Repository unavailable\"]')?.textContent.includes('needs your approval')",
+      'replacement repository placeholder');
+    await retry();
+    await waitForConfirmation('Trust this repository?');
+    pressKey('Escape');
+    await watch(`!${confirmation} && !document.querySelector('[aria-label="Repository unavailable"] .primary').disabled`, 'trust retry cancelled');
+    await retry();
+    await waitForConfirmation('Trust this repository?');
+    pressKey('Enter');
+    await watch("!!document.querySelector('.repo-toolbar')", 'replacement repository reopened after approval');
+
+    await selectTab(missingName);
+    await watch("document.querySelector('[aria-label=\"Repository unavailable\"]')?.textContent.includes('folder is unavailable')",
+      'missing repository placeholder');
+    renameSync(offlineRepo, missingRepo);
+    await retry();
+    await watch("!!document.querySelector('.repo-toolbar')", 'missing repository restored via Retry');
+    assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
+
+    await run("document.querySelector('[aria-label=\"Repository home\"]').click()");
+    await until(async () => (await run('window.warden.workspace()')).activePath === null, 'Home selection saved');
+    window.webContents.reload();
+    await watch("!!document.querySelector('.welcome') && document.querySelectorAll('.repo-tab').length === 3", 'Home restored');
+    assert.equal(await run(activeTab), undefined);
+    console.log('Electron smoke passed: saved tab order, active tab, placeholders, retry, and Home.');
     return;
   }
 
@@ -200,11 +231,27 @@ async function main() {
   writeFileSync(join(repo, 'added.png'), Buffer.from(pixels.png, 'base64'));
   unlinkSync(join(repo, 'deleted.png'));
 
+  selectedDirectory = subfolder;
   await run("document.querySelector('.welcome-actions button').click()");
   await waitForConfirmation('Trust this repository?');
   assert.equal(await run('document.activeElement.textContent'), 'Trust and open');
   pressKey('Enter');
-  await watch("document.body.innerText.includes('demo-project') && document.body.innerText.includes('changed pixels')", 'staged image comparison');
+  await watch(`document.body.innerText.includes(${JSON.stringify(repoName)}) && document.body.innerText.includes('changed pixels')`, 'staged image comparison');
+  const tab = await run(`(() => {
+    const tab = document.querySelector('.repo-tab');
+    const name = tab.querySelector('.repo-tab-name');
+    const icons = [...tab.querySelectorAll('button svg')];
+    return {
+      label: name.textContent,
+      truncated: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis',
+      iconsFit: icons.length === 2 && icons.every(icon => {
+        const button = icon.closest('button').getBoundingClientRect();
+        const bounds = icon.getBoundingClientRect();
+        return bounds.left >= button.left && bounds.right <= button.right;
+      }),
+    };
+  })()`);
+  assert.deepEqual(tab, { label: repoName, truncated: true, iconsFit: true });
   assert.equal(await run("document.querySelectorAll('.image-panels canvas').length"), 3);
   for (const [file, missingSide, presentSide] of [
     ['added.png', 'Before', 'After'],
@@ -370,6 +417,58 @@ async function main() {
   } finally {
     http.close();
   }
+
+  for (const name of [missingName, closedName, activeName]) {
+    selectedDirectory = join(root, name);
+    mkdirSync(selectedDirectory);
+    execFileSync('git', ['init', '-b', 'main'], { cwd: selectedDirectory, stdio: 'pipe' });
+    await watch("!document.querySelector('.new-tab').disabled", 'open tab button available');
+    await run("document.querySelector('.new-tab').click()");
+    await waitForConfirmation('Trust this repository?');
+    await acceptConfirmation();
+    await watch(`${activeTab} === ${JSON.stringify(name)} && !!document.querySelector('.repo-toolbar')`, 'new tab active');
+  }
+  await run(`${tabButton(closedName)}.closest('.repo-tab').querySelector('.close-tab').click()`);
+  assert.deepEqual(await run(tabNames), [repoName, missingName, activeName]);
+
+  const beginDrag = () => run(`(() => {
+    window.tabDrag = new DataTransfer();
+    const source = ${tabButton(missingName)};
+    source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: window.tabDrag }));
+    const target = ${tabButton(repoName)};
+    target.dispatchEvent(new DragEvent('dragover', {
+      bubbles: true, cancelable: true, dataTransfer: window.tabDrag,
+      clientX: target.getBoundingClientRect().left + 2,
+    }));
+  })()`);
+  const endDrag = () => run(`${tabButton(missingName)}.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: window.tabDrag }))`);
+  await beginDrag();
+  await watch("!!document.querySelector('[data-drop-edge=before]')", 'drag insertion marker');
+  await endDrag();
+  assert.deepEqual(await run(tabNames), [repoName, missingName, activeName]);
+  await beginDrag();
+  await run(`(() => {
+    const target = ${tabButton(repoName)};
+    target.dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: window.tabDrag,
+      clientX: target.getBoundingClientRect().left + 2,
+    }));
+  })()`);
+  assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
+  await run(`${tabButton(repoName)}.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, ctrlKey: true, shiftKey: true, key: 'ArrowLeft',
+  }))`);
+  assert.deepEqual(await run(tabNames), [repoName, missingName, activeName]);
+  assert.equal(await run('document.activeElement.querySelector(".repo-tab-name").textContent'), repoName);
+  await run(`${tabButton(repoName)}.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, ctrlKey: true, shiftKey: true, key: 'ArrowRight',
+  }))`);
+  assert.equal(await run(activeTab), activeName, 'reordering should preserve the active repository');
+  await until(async () => {
+    const workspace = await run('window.warden.workspace()');
+    return workspace.paths.join('|') === [missingRepo, repo, join(root, activeName)].join('|') &&
+      workspace.activePath === join(root, activeName);
+  }, 'tab order and active tab saved');
 
   if (process.env.WARDEN_SMOKE_SCREENSHOT) {
     const image = await window.webContents.capturePage();

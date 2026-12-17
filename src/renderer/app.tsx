@@ -8,9 +8,11 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, Confirmation, Conflict, Credentials, Diff, Repository, Review, Settings, Snapshot, Theme, Version, Warden,
+  Action, ActionName, Change, Commit, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden,
 } from '../shared';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
+import { RepositoryTabs } from './tabs';
+import type { RepositoryTab } from './tabs';
 import './style.css';
 
 declare global { interface Window { warden: Warden } }
@@ -25,6 +27,7 @@ type FileAction = 'stage' | 'unstage' | 'discard';
 const isWorktreeFile = (area: Change['area']) => area === 'unstaged' || area === 'untracked';
 interface FileSelection { keys: Set<string>; current?: string; anchor?: string; version: number }
 interface FileMenuPosition { key: string; trigger: HTMLButtonElement; x: number; y: number }
+interface TabSession { tabs: RepositoryTab[]; activePath: string | null }
 
 interface Field { label: string; options?: { name: string; value: string }[]; value?: string; optional?: boolean }
 interface Form { title: string; fields: Field[]; submit: (values: string[]) => void | Promise<void>; button?: string }
@@ -274,8 +277,11 @@ function Welcome({ settings, open, pick, busy }: {
 
 function App() {
   const [settings, setSettings] = useState(initialSettings);
-  const [tabs, setTabs] = useState<Repository[]>([]);
-  const [repo, setRepo] = useState<string>();
+  const [session, setSession] = useState<TabSession>({ tabs: [], activePath: null });
+  const sessionRef = useRef(session);
+  const [sessionReady, setSessionReady] = useState(false);
+  const current = session.tabs.find(tab => tab.path === session.activePath);
+  const repo = current?.repository?.id;
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [mode, setMode] = useState<Mode>('changes');
   const [selected, setSelected] = useState<string>();
@@ -356,6 +362,39 @@ function App() {
     const stopConfirmation = api.onConfirmation(prompt => setConfirmations(items => [...items, prompt]));
     return () => { stopRefresh(); stopProgress(); stopCredential(); stopConfirmation(); };
   }, [refresh]);
+
+  const updateSession = useCallback((next: TabSession) => {
+    sessionRef.current = next;
+    setSession(next);
+  }, []);
+
+  useEffect(() => {
+    let canceled = false;
+    function finishRestore(path: string, result: Pick<RepositoryTab, 'repository' | 'error'>) {
+      if (canceled) return;
+      const latest = sessionRef.current;
+      const tab = latest.tabs.find(item => item.path === path);
+      if (!tab || tab.repository || tab.error) return;
+      updateSession({ ...latest, tabs: latest.tabs.map(item => item === tab ? { ...item, ...result } : item) });
+    }
+    void api.workspace().then(workspace => {
+      if (canceled) return;
+      updateSession({
+        tabs: workspace.paths.map(path => ({ path, name: path.split(/[\\/]/).at(-1) || path })),
+        activePath: workspace.activePath,
+      });
+      setSessionReady(true);
+      for (const path of workspace.paths) {
+        void api.restoreTab(path).then(repository => finishRestore(path, repository ? { repository } :
+          { error: 'This repository could not be restored.' }), failure => finishRestore(path, { error: message(failure) }));
+      }
+    }, failure => {
+      if (canceled) return;
+      setError(message(failure));
+      setSessionReady(true);
+    });
+    return () => { canceled = true; };
+  }, [updateSession]);
 
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
   useEffect(() => { if (repo) void refresh(repo); }, [repo, refresh]);
@@ -455,12 +494,31 @@ function App() {
     });
   }
 
-  function selectRepo(id?: string) {
-    if (id === repo) return;
-    movedFiles.current = undefined;
-    setRepo(id); switchMode('changes'); setCommit(undefined); setHistory([]);
-    setReview(undefined); setComparison(undefined); setHistoryPath(undefined); setHistoryLimit(150);
-    setParent(0); setSummary(''); setBody(''); setAmend(false); setError('');
+  function saveSession(next: TabSession) {
+    if (next.activePath !== sessionRef.current.activePath) {
+      movedFiles.current = undefined;
+      switchMode('changes'); setCommit(undefined); setHistory([]);
+      setReview(undefined); setComparison(undefined); setHistoryPath(undefined); setHistoryLimit(150);
+      setParent(0); setSummary(''); setBody(''); setAmend(false); setError('');
+    }
+    updateSession(next);
+    void api.saveWorkspace({ paths: next.tabs.map(tab => tab.path), activePath: next.activePath })
+      .catch(failure => setError(message(failure)));
+  }
+
+  function selectTab(path: string | null) {
+    const latest = sessionRef.current;
+    if (path !== latest.activePath) saveSession({ ...latest, activePath: path });
+  }
+
+  function moveTab(path: string, index: number) {
+    const latest = sessionRef.current;
+    const from = latest.tabs.findIndex(tab => tab.path === path);
+    if (from < 0 || from === index || index < 0 || index >= latest.tabs.length) return;
+    const tabs = [...latest.tabs];
+    const [tab] = tabs.splice(from, 1);
+    tabs.splice(index, 0, tab);
+    saveSession({ ...latest, tabs });
   }
 
   useEffect(() => {
@@ -486,29 +544,44 @@ function App() {
   });
 
   function open(kind: OpenMode, path?: string) {
+    if (!sessionReady) return;
     if (kind === 'clone') {
       setForm({ title: 'Clone repository', fields: [{ label: 'Git remote URL or local path' }], button: 'Choose destination',
         submit: ([source]) => openFolder(kind, undefined, source) });
     } else void openFolder(kind, path);
   }
 
-  function openFolder(kind: OpenMode, path?: string, source?: string) {
+  function openFolder(kind: OpenMode, path?: string, source?: string, retryPath?: string) {
     return guarded(async () => {
       const directory = path ?? await api.directory();
       if (!directory) return;
       const opened = await api.open(directory, kind, source);
       if (!opened) return;
-      setTabs(items => items.some(item => item.id === opened.id) ? items : [...items, opened]);
-      selectRepo(opened.id);
+      const latest = sessionRef.current;
+      const existing = latest.tabs.find(tab => tab.path === opened.path);
+      const placeholder = retryPath && latest.tabs.find(tab => tab.path === retryPath);
+      if (retryPath && !placeholder) {
+        if (!existing) await api.close(opened.id);
+        return;
+      }
+      const ready = { name: opened.name, path: opened.path, repository: opened };
+      const replace = existing ?? placeholder;
+      const tabs = replace
+        ? latest.tabs.filter(tab => tab !== placeholder || replace === placeholder).map(tab => tab === replace ? ready : tab)
+        : [...latest.tabs, ready];
+      const activePath = !retryPath || latest.activePath === retryPath ? opened.path : latest.activePath;
+      saveSession({ tabs, activePath });
       setSettings(await api.settings());
     });
   }
 
-  function closeRepo(id: string) {
-    const remaining = tabs.filter(item => item.id !== id);
-    setTabs(remaining);
-    if (id === repo) selectRepo(remaining.at(-1)?.id);
-    void api.close(id).catch(failure => setError(message(failure)));
+  function closeTab(path: string) {
+    const latest = sessionRef.current;
+    const tab = latest.tabs.find(item => item.path === path);
+    if (!tab) return;
+    const tabs = latest.tabs.filter(item => item !== tab);
+    saveSession({ tabs, activePath: path === latest.activePath ? tabs.at(-1)?.path ?? null : latest.activePath });
+    void api.close(tab.repository?.id ?? path).catch(failure => setError(message(failure)));
   }
 
   function run(action: Action, after?: () => void) {
@@ -576,7 +649,6 @@ function App() {
     void run({ name: amend ? 'amend' : 'commit', value }, () => { setSummary(''); setBody(''); setAmend(false); });
   }
 
-  const current = tabs.find(item => item.id === repo);
   const counts = active?.changes.length ?? 0;
   const staged = active?.changes.filter(item => item.area === 'staged').length ?? 0;
   const conflicts = active?.changes.some(item => item.area === 'conflict');
@@ -587,21 +659,23 @@ function App() {
 
   return <div className="shell">
     <header className="navbar">
-      <button className="brand" title="Repository home" aria-label="Repository home" onClick={() => selectRepo(undefined)}><span><GitFork size={18} /></span>Git Warden</button>
-      <nav className="tabs" aria-label="Open repositories">{tabs.map(item =>
-        <div className="repo-tab" data-active={item.id === repo} key={item.id}>
-          <button onClick={() => selectRepo(item.id)} aria-current={item.id === repo ? 'page' : undefined} title={item.path}>
-            <FolderGit2 size={16} /> {item.name}</button>
-          <button className="icon close-tab" aria-label={'Close ' + item.name} onClick={() => closeRepo(item.id)}><X size={14} /></button>
-        </div>)}
-        <button className="icon new-tab" title="Open repository" aria-label="Open repository" disabled={busy} onClick={() => open('open')}><Plus size={17} /></button>
-      </nav>
+      <button className="brand" title="Repository home" aria-label="Repository home" onClick={() => selectTab(null)}><span><GitFork size={18} /></span>Git Warden</button>
+      <RepositoryTabs tabs={session.tabs} activePath={session.activePath} disabled={busy || !sessionReady}
+        select={selectTab} close={closeTab} move={moveTab} open={() => open('open')} />
       <button className="icon settings-button" aria-label="Settings" title="Settings" onClick={() => setShowSettings(true)}><Settings2 size={18} /></button>
     </header>
 
     {error && <div className="error-bar" role="alert"><TriangleAlert size={16} /><pre>{error}</pre><button className="icon" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
 
-    {!current ? <Welcome settings={settings} open={open} busy={busy} pick={() => setShowSettings(true)} /> :
+    {!current ? <Welcome settings={settings} open={open} busy={busy || !sessionReady} pick={() => setShowSettings(true)} /> :
+      current.error ? <section className="empty" aria-label="Repository unavailable">
+        <span className="empty-icon"><TriangleAlert size={24} /></span>
+        <h2>{current.name}</h2><p>{current.path}</p><p>{current.error}</p>
+        <div className="file-actions">
+          <button className="primary" disabled={busy} onClick={() => void openFolder('open', current.path, undefined, current.path)}>Retry</button>
+          <button onClick={() => closeTab(current.path)}>Close tab</button>
+        </div>
+      </section> :
       !active ? <Empty title="Loading repository…" detail={current.path} /> : <>
         <div className="repo-toolbar">
           <div className="branch-context">

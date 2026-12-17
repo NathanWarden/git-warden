@@ -9,6 +9,9 @@ function subscribe<T>(channel: string, callback: (value: T) => void) {
 
 const api: Warden = {
   settings: () => ipcRenderer.invoke('settings'),
+  workspace: () => ipcRenderer.invoke('workspace'),
+  saveWorkspace: workspace => ipcRenderer.invoke('saveWorkspace', workspace),
+  restoreTab: path => ipcRenderer.invoke('restoreTab', path),
   theme: value => ipcRenderer.invoke('theme', value),
   chooseGit: () => ipcRenderer.invoke('chooseGit'),
   directory: () => ipcRenderer.invoke('directory'),

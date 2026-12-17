@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, Comparison, Confirmation, Settings, Theme } from '../shared';
+import type { Action, Change, Comparison, Confirmation, Settings, Theme, Workspace } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -17,8 +17,8 @@ const locks = new Map<string, Promise<unknown>>();
 const pending = new Map<string, (answer?: string) => void>();
 const confirmations = new Map<string, (approved: boolean) => void>();
 const themeValues: Theme[] = ['dark', 'light', 'system'];
-type StoredSettings = Settings & { trustedRepositories: Record<string, string> };
-let settings: StoredSettings = { recent: [], theme: 'dark', trustedRepositories: {} };
+type StoredSettings = Settings & { trustedRepositories: Record<string, string>; workspace: Workspace };
+let settings: StoredSettings = { recent: [], theme: 'dark', trustedRepositories: {}, workspace: { paths: [], activePath: null } };
 let environment: NodeJS.ProcessEnv = {};
 let window: BrowserWindow | undefined;
 let cleanupCredentials: (() => void) | undefined;
@@ -34,6 +34,13 @@ function writeSettings(next = settings) {
   renameSync(target + '.tmp', target);
   settings = next;
   return settings;
+}
+
+function readWorkspace(value?: Partial<Workspace> | null): Workspace {
+  const paths = Array.isArray(value?.paths)
+    ? [...new Set(value.paths.filter(path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0')))]
+    : [];
+  return { paths, activePath: value?.activePath && paths.includes(value.activePath) ? value.activePath : null };
 }
 
 function send(channel: string, value?: unknown) {
@@ -179,16 +186,22 @@ async function findTrustedRepository(folder: string) {
   }
 }
 
-async function openRepository(path: string, mode: 'open' | 'init' | 'clone', source?: string) {
+async function openRepository(path: string, mode: 'open' | 'init' | 'clone', source?: string, restoring?: BrowserWindow) {
   if (typeof path !== 'string' || !isAbsolute(path) || !['open', 'init', 'clone'].includes(mode)) {
     throw new Error('Choose a folder for the repository.');
   }
-  const folder = await realpath(path);
+  const folder = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+    if (restoring && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+      throw new Error('The repository folder is unavailable. Check its location or drive and retry.');
+    }
+    throw error;
+  });
   const existing = repos.get(folder);
-  if (mode === 'open' && existing) return existing.tree.repo;
+  if (mode === 'open' && existing && !restoring) return existing.tree.repo;
   const url = source?.trim();
   if (mode === 'clone' && (!url || /^\s*-/.test(url) || /[\r\n\0]/.test(url))) throw new Error('Enter a valid Git remote URL or local path.');
   const trusted = mode === 'open' ? await findTrustedRepository(folder) : undefined;
+  if (restoring && trusted?.path !== path) throw new Error('This repository needs your approval. Retry to open it.');
   if (!trusted) {
     const detail = folder + (mode === 'clone' ? '\nSource: ' + redact(url!) : '') +
       '\n\nGit can invoke configured credential helpers, hooks, and filters. Git Warden will remember your approval for this repository.';
@@ -208,7 +221,8 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
   if (trusted && (trusted.path !== tree.repo.path || trusted.identity !== identity)) {
     throw new Error('The repository changed while opening. Open it again to confirm trust.');
   }
-  writeSettings({
+  if (restoring && (restoring !== window || !settings.workspace.paths.includes(path))) return;
+  if (!restoring) writeSettings({
     ...settings,
     trustedRepositories: !trusted && identity
       ? { ...settings.trustedRepositories, [tree.repo.path]: identity }
@@ -221,6 +235,12 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
 
 function installRoutes() {
   route('settings', () => settings);
+  route('workspace', () => settings.workspace);
+  route('saveWorkspace', (workspace: Workspace) => { writeSettings({ ...settings, workspace: readWorkspace(workspace) }); });
+  route('restoreTab', (path: string) => {
+    if (!settings.workspace.paths.includes(path)) return;
+    return openRepository(path, 'open', undefined, active());
+  });
   route('theme', (theme: Theme) => {
     if (!themeValues.includes(theme)) throw new Error('Unknown theme.');
     settings.theme = theme;
@@ -243,7 +263,7 @@ function installRoutes() {
     const result = await dialog.showOpenDialog(active(), { title: 'Choose repository folder', properties: ['openDirectory', 'createDirectory'] });
     return result.canceled ? undefined : result.filePaths[0];
   });
-  route('open', openRepository);
+  route('open', (path: string, mode: 'open' | 'init' | 'clone', source?: string) => openRepository(path, mode, source));
   route('close', (id: string) => { repos.get(id)?.stop(); repos.delete(id); });
   route('snapshot', (id: string) => lookup(id).snapshot());
   route('diff', (id: string, change: Change, comparison?: Comparison) => lookup(id).diff(change, comparison));
@@ -332,6 +352,7 @@ else void app.whenReady().then(async () => {
     const data = JSON.parse(readFileSync(settingsFile(), 'utf8'));
     settings = {
       recent: Array.isArray(data.recent) ? data.recent.filter((item: unknown) => typeof item === 'string') : [],
+      workspace: readWorkspace(data.workspace),
       trustedRepositories: data.trustedRepositories && typeof data.trustedRepositories === 'object'
         ? Object.fromEntries(Object.entries(data.trustedRepositories).filter(
           (entry): entry is [string, string] => isAbsolute(entry[0]) && typeof entry[1] === 'string'))

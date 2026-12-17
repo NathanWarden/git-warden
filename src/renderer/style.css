@@ -74,11 +74,18 @@ code, pre { font-family: var(--mono); }
 .brand span { width: 31px; height: 31px; }
 .tabs { display: flex; align-items: stretch; min-width: 0; overflow-x: auto; gap: 4px; flex: 1; }
 .repo-tab { display: flex; align-items: center; position: relative; gap: 0; flex: none; }
-.repo-tab button { background: transparent; border-color: transparent; max-width: 190px; overflow: hidden; }
+.repo-tab button { background: transparent; border-color: transparent; }
+.repo-tab-button { max-width: 190px; justify-content: flex-start; }
+.repo-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.repo-tab .tab-warning { color: var(--warn); }
+.repo-tab[data-drop-edge]::before { content: ''; position: absolute; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.repo-tab[data-drop-edge="before"]::before { left: 0; }
+.repo-tab[data-drop-edge="after"]::before { right: 0; }
 .repo-tab[data-active="true"]::after { content: ''; position: absolute; bottom: 0; left: 4px; right: 4px; height: 2px; background: var(--accent); border-radius: 4px 4px 0 0; }
 .repo-tab[data-active="true"] button:first-child { color: var(--accent); }
 .close-tab, .new-tab, .settings-button { align-self: center; background: transparent; border-color: transparent; color: var(--muted); }
-.repo-tab .close-tab { width: 25px; }
+.repo-tab .close-tab { flex: none; width: 25px; }
+.new-tab { flex: none; }
 .repo-toolbar, .operation-bar {
   display: flex; align-items: center; gap: 12px; padding: 10px 18px; background: var(--bar); border-bottom: 1px solid var(--line);
 }

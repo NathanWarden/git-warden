@@ -48,11 +48,15 @@ export interface Action {
   hunk?: number; branch?: string; resolution?: 'current' | 'incoming' | 'delete' | 'edit';
 }
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string }
+export interface Workspace { paths: string[]; activePath: string | null }
 export interface Progress { repo?: string; message: string }
 export interface Credentials { id: string; prompt: string; secret: boolean }
 export interface Confirmation { id: string; title: string; detail: string; button: string; enterConfirms: boolean }
 export interface Warden {
   settings(): Promise<Settings>;
+  workspace(): Promise<Workspace>;
+  saveWorkspace(workspace: Workspace): Promise<void>;
+  restoreTab(path: string): Promise<Repository | undefined>;
   theme(theme: Theme): Promise<Settings>;
   chooseGit(): Promise<Settings>;
   directory(): Promise<string | undefined>;
