@@ -26,6 +26,6 @@ npm run smoke
 npm run make
 ```
 
-The Git tests use disposable local repositories. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npx --no-install electron --ozone-platform=headless scripts/smoke.cjs` after `npm run build`.
+The Git tests use disposable local repositories. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npm run smoke -- --ozone-platform=headless`.
 
 Run packaging on each target OS. Electron Forge writes a Windows Squirrel installer, a macOS DMG, or a Debian package under `out/make/`. Linux packaging requires `fakeroot` and `dpkg-deb`. The desktop workflow builds and checks all three platforms. Signing and notarization credentials can be configured for public distribution.

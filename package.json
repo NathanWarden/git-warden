@@ -12,7 +12,7 @@
     "make": "npm run build && electron-forge make",
     "check": "tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.cjs",
-    "smoke": "npm run build && electron scripts/smoke.cjs"
+    "smoke": "npm run build && node scripts/run-smoke.cjs"
   },
   "dependencies": {
     "electron-squirrel-startup": "^1.0.1"

@@ -2,11 +2,11 @@ const assert = require('node:assert/strict');
 const { app, BrowserWindow, dialog } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
-const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-const root = mkdtempSync(join(tmpdir(), 'warden-desktop-'));
+const root = process.env.WARDEN_SMOKE_ROOT;
+assert.ok(root, 'Run the smoke test with npm run smoke');
 const repo = join(root, 'demo-project');
 mkdirSync(repo);
 mkdirSync(join(root, 'profile'));
@@ -177,8 +177,7 @@ async function main() {
 }
 
 void main().then(() => {
-  rmSync(root, { recursive: true, force: true });
-  app.exit(0);
+  app.quit();
 }, error => {
   console.error(error);
   const window = BrowserWindow.getAllWindows()[0];

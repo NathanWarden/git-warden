@@ -29,7 +29,7 @@ jobs:
       - run: npm test
       - name: Desktop smoke test on Linux
         if: runner.os == 'Linux'
-        run: npx --no-install electron --ozone-platform=headless scripts/smoke.cjs
+        run: npm run smoke -- --ozone-platform=headless
       - name: Desktop smoke test on macOS and Windows
         if: runner.os != 'Linux'
         run: npm run smoke
