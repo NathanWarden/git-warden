@@ -6,6 +6,7 @@ import type {
   Action, Change, Commit, Comparison, Conflict, Diff, Hunk, Operation, Remote, Repository,
   Review, Snapshot, Version,
 } from '../shared';
+import { audioMime } from '../shared';
 
 const previewLimit = 24 * 1024 * 1024;
 const imagePath = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
@@ -143,6 +144,9 @@ function version(data: Buffer, path: string): Version {
     return { kind: 'lfs', size: data.length };
   }
   if (imagePath.test(path)) return { kind: 'image', bytes: Uint8Array.from(data), size: data.length };
+  const mime = audioMime(path);
+  if (mime) return { kind: 'audio', mime, bytes: Uint8Array.from(data), size: data.length,
+    hash: createHash('sha256').update(data).digest('hex') };
   const text = data.toString('utf8');
   return !data.includes(0) && Buffer.from(text).equals(data)
     ? { kind: 'text', text, size: data.length } : { kind: 'binary', size: data.length };
@@ -376,6 +380,11 @@ export class Worktree {
     }
     const [before, after] = await Promise.all(pair);
     const kinds = [before.kind, after.kind];
+    const unavailableAudio = (value: Version, path: string) =>
+      (value.kind === 'lfs' || value.kind === 'large') && audioMime(path);
+    if (kinds.includes('audio') || unavailableAudio(before, previous) || unavailableAudio(after, change.path)) {
+      return { kind: 'audio', before, after, hunks: [] };
+    }
     if (kinds.includes('image') && kinds.every(kind => kind === 'image' || kind === 'missing')) {
       return { kind: 'image', before, after, hunks: [] };
     }

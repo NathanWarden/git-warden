@@ -7,7 +7,7 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, Conflict, Credentials, Diff, Repository, Review, Settings, Snapshot, Theme, Warden,
+  Action, ActionName, Change, Commit, Conflict, Credentials, Diff, Repository, Review, Settings, Snapshot, Theme, Version, Warden,
 } from '../shared';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
 import './style.css';
@@ -24,6 +24,11 @@ type OpenMode = 'open' | 'init' | 'clone';
 interface Field { label: string; options?: { name: string; value: string }[]; value?: string; optional?: boolean }
 interface Form { title: string; fields: Field[]; submit: (values: string[]) => void | Promise<void>; button?: string }
 const choices = (values: string[]) => values.map(value => ({ name: value.replace(/^refs\/(?:heads|tags|remotes)\//, ''), value }));
+
+function sameAudioSide(previous: Version, next: Version) {
+  if (previous.kind === 'audio' && next.kind === 'audio') return previous.hash === next.hash && previous.mime === next.mime;
+  return previous.kind === next.kind && previous.size === next.size;
+}
 
 function Modal({ title, onCancel, children }: { title: string; onCancel: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -246,7 +251,11 @@ function App() {
         failure => { if (!canceled) setDiffError(message(failure)); });
     } else {
       void api.diff(repo, change, mode === 'history' ? review?.comparison : undefined).then(value => {
-        if (!canceled) setDiff(value);
+        if (!canceled) setDiff(previous => {
+          if (previous?.kind === 'audio' && value.kind === 'audio' &&
+            sameAudioSide(previous.before, value.before) && sameAudioSide(previous.after, value.after)) return previous;
+          return value;
+        });
       }, failure => { if (!canceled) setDiffError(message(failure)); });
     }
     return () => { canceled = true; };

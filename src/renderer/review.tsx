@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Columns2, File, FileCode2, FileImage, FileWarning, Minus, Plus, Rows3, Scan, ZoomIn, ZoomOut } from 'lucide-react';
-import type { Action, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
+import { Columns2, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Rows3, Scan, ZoomIn, ZoomOut } from 'lucide-react';
+import { audioMime } from '../shared';
+import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 
 export function filename(path: string) { return path.split('/').at(-1) ?? path; }
 export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {
   if (/\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(path)) return <FileImage size={size} />;
+  if (audioMime(path)) return <FileAudio size={size} />;
   if (/\.(tsx?|jsx?|py|go|rs|sh|css|html|json|yaml|toml|md)$/i.test(path)) return <FileCode2 size={size} />;
   return <File size={size} />;
 }
@@ -159,6 +161,64 @@ function ImageDiff({ diff }: { diff: Diff }) {
   </div>;
 }
 
+function AudioPlayer({ title, version, onPlay }: {
+  title: string; version: AudioVersion; onPlay: (player: HTMLAudioElement) => void;
+}) {
+  const player = useRef<HTMLAudioElement>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const element = player.current;
+    if (!element) return;
+    const url = URL.createObjectURL(new Blob([version.bytes], { type: version.mime }));
+    setFailed(false);
+    element.src = url;
+    return () => {
+      element.pause();
+      element.removeAttribute('src');
+      element.load();
+      URL.revokeObjectURL(url);
+    };
+  }, [version]);
+
+  return <>
+    <audio ref={player} aria-label={title + ' audio'} controls controlsList="nodownload" preload="metadata"
+      hidden={failed} onError={() => setFailed(true)} onPlay={event => onPlay(event.currentTarget)} />
+    {failed && <p role="status">This audio file could not be played. It may be damaged or use an unsupported codec.</p>}
+  </>;
+}
+
+function unavailableAudioMessage(version: Version) {
+  switch (version.kind) {
+    case 'missing': return 'No file';
+    case 'lfs': return 'Git LFS pointer';
+    case 'large': return 'File exceeds the 24 MiB preview limit.';
+    default: return 'No audio preview for this version.';
+  }
+}
+
+function AudioDiff({ diff }: { diff: Diff }) {
+  const panels = useRef<HTMLDivElement>(null);
+  function pauseOther(player: HTMLAudioElement) {
+    if (player.paused) return;
+    panels.current?.querySelectorAll('audio').forEach(other => {
+      if (other !== player) other.pause();
+    });
+  }
+
+  return <div className="audio-review">
+    <div className="audio-panels" ref={panels}>
+      {([['Before', diff.before], ['After', diff.after]] as const).map(([title, version]) =>
+        <section key={title} aria-label={title}>
+          <header><strong>{title}</strong>{version.kind !== 'missing' && <span>{version.size.toLocaleString()} bytes</span>}</header>
+          <div className="audio-preview">
+            {version.kind === 'audio' ? <AudioPlayer title={title} version={version} onPlay={pauseOther} />
+              : <p>{unavailableAudioMessage(version)}</p>}
+          </div>
+        </section>)}
+    </div>
+  </div>;
+}
+
 function fileDetails(diff: Diff) {
   const description = (value: Version) => value.kind === 'missing' ? 'missing' :
     value.size.toLocaleString() + ' bytes' + (value.kind === 'lfs' ? ' · LFS pointer' : '');
@@ -190,7 +250,7 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory }:
       </div>
     </div>
     {error ? <Empty title="Could not load the diff" detail={error} /> : !diff ? <Empty title="Loading diff…" /> :
-      diff.kind === 'image' ? <ImageDiff diff={diff} /> : diff.kind === 'text'
+      diff.kind === 'image' ? <ImageDiff diff={diff} /> : diff.kind === 'audio' ? <AudioDiff diff={diff} /> : diff.kind === 'text'
         ? <TextDiff diff={diff} change={change} split={split} action={onAction} busy={busy} />
         : <Empty title={diff.note ?? 'Binary file'} detail={fileDetails(diff)} />}
   </>;

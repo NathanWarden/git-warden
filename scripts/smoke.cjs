@@ -60,6 +60,24 @@ function gif() {
   return Buffer.concat([bytes.subarray(0, -1), bytes.subarray(19)]).toString('base64');
 }
 
+function wav(seconds) {
+  const sampleRate = 8000;
+  const bytes = Buffer.alloc(44 + 2 * sampleRate * seconds);
+  bytes.write('RIFF');
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(sampleRate, 24);
+  bytes.writeUInt32LE(2 * sampleRate, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36);
+  bytes.writeUInt32LE(bytes.length - 44, 40);
+  return bytes;
+}
+
 function orient(jpeg) {
   // APP1 EXIF with TIFF orientation 6 (90 degrees clockwise).
   const segment = Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000', 'hex');
@@ -70,7 +88,7 @@ async function main() {
   await app.whenReady();
   await until(() => BrowserWindow.getAllWindows().length, 'window');
   const window = BrowserWindow.getAllWindows()[0];
-  const run = code => window.webContents.executeJavaScript(code);
+  const run = (code, userGesture) => window.webContents.executeJavaScript(code, userGesture);
   const watch = async (value, label) => until(() => run(value), label);
   window.webContents.on('console-message', details => {
     if (details.level === 'error') process.stderr.write(details.message + '\n');
@@ -156,10 +174,14 @@ async function main() {
 
   writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.png, 'base64'));
   writeFileSync(join(repo, 'deleted.png'), Buffer.from(pixels.png, 'base64'));
+  writeFileSync(join(repo, 'sound.wav'), wav(2));
+  writeFileSync(join(repo, 'broken.wav'), wav(2));
   writeFileSync(join(repo, 'notes.txt'), 'before\n');
   command('add', '.');
   command('commit', '-m', 'Initial files');
   writeFileSync(join(repo, 'notes.txt'), 'after\n');
+  writeFileSync(join(repo, 'sound.wav'), wav(3));
+  writeFileSync(join(repo, 'broken.wav'), 'invalid WAV');
   writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.changed, 'base64'));
   command('add', 'banner.png');
   writeFileSync(join(repo, 'added.png'), Buffer.from(pixels.png, 'base64'));
@@ -180,14 +202,40 @@ async function main() {
     assert.deepEqual(await run("[...document.querySelectorAll('.image-panels canvas')].map(canvas => canvas.getAttribute('aria-label'))"),
       [presentSide + ' image', 'Diff image']);
   }
-  await run("[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes('notes.txt')).click()");
+  const selectFile = file => run(`[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes(${JSON.stringify(file)})).click()`);
+  const beforeAudio = 'document.querySelector(\'audio[aria-label="Before audio"]\')';
+  const afterAudio = 'document.querySelector(\'audio[aria-label="After audio"]\')';
+  await selectFile('sound.wav');
+  await watch(`${beforeAudio}?.duration === 2 && ${afterAudio}?.duration === 3`, 'both audio revisions');
+  assert.deepEqual(await run("[...document.querySelectorAll('.audio-panels strong')].map(title => title.textContent)"), ['Before', 'After']);
+  assert.equal(await run(`${beforeAudio}.paused && ${afterAudio}.paused`), true);
+  await run(`${beforeAudio}.play()`, true);
+  await watch(`${beforeAudio}.currentTime > 0.25`, 'Before audio playback');
+  await run(`${afterAudio}.play()`, true);
+  await watch(`${beforeAudio}.paused && !${afterAudio}.paused`, 'After audio pauses Before');
+  assert.equal(await run(`${beforeAudio}.currentTime > 0.25`), true);
+  await run(`window.previousAudio = ${afterAudio}; true`);
+  await selectFile('broken.wav');
+  await watch(`${afterAudio}?.hidden && document.querySelector('.audio-panels [role=status]')?.textContent.includes('could not be played')`,
+    'decode error for only the After side');
+  assert.equal(await run('window.previousAudio.paused && !window.previousAudio.hasAttribute("src")'), true);
+  assert.equal(await run(`${beforeAudio}.hidden`), false);
+  await run(`${beforeAudio}.play()`, true);
+  await selectFile('notes.txt');
   await watch("document.body.innerText.includes('Stage hunk')", 'unstaged text diff');
   await run("[...document.querySelectorAll('button')].find(button => button.textContent === 'Stage hunk').click()");
   await watch("document.body.innerText.includes('Commit 2 files')", 'partial staging over IPC');
   assert.match(command('diff', '--cached'), /\+after/);
   await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('History')).click()");
-  await watch("document.body.innerText.includes('Initial files')", 'commit graph');
+  await watch("document.body.innerText.includes('Initial files') && !!document.querySelector('.history-files')", 'commit graph and changed files');
   assert.ok(await run("!!document.querySelector('.commit-row .graph')"));
+  await run(`(() => {
+    const files = document.querySelector('.history-files');
+    files.value = [...files.options].find(option => option.textContent.includes('sound.wav')).value;
+    files.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await watch(`${afterAudio}?.duration === 2 && !${beforeAudio} && document.querySelector('.audio-panels p')?.textContent === 'No file'`,
+    'added audio in history');
 
   const http = createServer((_request, response) => {
     response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Warden smoke"' });
@@ -212,7 +260,7 @@ async function main() {
     const image = await window.webContents.capturePage();
     writeFileSync(process.env.WARDEN_SMOKE_SCREENSHOT, image.toPNG());
   }
-  console.log('Electron smoke passed: isolated preload, eight image cases, preview limits, staged image, text hunk, history, and Git askpass cancellation.');
+  console.log('Electron smoke passed: isolated preload, image and audio comparisons, preview limits, text hunk, history, and Git askpass cancellation.');
 }
 
 void main().then(() => {

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises');
+const { mkdtemp, mkdir, rm, truncate, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const test = require('node:test');
@@ -84,6 +84,89 @@ test('shows unborn commits, image bytes from every comparison, and old rename pa
   assert.equal((await tree.history('after.png')).length, 3);
   command('switch', '--detach');
   assert.equal((await tree.snapshot()).branch, '(detached)');
+});
+
+test('loads the correct audio versions from the worktree, index, and history', async t => {
+  const { tree, write, command, change } = await fixture(t);
+  const first = Buffer.from('first audio sample');
+  const second = Buffer.from('second audio sample');
+  const path = 'sound.WAV';
+  await write(path, first);
+  const untracked = await tree.diff(await change(path, 'untracked'));
+  assert.equal(untracked.kind, 'audio');
+  assert.equal(untracked.before.kind, 'missing');
+  assert.equal(untracked.after.mime, 'audio/wav');
+  assert.deepEqual(untracked.after.bytes, Uint8Array.from(first));
+
+  command('add', path);
+  const added = await tree.diff(await change(path, 'staged'));
+  assert.equal(added.before.kind, 'missing');
+  assert.deepEqual(added.after.bytes, Uint8Array.from(first));
+  command('commit', '-m', 'Add sound');
+  const base = command('rev-parse', 'HEAD');
+
+  await write(path, second);
+  const unstaged = await tree.diff(await change(path, 'unstaged'));
+  assert.deepEqual(unstaged.before.bytes, Uint8Array.from(first));
+  assert.deepEqual(unstaged.after.bytes, Uint8Array.from(second));
+  assert.deepEqual(unstaged.hunks, []);
+  assert.equal(unstaged.token, undefined);
+  command('add', path);
+  const staged = await tree.diff(await change(path, 'staged'));
+  assert.deepEqual(staged.before.bytes, Uint8Array.from(first));
+  assert.deepEqual(staged.after.bytes, Uint8Array.from(second));
+
+  command('commit', '-m', 'Edit sound');
+  const edited = command('rev-parse', 'HEAD');
+  command('mv', path, 'sound.oga');
+  const renamed = await tree.diff(await change('sound.oga', 'staged'));
+  assert.equal(renamed.before.mime, 'audio/wav');
+  assert.equal(renamed.after.mime, 'audio/ogg');
+  assert.deepEqual(renamed.before.bytes, renamed.after.bytes);
+  command('commit', '-m', 'Rename sound');
+  const tip = command('rev-parse', 'HEAD');
+  const revision = await tree.review(edited, base);
+  const historicalEdit = await tree.diff(revision.changes[0], revision.comparison);
+  assert.deepEqual(historicalEdit.before.bytes, Uint8Array.from(first));
+  assert.deepEqual(historicalEdit.after.bytes, Uint8Array.from(second));
+  const renameReview = await tree.review(tip, edited);
+  const historicalRename = await tree.diff(renameReview.changes[0], renameReview.comparison);
+  assert.equal(historicalRename.before.mime, 'audio/wav');
+  assert.equal(historicalRename.after.mime, 'audio/ogg');
+
+  command('rm', 'sound.oga');
+  const deleted = await tree.diff(await change('sound.oga', 'staged'));
+  assert.equal(deleted.kind, 'audio');
+  assert.deepEqual(deleted.before.bytes, Uint8Array.from(second));
+  assert.equal(deleted.after.kind, 'missing');
+});
+
+test('reports unavailable audio independently of the other version', async t => {
+  const { root, tree, write, command, change } = await fixture(t);
+  const path = 'music.flac';
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 42\n`;
+  await write(path, pointer);
+  const untracked = await tree.diff(await change(path, 'untracked'));
+  assert.equal(untracked.kind, 'audio');
+  assert.equal(untracked.before.kind, 'missing');
+  assert.equal(untracked.after.kind, 'lfs');
+  command('add', path);
+  command('commit', '-m', 'Track music');
+  await write(path, Buffer.from('fLaC'));
+  const available = await tree.diff(await change(path, 'unstaged'));
+  assert.equal(available.kind, 'audio');
+  assert.equal(available.before.kind, 'lfs');
+  assert.equal(available.after.kind, 'audio');
+
+  const size = 24 * 1024 * 1024 + 1;
+  await truncate(join(root, path), size);
+  const oversized = await tree.diff(await change(path, 'unstaged'));
+  assert.equal(oversized.kind, 'audio');
+  assert.equal(oversized.before.kind, 'lfs');
+  assert.deepEqual(oversized.after, { kind: 'large', size });
+  command('add', path);
+  const staged = await tree.diff(await change(path, 'staged'));
+  assert.deepEqual(staged.after, { kind: 'large', size });
 });
 
 test('detects and resolves an externally started merge and a rebase after reopening', async t => {

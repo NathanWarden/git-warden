@@ -17,9 +17,23 @@ export interface Commit {
 export interface Comparison { base?: string; target: string }
 export interface Review { comparison: Comparison; changes: Change[]; message?: string }
 export interface Hunk { header: string; lines: string[] }
-export interface Version { text?: string; bytes?: Uint8Array; size: number; kind: 'missing' | 'text' | 'image' | 'binary' | 'lfs' | 'large' }
+export interface AudioVersion { kind: 'audio'; size: number; bytes: Uint8Array<ArrayBuffer>; mime: string; hash: string; text?: undefined }
+export type Version = AudioVersion | {
+  kind: 'missing' | 'text' | 'image' | 'binary' | 'lfs' | 'large'; size: number; text?: string; bytes?: Uint8Array;
+};
+
+const audioTypes = new Map([
+  ['wav', 'audio/wav'], ['mp3', 'audio/mpeg'], ['ogg', 'audio/ogg'], ['oga', 'audio/ogg'],
+  ['opus', 'audio/ogg'], ['flac', 'audio/flac'], ['m4a', 'audio/mp4'],
+]);
+
+export function audioMime(path: string): string | undefined {
+  const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase();
+  return extension ? audioTypes.get(extension) : undefined;
+}
+
 export interface Diff {
-  kind: 'text' | 'image' | 'binary';
+  kind: 'text' | 'image' | 'audio' | 'binary';
   before: Version; after: Version; hunks: Hunk[]; token?: string; note?: string;
 }
 export interface Conflict { base: Version; current: Version; incoming: Version; result: Version }

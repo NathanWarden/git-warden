@@ -15,6 +15,8 @@ Open an existing repository, clone into an empty folder, or initialize a new rep
 
 **Changes** shows staged, unstaged, untracked, and conflicted files. Select a file to review, stage, or unstage it. **History** shows the commit graph and provides revision comparisons. PNG, JPEG, WebP, GIF, and BMP have three synchronized image panels. Animated files use a first-frame preview. The image limit is 24 MiB per file and 16 megapixels per comparison. SVG uses the text view, and Git LFS pointers display their file type.
 
+Review WAV, MP3, Ogg Vorbis, Ogg Opus, FLAC, and M4A files in the **Before** and **After** audio players in Changes and History. Starting either player pauses the other at its current position. Each version has a 24 MiB preview limit. Playback depends on codec support in Electron, and Git LFS pointers show a message in the affected panel.
+
 Pull uses fast-forward only. For a diverged upstream, select **Pull with merge** or **Pull with rebase**. The conflict view shows the base, current, and incoming versions alongside the editable result. During rebase, the current side is the upstream or rebased history.
 
 ## Verify and package
