@@ -1,0 +1,562 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, CircleHelp,
+  CloudDownload, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
+  History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
+} from 'lucide-react';
+import type {
+  Action, ActionName, Change, Commit, Conflict, Credentials, Diff, Repository, Review, Settings, Snapshot, Theme, Warden,
+} from '../shared';
+import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
+import './style.css';
+
+declare global { interface Window { warden: Warden } }
+const api = window.warden;
+const initialSettings: Settings = { recent: [], theme: 'dark' };
+const areaNames = { conflict: 'Conflicts', staged: 'Staged', unstaged: 'Unstaged', untracked: 'Untracked', history: 'Changed files' } as const;
+const fileKey = (change: Change) => JSON.stringify([change.area, change.path]);
+const message = (error: unknown) => error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : String(error);
+type Mode = 'changes' | 'history';
+type OpenMode = 'open' | 'init' | 'clone';
+
+interface Field { label: string; options?: { name: string; value: string }[]; value?: string; optional?: boolean }
+interface Form { title: string; fields: Field[]; submit: (values: string[]) => void | Promise<void>; button?: string }
+const choices = (values: string[]) => values.map(value => ({ name: value.replace(/^refs\/(?:heads|tags|remotes)\//, ''), value }));
+
+function Modal({ title, onCancel, children }: { title: string; onCancel: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (node && !node.open) node.showModal();
+  }, []);
+  return <dialog ref={ref} aria-label={title} onCancel={event => { event.preventDefault(); onCancel(); }}>
+    <div className="modal-title"><h2>{title}</h2><button className="icon" aria-label="Close dialog" onClick={onCancel}><X size={18} /></button></div>
+    {children}
+  </dialog>;
+}
+
+function FormModal({ form, close }: { form: Form; close: () => void }) {
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    close();
+    void form.submit(form.fields.map((_item, index) => String(data.get('field' + index) ?? '')));
+  }
+  return <Modal title={form.title} onCancel={close}>
+    <form onSubmit={submit}>
+      {form.fields.map((field, index) => <label key={index}>{field.label}
+        {field.options ? <select name={'field' + index} required={!field.optional} defaultValue={field.value}>
+          {field.options.map(item => <option key={item.value} value={item.value}>{item.name}</option>)}
+        </select> : <input name={'field' + index} required={!field.optional} defaultValue={field.value} autoFocus={index === 0} />}
+      </label>)}
+      <div className="modal-actions"><button type="button" onClick={close}>Cancel</button><button className="primary">{form.button ?? 'Continue'}</button></div>
+    </form>
+  </Modal>;
+}
+
+function CredentialModal({ prompt, finish }: { prompt: Credentials; finish: (answer?: string) => void }) {
+  return <Modal title="Git authentication" onCancel={() => finish()}>
+    <form onSubmit={event => { event.preventDefault(); finish(String(new FormData(event.currentTarget).get('answer') ?? '')); }}>
+      <label>{prompt.prompt}<input name="answer" type={prompt.secret ? 'password' : 'text'} autoComplete="off" autoFocus /></label>
+      <div className="modal-actions"><button type="button" onClick={() => finish()}>Cancel</button><button className="primary">Submit</button></div>
+    </form>
+  </Modal>;
+}
+
+function FileList({ changes, selected, onSelect }: { changes: Change[]; selected?: string; onSelect: (key: string) => void }) {
+  return <div className="file-list">
+    {(Object.keys(areaNames) as Change['area'][]).map(area => {
+      const files = changes.filter(change => change.area === area);
+      return files.length ? <section key={area}>
+        <h3>{areaNames[area]} <span>{files.length}</span></h3>
+        {files.map(change => {
+          const key = fileKey(change);
+          const directory = change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
+          return <button key={key} className="file-row" aria-current={key === selected ? 'true' : undefined}
+            title={(change.oldPath ? change.oldPath + ' → ' : '') + change.path} onClick={() => onSelect(key)}>
+            <FileIcon path={change.path} /><span className="file-name"><strong>{filename(change.path)}</strong>
+              {directory && <small>{directory}</small>}</span>
+            <span className={'file-status status-' + (change.area === 'conflict' ? 'conflict' : change.status[0])}
+              aria-label={{ A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', '?': 'Untracked' }[change.status[0]] ?? change.status}>
+              {change.area === 'conflict' ? '!' : change.status[0]}</span>
+          </button>;
+        })}
+      </section> : null;
+    })}
+  </div>;
+}
+
+const laneColors = ['#a293ff', '#56d2a4', '#e6ae69', '#76adf0', '#e792b5', '#7bcbdb'];
+function Graph({ commit }: { commit: Commit }) {
+  const gap = 12;
+  const offset = (index: number) => 8 + index * gap;
+  const width = offset(Math.min(10, Math.max(1, commit.from.length, commit.to.length)));
+  const color = (index: number) => laneColors[index % laneColors.length];
+  return <svg className="graph" width={width} height="44" aria-hidden="true">
+    {commit.from.slice(0, 10).map((ref, index) => {
+      const next = commit.to.indexOf(ref);
+      if (ref === commit.id) return <path key={ref} d={'M' + offset(index) + ' 0 V22'} stroke={color(index)} />;
+      return next < 0 ? null : <path key={ref} d={'M' + offset(index) + ' 0 V14 Q' + offset(index) + ' 23 ' + offset(next) + ' 31 V44'} stroke={color(index)} fill="none" />;
+    })}
+    {commit.parents.map(ref => {
+      const next = commit.to.indexOf(ref);
+      return next < 0 ? null : <path key={ref} d={'M' + offset(commit.lane) + ' 22 Q' + offset(next) + ' 28 ' + offset(next) + ' 38 V44'} stroke={color(next)} fill="none" />;
+    })}
+    <circle cx={offset(commit.lane)} cy="22" r="4" fill={color(commit.lane)} />
+  </svg>;
+}
+
+function HistoryList({ commits, selected, select, path, clear, count, more, busy }: {
+  commits: Commit[]; selected?: string; select: (commit: Commit) => void; path?: string;
+  clear: () => void; count: number; more: () => void; busy: boolean;
+}) {
+  const [query, setQuery] = useState('');
+  const visible = commits.filter(commit => [commit.id, commit.author, commit.subject, commit.refs]
+    .some(term => term.toLowerCase().includes(query.trim().toLowerCase())));
+  return <>
+    <label className="search-box"><Search size={15} /><input aria-label="Search loaded commits" placeholder="Search loaded commits" value={query} onChange={event => setQuery(event.target.value)} /></label>
+    {path && <button className="file-filter" onClick={clear} title="Clear file history filter">{path} <X size={14} /></button>}
+    <div className="history-list">
+      {visible.map(commit => <button className="commit-row" key={commit.id} aria-current={commit.id === selected ? 'true' : undefined}
+        onClick={() => select(commit)}>
+        {!query && <Graph commit={commit} />}<span className="commit-item">
+          <strong>{commit.subject || '(no subject)'}</strong>
+          <small>{commit.id.slice(0, 7)} · {commit.author}</small>
+          {commit.refs && <span className="commit-refs" title={commit.refs}>{commit.refs}</span>}
+        </span>
+      </button>)}
+      {!visible.length && <p className="sidebar-empty">{busy ? 'Loading commits…' : 'No commits found'}</p>}
+      {commits.length === count && count < 1000 && <button className="load-more" onClick={more}>Load more commits</button>}
+    </div>
+  </>;
+}
+
+function Welcome({ settings, open, pick, busy }: {
+  settings: Settings; open: (mode: OpenMode, path?: string) => void; pick: () => void; busy: boolean;
+}) {
+  return <main className="welcome">
+    <div className="welcome-layout">
+      <section className="welcome-main">
+        <div className="welcome-mark"><GitFork size={31} strokeWidth={1.7} /></div>
+        <h1>Git Warden</h1><p>Review changes in code and images, then commit with confidence.</p>
+        <div className="welcome-actions">
+          <button className="primary" disabled={busy} onClick={() => open('open')}><FolderOpen size={17} /> Open repository</button>
+          <button disabled={busy} onClick={() => open('clone')}><CloudDownload size={17} /> Clone</button>
+          <button disabled={busy} onClick={() => open('init')}><Plus size={17} /> Initialize</button>
+        </div>
+      </section>
+      <section className="recent"><h2>Recent repositories</h2>
+        {settings.recent.length ? settings.recent.map(path => <button key={path} disabled={busy} onClick={() => open('open', path)}>
+          <FolderGit2 size={18} /><span><strong>{path.split(/[\\/]/).at(-1)}</strong><small>{path}</small></span><ArrowUpRight size={15} />
+        </button>) : <p>Repositories you open will appear here.</p>}
+      </section>
+      <div className="welcome-footer"><GitBranch size={15} /><span>Uses your installed Git</span><button onClick={pick}>Git settings <ArrowUpRight size={13} /></button></div>
+    </div>
+  </main>;
+}
+
+function App() {
+  const [settings, setSettings] = useState(initialSettings);
+  const [tabs, setTabs] = useState<Repository[]>([]);
+  const [repo, setRepo] = useState<string>();
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [mode, setMode] = useState<Mode>('changes');
+  const [selected, setSelected] = useState<string>();
+  const [diff, setDiff] = useState<Diff>();
+  const [conflict, setConflict] = useState<Conflict>();
+  const [diffError, setDiffError] = useState<string>();
+  const [revision, setRevision] = useState(0);
+  const [history, setHistory] = useState<Commit[]>([]);
+  const [historyPath, setHistoryPath] = useState<string>();
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyLimit, setHistoryLimit] = useState(150);
+  const [commit, setCommit] = useState<Commit>();
+  const [review, setReview] = useState<Review>();
+  const [parent, setParent] = useState(0);
+  const [comparison, setComparison] = useState<[string, string]>();
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+  const [form, setForm] = useState<Form>();
+  const [showSettings, setShowSettings] = useState(false);
+  const [showRemotes, setShowRemotes] = useState(false);
+  const [showStashes, setShowStashes] = useState(false);
+  const [prompts, setPrompts] = useState<Credentials[]>([]);
+  const [summary, setSummary] = useState('');
+  const [body, setBody] = useState('');
+  const [amend, setAmend] = useState(false);
+  const request = useRef(0);
+  const running = useRef(false);
+  const latestRepo = useRef<string | undefined>(undefined);
+  latestRepo.current = repo;
+
+  const refresh = useCallback(async (id: string) => {
+    const serial = ++request.current;
+    try {
+      const data = await api.snapshot(id);
+      if (serial === request.current && id === latestRepo.current) {
+        setSnapshot(data);
+        setRevision(count => count + 1);
+      }
+    } catch (failure) {
+      if (serial === request.current && id === latestRepo.current) setError(message(failure));
+    }
+  }, []);
+
+  useEffect(() => {
+    void api.settings().then(setSettings, failure => setError(message(failure)));
+    const stopRefresh = api.onRefresh(id => {
+      const active = latestRepo.current;
+      if (active && (!id || id === active)) void refresh(active);
+    });
+    const stopProgress = api.onProgress(event => setProgress(event.message));
+    const stopCredential = api.onCredential(prompt => setPrompts(items => [...items, prompt]));
+    return () => { stopRefresh(); stopProgress(); stopCredential(); };
+  }, [refresh]);
+
+  useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
+  useEffect(() => { if (repo) void refresh(repo); }, [repo, refresh]);
+
+  const guarded = useCallback(async (operation: () => Promise<void>) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError('');
+    setProgress('');
+    try { await operation(); }
+    catch (failure) { setError(message(failure)); }
+    finally { running.current = false; setBusy(false); setProgress(''); }
+  }, []);
+
+  const active = snapshot?.repo.id === repo ? snapshot : undefined;
+  const changes = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
+  const change = changes.find(item => fileKey(item) === selected) ?? changes[0];
+  const selectionKey = change ? fileKey(change) : undefined;
+  const changeSignature = JSON.stringify(change);
+  const comparisonKey = JSON.stringify(review?.comparison);
+
+  useEffect(() => {
+    if (!repo || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
+    let canceled = false;
+    setDiffError(undefined);
+    if (change.area === 'conflict') {
+      void api.conflict(repo, change).then(value => { if (!canceled) setConflict(value); },
+        failure => { if (!canceled) setDiffError(message(failure)); });
+    } else {
+      void api.diff(repo, change, mode === 'history' ? review?.comparison : undefined).then(value => {
+        if (!canceled) setDiff(value);
+      }, failure => { if (!canceled) setDiffError(message(failure)); });
+    }
+    return () => { canceled = true; };
+  }, [repo, revision, changeSignature, comparisonKey, mode]);
+
+  useEffect(() => { setDiff(undefined); setConflict(undefined); }, [repo, selectionKey, comparisonKey]);
+  const head = active?.head;
+  useEffect(() => {
+    if (!repo || !active || mode !== 'history') return;
+    let canceled = false;
+    setHistoryLoading(true);
+    void api.history(repo, historyPath, historyLimit).then(items => {
+      if (canceled) return;
+      setHistory(items);
+      if (!comparison) setCommit(existing => items.find(item => item.id === existing?.id) ?? items[0]);
+    }, failure => { if (!canceled) setError(message(failure)); }).finally(() => { if (!canceled) setHistoryLoading(false); });
+    return () => { canceled = true; };
+  }, [repo, Boolean(active), mode, historyPath, historyLimit, head, revision]);
+
+  const commitId = commit?.id;
+  useEffect(() => {
+    if (!repo || mode !== 'history') return;
+    if (!commitId && !comparison) { setReview(undefined); return; }
+    let canceled = false;
+    const target = comparison?.[1] ?? commitId!;
+    setReview(undefined);
+    void api.review(repo, target, comparison?.[0], parent).then(value => {
+      if (!canceled) setReview(value);
+    }, failure => { if (!canceled) setError(message(failure)); });
+    return () => { canceled = true; };
+  }, [repo, mode, commitId, parent, comparison]);
+
+  function selectRepo(id?: string) {
+    if (id === repo) return;
+    setRepo(id); setMode('changes'); setSelected(undefined); setCommit(undefined); setHistory([]);
+    setReview(undefined); setComparison(undefined); setHistoryPath(undefined); setHistoryLimit(150);
+    setParent(0); setSummary(''); setBody(''); setAmend(false); setError('');
+  }
+
+  useEffect(() => {
+    function keyboard(event: KeyboardEvent) {
+      const target = event.target;
+      if (!(event.ctrlKey || event.metaKey) || !(target instanceof HTMLElement)) return;
+      if (event.key.toLowerCase() === 'o') { event.preventDefault(); open('open'); }
+      if (event.key.toLowerCase() === 'r') { event.preventDefault(); if (repo) void refresh(repo); }
+    }
+    window.addEventListener('keydown', keyboard);
+    return () => window.removeEventListener('keydown', keyboard);
+  });
+
+  function open(kind: OpenMode, path?: string) {
+    if (kind === 'clone') {
+      setForm({ title: 'Clone repository', fields: [{ label: 'Git remote URL or local path' }], button: 'Choose destination',
+        submit: ([source]) => openFolder(kind, undefined, source) });
+    } else void openFolder(kind, path);
+  }
+
+  function openFolder(kind: OpenMode, path?: string, source?: string) {
+    return guarded(async () => {
+      const directory = path ?? await api.directory();
+      if (!directory) return;
+      const opened = await api.open(directory, kind, source);
+      if (!opened) return;
+      setTabs(items => items.some(item => item.id === opened.id) ? items : [...items, opened]);
+      selectRepo(opened.id);
+      setSettings(await api.settings());
+    });
+  }
+
+  function closeRepo(id: string) {
+    const remaining = tabs.filter(item => item.id !== id);
+    setTabs(remaining);
+    if (id === repo) selectRepo(remaining.at(-1)?.id);
+    void api.close(id).catch(failure => setError(message(failure)));
+  }
+
+  function run(action: Action, after?: () => void) {
+    if (!repo) return Promise.resolve();
+    const id = repo;
+    return guarded(async () => {
+      try { await api.action(id, action); after?.(); }
+      finally { if (latestRepo.current === id) await refresh(id); }
+    });
+  }
+
+  function ask(title: string, name: ActionName, fields: Field[], defaults?: Partial<Action>) {
+    setForm({ title, fields, button: title, submit: ([value, secondary]) => run({ name, value, secondary, ...defaults }) });
+  }
+
+  function compare() {
+    if (!active) return;
+    const refs = choices(active.refs);
+    if (!refs.length) return;
+    setForm({ title: 'Compare revisions', fields: [{ label: 'Base (before)', options: refs }, { label: 'Target (after)', options: refs }],
+      button: 'Compare', submit: ([base, tip]) => {
+        setComparison([base, tip]); setCommit(undefined); setParent(0); setMode('history'); setSelected(undefined);
+      } });
+  }
+
+  function commitAction(name: 'cherryPick' | 'revert', item: Commit) {
+    const title = name === 'revert' ? 'Revert commit' : 'Cherry-pick commit';
+    if (item.parents.length < 2 && name === 'cherryPick') {
+      void run({ name, value: item.id });
+      return;
+    }
+    setForm({
+      title: title + ' ' + item.id.slice(0, 8),
+      fields: item.parents.length > 1 ? [{
+        label: 'Mainline parent',
+        options: item.parents.map((id, index) => ({ name: 'Parent ' + (index + 1) + ' · ' + id.slice(0, 8), value: String(index + 1) })),
+        value: String(parent + 1),
+      }] : [],
+      button: title,
+      submit: ([mainline]) => run({ name, value: item.id, secondary: mainline }),
+    });
+  }
+
+  function fileHistory(path: string) {
+    setHistoryPath(path); setHistoryLimit(150); setCommit(undefined); setParent(0); setComparison(undefined); setSelected(undefined); setMode('history');
+  }
+
+  function saveCommit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = [summary.trim(), body.trim()].filter(Boolean).join('\n\n');
+    void run({ name: amend ? 'amend' : 'commit', value }, () => { setSummary(''); setBody(''); setAmend(false); });
+  }
+
+  const current = tabs.find(item => item.id === repo);
+  const counts = active?.changes.length ?? 0;
+  const staged = active?.changes.filter(item => item.area === 'staged').length ?? 0;
+  const conflicts = active?.changes.some(item => item.area === 'conflict');
+  const branchChoices = choices(active?.branches ?? []);
+  const refs = choices(active?.refs.filter(ref => ref !== 'refs/heads/' + active.branch) ?? []);
+  const remotes = choices(active?.remotes.map(remote => remote.name) ?? []);
+  const destination = active?.pushTarget;
+
+  return <div className="shell">
+    <header className="navbar">
+      <button className="brand" title="Repository home" aria-label="Repository home" onClick={() => selectRepo(undefined)}><span><GitFork size={18} /></span>Git Warden</button>
+      <nav className="tabs" aria-label="Open repositories">{tabs.map(item =>
+        <div className="repo-tab" data-active={item.id === repo} key={item.id}>
+          <button onClick={() => selectRepo(item.id)} aria-current={item.id === repo ? 'page' : undefined} title={item.path}>
+            <FolderGit2 size={16} /> {item.name}</button>
+          <button className="icon close-tab" aria-label={'Close ' + item.name} onClick={() => closeRepo(item.id)}><X size={14} /></button>
+        </div>)}
+        <button className="icon new-tab" title="Open repository" aria-label="Open repository" disabled={busy} onClick={() => open('open')}><Plus size={17} /></button>
+      </nav>
+      <button className="icon settings-button" aria-label="Settings" title="Settings" onClick={() => setShowSettings(true)}><Settings2 size={18} /></button>
+    </header>
+
+    {error && <div className="error-bar" role="alert"><TriangleAlert size={16} /><pre>{error}</pre><button className="icon" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
+
+    {!current ? <Welcome settings={settings} open={open} busy={busy} pick={() => setShowSettings(true)} /> :
+      !active ? <Empty title="Loading repository…" detail={current.path} /> : <>
+        <div className="repo-toolbar">
+          <div className="branch-context">
+            <FolderGit2 size={18} />
+            <div><strong>{current.name}</strong><small title={current.path}>{current.path}</small></div>
+          </div>
+          <details className="menu">
+            <summary><GitBranch size={16} />{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}<ChevronDown size={14} /></summary>
+            <div className="popover" onClick={event => { if ((event.target as HTMLElement).closest('button')) event.currentTarget.parentElement?.removeAttribute('open'); }}>
+              <button disabled={busy} onClick={() => ask('Create branch', 'createBranch', [
+                { label: 'Branch name' }, { label: 'Start from', optional: true, value: '', options: [
+                  { name: 'Current HEAD', value: '' }, ...choices(active.refs),
+                ] },
+              ])}>Create branch</button>
+              <button disabled={busy || !branchChoices.length} onClick={() => ask('Switch branch', 'switch', [{ label: 'Local branch', options: branchChoices }])}>Switch branch</button>
+              <button disabled={busy || !branchChoices.length} onClick={() => ask('Rename branch', 'renameBranch', [{ label: 'Local branch', options: branchChoices, value: active.branch }, { label: 'New name' }])}>Rename branch</button>
+              <button disabled={busy || !branchChoices.some(branch => branch.value !== active.branch)} onClick={() => ask('Delete branch', 'deleteBranch', [{ label: 'Local branch', options: branchChoices.filter(branch => branch.value !== active.branch) }])}>Delete merged branch</button>
+              <hr />
+              <button disabled={busy || !refs.length} onClick={() => ask('Merge into current branch', 'merge', [{ label: 'Branch or tag', options: refs }])}>Merge into current branch</button>
+              <button disabled={busy || !refs.length} onClick={() => ask('Rebase current branch', 'rebase', [{ label: 'Rebase onto', options: refs }])}>Rebase current branch</button>
+              <button disabled={busy || !active.head} onClick={() => ask('Create tag', 'tag', [{ label: 'Tag name' }])}>Tag current commit</button>
+            </div>
+          </details>
+          <div className="tracking">{active.upstream && <><span title={active.upstream}>{active.upstream}</span><span title="Commits ahead"><ArrowUp size={13} />{active.ahead}</span><span title="Commits behind"><ArrowDown size={13} />{active.behind}</span></>}</div>
+          <div className="sync-actions">
+            <button disabled={busy || !remotes.length} onClick={() => void run({ name: 'fetch' })}><RefreshCw size={15} /> Fetch</button>
+            <button disabled={busy || !active.upstream} onClick={() => void run({ name: 'pull' })}><ArrowDown size={15} /> Pull</button>
+            {active.upstream && destination ? <button className="primary" disabled={busy}
+              title={'Push to ' + destination.remote + '/' + destination.ref.replace('refs/heads/', '')}
+              onClick={() => void run({ name: 'push', value: destination.remote, secondary: destination.ref, branch: active.branch })}>
+              <ArrowUp size={15} /> <span>Push to {destination.remote}/{destination.ref.replace('refs/heads/', '')}</span>
+            </button> : <button className="primary" disabled={busy || !active.head || !remotes.length || active.branch === '(detached)'}
+              onClick={() => ask('Publish branch', 'publish', [{ label: 'Remote', options: remotes, value: destination?.remote }], { branch: active.branch })}><ArrowUp size={15} /> Publish</button>}
+            <button onClick={() => setShowRemotes(true)}>Remotes</button>
+          </div>
+        </div>
+        {active.ahead > 0 && active.behind > 0 && <div className="operation-bar">
+          <GitMerge size={17} /><span><strong>Branches diverged.</strong> {active.branch} and {active.upstream}</span>
+          <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullMerge' })}>Pull with merge</button>
+          <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullRebase' })}>Pull with rebase</button>
+        </div>}
+        {active.operation && <div className="operation-bar">
+          <TriangleAlert size={17} /><span><strong>{active.operation.kind} in progress</strong>{conflicts ? ' · Resolve the conflicted files to continue.' : ''}</span>
+          <button disabled={busy} onClick={() => void run({ name: 'abort' })}>Abort</button>
+          {active.operation.canSkip && <button disabled={busy} onClick={() => void run({ name: 'skip' })}>Skip</button>}
+          <button className="primary" disabled={busy || conflicts} onClick={() => void run({ name: 'continue' })}>Continue</button>
+        </div>}
+        <main className="workspace">
+          <aside className="sidebar">
+            <div className="view-tabs" aria-label="Repository views">
+              <button aria-pressed={mode === 'changes'} onClick={() => { setSelected(undefined); setMode('changes'); }}><Layers3 size={16} /> Changes <span>{counts}</span></button>
+              <button aria-pressed={mode === 'history'} onClick={() => { setSelected(undefined); setMode('history'); }}><History size={16} /> History</button>
+            </div>
+            {mode === 'changes' ? <>
+              <div className="sidebar-scroll">
+                {counts ? <FileList changes={changes} selected={selectionKey} onSelect={setSelected} /> : <p className="sidebar-empty"><Check size={15} /> Working tree clean</p>}
+              </div>
+              <div className="stash-bar"><button onClick={() => setShowStashes(true)}><Archive size={15} /> Stashes <span>{active.stashes.length}</span></button>
+                <button className="icon" title="Stash changes" aria-label="Stash changes" disabled={busy || !counts || conflicts}
+                  onClick={() => ask('Stash changes', 'stash', [{ label: 'Message (optional)', optional: true }])}><Plus size={16} /></button></div>
+              <form className="commit-form" onSubmit={saveCommit}>
+                <label htmlFor="commit-summary">Commit changes</label>
+                <input id="commit-summary" value={summary} onChange={event => setSummary(event.target.value)} placeholder="Summary" required={!amend} />
+                <textarea aria-label="Commit description" value={body} onChange={event => setBody(event.target.value)} placeholder="Description (optional)" rows={3} />
+                {active.head && <label className="check"><input type="checkbox" checked={amend} onChange={event => setAmend(event.target.checked)} /> Amend latest commit</label>}
+                <button className="primary" disabled={busy || conflicts || Boolean(active.operation) || (!amend && (!staged || !summary.trim()))}>
+                  <GitCommitHorizontal size={17} /> {amend ? 'Amend commit' : staged ? 'Commit ' + staged + (staged === 1 ? ' file' : ' files') : 'Commit'}
+                </button>
+              </form>
+            </> : <>
+              <button className="compare-button" disabled={!active.refs.length} onClick={compare}><GitCompareArrows size={16} /> Compare revisions</button>
+              <HistoryList commits={history} selected={commitId} path={historyPath} busy={historyLoading} select={item => {
+                setCommit(item); setComparison(undefined); setParent(0); setSelected(undefined);
+              }} clear={() => { setHistoryPath(undefined); setCommit(undefined); }} count={historyLimit}
+                more={() => setHistoryLimit(limit => Math.min(1000, limit + 150))} />
+            </>}
+          </aside>
+          <section className="review-panel" aria-label="Repository review">
+            {mode === 'history' && (commit || comparison) && <div className="history-header">
+              <div><h2>{comparison ? 'Revision comparison' : commit?.subject || '(no subject)'}</h2>
+                <p>{comparison ? comparison.map(ref => choices([ref])[0].name).join(' → ') : [
+                  commit?.id.slice(0, 12), commit?.author, commit && new Date(commit.date).toLocaleDateString(),
+                ].filter(Boolean).join(' · ')}</p></div>
+              <div className="file-actions">
+                {commit && commit.parents.length > 1 && <select aria-label="Merge commit parent" value={parent}
+                  onChange={event => { setSelected(undefined); setParent(Number(event.target.value)); }}>
+                  {commit.parents.map((id, index) => <option value={index} key={id}>Parent {index + 1} · {id.slice(0, 8)}</option>)}
+                </select>}
+                {commit && <>
+                  <button disabled={busy} onClick={() => commitAction('cherryPick', commit)}>Cherry-pick</button>
+                  <button disabled={busy} onClick={() => commitAction('revert', commit)}>Revert</button>
+                  <button disabled={busy} onClick={() => ask('Create tag', 'tag', [{ label: 'Tag name' }], { secondary: commit.id })}>Tag</button>
+                </>}
+              </div>
+              {!comparison && review?.message && review.message !== commit?.subject && <pre className="commit-message">{review.message.split('\n').slice(1).join('\n').trim()}</pre>}
+              {!!changes.length && <select className="history-files" aria-label="Commit changed file" value={selectionKey}
+                onChange={event => setSelected(event.target.value)}>
+                {changes.map(item => <option key={fileKey(item)} value={fileKey(item)}>{item.status} · {item.oldPath ? item.oldPath + ' → ' : ''}{item.path}</option>)}
+              </select>}
+            </div>}
+            {!change ? <Empty title={mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
+              detail={mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
+              : change.area === 'conflict' ? <ConflictPane key={selectionKey} change={change} conflict={conflict} operation={active.operation}
+                busy={busy} onAction={value => void run(value)} error={diffError} /> :
+                <ReviewPane change={change} diff={diff} busy={busy} error={diffError}
+                  fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
+          </section>
+        </main>
+      </>}
+    <footer className="statusbar">
+      <span>{active ? <><GitBranch size={14} /> {active.branch}</> : <><GitFork size={14} /> Git Warden</>}</span>
+      <span className="live-status" role="status">{busy ? progress || 'Running Git…' : active ? 'Ready' : ''}</span>
+      {active && <button className="icon" aria-label="Refresh repository" title="Refresh repository" onClick={() => repo && void refresh(repo)}><RefreshCw size={14} /></button>}
+    </footer>
+    {form && <FormModal form={form} close={() => setForm(undefined)} />}
+    {showSettings && <Modal title="Settings" onCancel={() => setShowSettings(false)}>
+      <label>Theme <select value={settings.theme} onChange={event => {
+        void api.theme(event.target.value as Theme).then(setSettings, failure => setError(message(failure)));
+      }}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label>
+      <div className="setting-path"><CircleHelp size={16} /><span>{settings.git ?? (settings.gitVersion ? 'Git from your PATH' : 'Git was not found on your PATH')}</span></div>
+      {settings.gitVersion && <p className="muted git-version">{settings.gitVersion}</p>}
+      <div className="modal-actions"><button onClick={() => void guarded(async () => setSettings(await api.chooseGit()))}>Choose Git executable</button>
+        <button className="primary" onClick={() => setShowSettings(false)}>Done</button></div>
+    </Modal>}
+    {showRemotes && active && <Modal title="Remotes" onCancel={() => setShowRemotes(false)}>
+      <div className="manage-list">{active.remotes.map(remote => <div key={remote.name}>
+        <span><strong>{remote.name}</strong><small>Fetch · {remote.fetch}</small><small>Push · {remote.push}</small></span>
+        <button disabled={busy} onClick={() => {
+          setShowRemotes(false);
+          setForm({ title: 'Edit remote URL', fields: [
+            { label: 'URL type', options: [{ name: 'Fetch / default push', value: 'fetch' }, { name: 'Push only', value: 'push' }] },
+            { label: 'New remote URL' },
+          ], submit: ([type, url]) => run({ name: type === 'push' ? 'editPushRemote' : 'editRemote', value: remote.name, secondary: url }) });
+        }}>Edit</button>
+        <button disabled={busy} onClick={() => {
+          setShowRemotes(false); setForm({ title: 'Remove remote ' + remote.name + '?', fields: [],
+            button: 'Remove remote', submit: () => run({ name: 'removeRemote', value: remote.name }) });
+        }}>Remove</button>
+      </div>)}</div>
+      {!active.remotes.length && <p className="muted">No remotes configured.</p>}
+      <div className="modal-actions"><button className="primary" disabled={busy} onClick={() => {
+        setShowRemotes(false); ask('Add remote', 'addRemote', [{ label: 'Name', value: 'origin' }, { label: 'URL or local path' }]);
+      }}><Plus size={15} /> Add remote</button></div>
+    </Modal>}
+    {showStashes && active && <Modal title="Stashes" onCancel={() => setShowStashes(false)}>
+      <div className="manage-list">{active.stashes.map(stash => <div key={stash.id}>
+        <span><strong>{stash.subject}</strong><small>{stash.id}</small></span>
+        {(['stashApply', 'stashPop', 'stashDrop'] as const).map((name, index) =>
+          <button key={name} disabled={busy} onClick={() => { setShowStashes(false); void run({ name, value: stash.id }); }}>{['Apply', 'Pop', 'Drop'][index]}</button>)}
+      </div>)}</div>
+      {!active.stashes.length && <p className="muted">No saved stashes.</p>}
+      <div className="modal-actions"><button onClick={() => setShowStashes(false)}>Done</button></div>
+    </Modal>}
+    {prompts[0] && <CredentialModal key={prompts[0].id} prompt={prompts[0]} finish={answer => {
+      void api.credential(prompts[0].id, answer).then(() => setPrompts(items => items.slice(1)), failure => setError(message(failure)));
+    }} />}
+  </div>;
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

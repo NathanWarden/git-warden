@@ -1,0 +1,221 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const test = require('node:test');
+const { Git } = require('../dist/git.cjs');
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'warden-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  git(root, 'init', '-b', 'main');
+  git(root, 'config', 'user.email', 'warden@example.test');
+  git(root, 'config', 'user.name', 'Warden Test');
+  git(root, 'config', 'core.autocrlf', 'false');
+  const tree = await new Git().open(root);
+  return {
+    root, tree,
+    write: (path, data) => writeFile(join(root, path), data),
+    command: (...args) => git(root, ...args),
+    change: async (path, area) => (await tree.snapshot()).changes.find(item => item.path === path && item.area === area),
+  };
+}
+
+test('stages a later text hunk, rejects stale patches, then unstages', async t => {
+  const { tree, write, command, change } = await fixture(t);
+  const path = 'notes ü.txt';
+  const text = Array.from({ length: 22 }, (_value, index) => 'line ' + (index + 1)).join('\n') + '\n';
+  await write(path, text);
+  await tree.action({ name: 'stage', change: await change(path, 'untracked') });
+  await tree.action({ name: 'commit', value: 'Initial notes' });
+  await write(path, text.replace('line 1\n', 'one\nextra\n').replace('line 21\n', 'twenty-one\n'));
+  const unstaged = await change(path, 'unstaged');
+  const diff = await tree.diff(unstaged);
+  assert.equal(diff.hunks.length, 2);
+  await tree.action({ name: 'stageHunk', change: unstaged, token: diff.token, hunk: 1 });
+  assert.match(command('diff', '--cached'), /\+twenty-one/);
+  assert.doesNotMatch(command('diff', '--cached'), /\+extra/);
+  await assert.rejects(tree.action({ name: 'stageHunk', change: unstaged, token: diff.token, hunk: 0 }), /changed/);
+  const staged = await change(path, 'staged');
+  const stagedDiff = await tree.diff(staged);
+  await tree.action({ name: 'unstageHunk', change: staged, token: stagedDiff.token, hunk: 0 });
+  assert.equal(command('diff', '--cached'), '');
+  assert.match(command('diff'), /\+extra/);
+});
+
+test('shows unborn commits, image bytes from every comparison, and old rename paths', async t => {
+  const { tree, write, command, change } = await fixture(t);
+  const first = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]);
+  await write('before.png', first);
+  const untracked = await change('before.png', 'untracked');
+  assert.equal((await tree.diff(untracked)).before.kind, 'missing');
+  await tree.action({ name: 'stage', change: untracked });
+  const staged = await change('before.png', 'staged');
+  assert.equal((await tree.diff(staged)).before.kind, 'missing');
+  await tree.action({ name: 'unstage', change: staged });
+  command('add', '.');
+  command('commit', '-m', 'Add image');
+  const initial = command('rev-parse', 'HEAD');
+  const firstReview = await tree.review(initial);
+  assert.equal(firstReview.changes.length, 1);
+  assert.deepEqual((await tree.diff(firstReview.changes[0], firstReview.comparison)).after.bytes, Uint8Array.from(first));
+  command('mv', 'before.png', 'after.png');
+  const rename = await change('after.png', 'staged');
+  assert.equal(rename.oldPath, 'before.png');
+  const renameDiff = await tree.diff(rename);
+  assert.deepEqual(renameDiff.before.bytes, renameDiff.after.bytes);
+  command('commit', '-m', 'Move image');
+  await write('after.png', second);
+  const work = await tree.diff(await change('after.png', 'unstaged'));
+  assert.deepEqual(work.before.bytes, Uint8Array.from(first));
+  assert.deepEqual(work.after.bytes, Uint8Array.from(second));
+  command('add', '.');
+  command('commit', '-m', 'Edit image');
+  const tip = command('rev-parse', 'HEAD');
+  const review = await tree.review(tip, initial);
+  assert.equal(review.changes.at(-1).area, 'history');
+  assert.equal((await tree.history()).length, 3);
+  assert.equal((await tree.history('after.png')).length, 3);
+  command('switch', '--detach');
+  assert.equal((await tree.snapshot()).branch, '(detached)');
+});
+
+test('detects and resolves an externally started merge and a rebase after reopening', async t => {
+  const { root, tree, write, command, change } = await fixture(t);
+  await write('shared.txt', 'base\n');
+  command('add', '.');
+  command('commit', '-m', 'Base');
+  await tree.action({ name: 'createBranch', value: 'feature' });
+  await write('shared.txt', 'feature\n');
+  command('commit', '-am', 'Feature');
+  await tree.action({ name: 'switch', value: 'main' });
+  await write('shared.txt', 'main\n');
+  command('commit', '-am', 'Main');
+  assert.throws(() => command('merge', 'feature'));
+  const reopened = await new Git().open(root);
+  assert.equal((await reopened.snapshot()).operation.kind, 'merge');
+  const conflicted = await change('shared.txt', 'conflict');
+  const parts = await reopened.conflict(conflicted);
+  assert.equal(parts.base.text, 'base\n');
+  assert.equal(parts.current.text, 'main\n');
+  assert.equal(parts.incoming.text, 'feature\n');
+  await reopened.action({ name: 'resolve', change: conflicted, resolution: 'edit', value: 'merged\n' });
+  await reopened.action({ name: 'continue' });
+  assert.equal((await reopened.snapshot()).operation, undefined);
+  assert.equal(command('show', 'HEAD:shared.txt'), 'merged');
+  command('switch', 'feature');
+  // Use an independent branch from the original shared base to force a rebase conflict.
+  command('branch', 'other', 'HEAD^');
+  command('switch', 'other');
+  await write('shared.txt', 'other\n');
+  command('commit', '-am', 'Other');
+  assert.throws(() => command('rebase', 'feature'));
+  assert.equal((await reopened.snapshot()).operation.kind, 'rebase');
+  const rebasing = await change('shared.txt', 'conflict');
+  const sides = await reopened.conflict(rebasing);
+  assert.equal(sides.current.text, 'feature\n');
+  assert.equal(sides.incoming.text, 'other\n');
+  await reopened.action({ name: 'resolve', change: rebasing, resolution: 'incoming' });
+  await reopened.action({ name: 'continue' });
+  assert.equal(command('show', 'HEAD:shared.txt'), 'other');
+});
+
+test('publishes and syncs through a local remote and recognizes a linked worktree', async t => {
+  const { root, tree, write, command } = await fixture(t);
+  const directory = await mkdtemp(join(tmpdir(), 'warden-remote-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const remote = join(directory, 'remote.git');
+  const peer = join(directory, 'peer');
+  git(directory, 'init', '--bare', '-b', 'main', remote);
+  await write('hello.txt', 'hello\n');
+  command('add', '.');
+  command('commit', '-m', 'Base');
+  await tree.action({ name: 'addRemote', value: 'origin', secondary: remote });
+  assert.equal((await tree.snapshot()).remotes[0].fetch, remote);
+  await tree.action({ name: 'publish', value: 'origin' });
+  await mkdir(peer);
+  await new Git().run(peer, ['clone', '--', remote, peer]);
+  git(peer, 'config', 'user.email', 'warden@example.test');
+  git(peer, 'config', 'user.name', 'Warden Test');
+  await writeFile(join(peer, 'incoming.txt'), 'incoming\n');
+  git(peer, 'add', '.');
+  git(peer, 'commit', '-m', 'Incoming');
+  git(peer, 'push');
+  await tree.action({ name: 'fetch' });
+  assert.equal((await tree.snapshot()).behind, 1);
+  await tree.action({ name: 'pull' });
+  await write('hello.txt', 'updated\n');
+  command('commit', '-am', 'Update');
+  const destination = (await tree.snapshot()).pushTarget;
+  await tree.action({ name: 'push', value: destination.remote, secondary: destination.ref });
+  assert.equal((await tree.snapshot()).ahead, 0);
+  const linked = join(directory, 'linked');
+  git(root, 'worktree', 'add', '-b', 'linked', linked);
+  const second = await new Git().open(linked);
+  assert.equal(second.common, tree.common);
+  assert.equal((await second.snapshot()).branch, 'linked');
+});
+
+test('handles stash operations and multiple entries', async t => {
+  const { tree, write, command } = await fixture(t);
+  await write('work.txt', 'base\n');
+  command('add', '.');
+  command('commit', '-m', 'Base');
+  await write('work.txt', 'one\n');
+  await tree.action({ name: 'stash', value: 'first' });
+  await write('work.txt', 'two\n');
+  await tree.action({ name: 'stash', value: 'second' });
+  const { stashes } = await tree.snapshot();
+  assert.deepEqual(stashes.map(item => item.id), ['stash@{0}', 'stash@{1}']);
+  await tree.action({ name: 'stashDrop', value: 'stash@{1}' });
+  await tree.action({ name: 'stashPop', value: 'stash@{0}' });
+  assert.equal((await tree.snapshot()).stashes.length, 0);
+  assert.match(command('diff'), /\+two/);
+});
+
+test('surfaces hooks and non-fast-forward failures and allows an explicit merge', async t => {
+  const { root, tree, write, command } = await fixture(t);
+  const directory = await mkdtemp(join(tmpdir(), 'warden-diverged-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const remote = join(directory, 'remote.git');
+  const peer = join(directory, 'peer');
+  git(directory, 'init', '--bare', '-b', 'main', remote);
+  await write('base.txt', 'base\n');
+  command('add', '.');
+  command('commit', '-m', 'Base');
+  await tree.action({ name: 'addRemote', value: 'origin', secondary: remote });
+  await tree.action({ name: 'publish', value: 'origin', branch: 'main' });
+  git(directory, 'clone', remote, peer);
+  git(peer, 'config', 'user.email', 'warden@example.test');
+  git(peer, 'config', 'user.name', 'Warden Test');
+  const hook = join(root, '.git', 'hooks', 'pre-commit');
+  await writeFile(hook, '#!/bin/sh\nprintf "warden fixture hook rejected commit\\n"\nexit 1\n', { mode: 0o755 });
+  await write('local.txt', 'local only\n');
+  command('add', '.');
+  await assert.rejects(tree.action({ name: 'commit', value: 'Must fail' }, () => {}), /fixture hook rejected/);
+  await rm(hook);
+  await tree.action({ name: 'commit', value: 'Local commit' });
+  await writeFile(join(peer, 'peer.txt'), 'peer only\n');
+  git(peer, 'add', '.');
+  git(peer, 'commit', '-m', 'Peer commit');
+  git(peer, 'push');
+  await assert.rejects(tree.action({ name: 'push', value: 'origin', secondary: 'refs/heads/main' }), /rejected/);
+  await assert.rejects(tree.action({ name: 'pull' }), /fast-forward/i);
+  const diverged = await tree.snapshot();
+  assert.equal(diverged.ahead, 1);
+  assert.equal(diverged.behind, 1);
+  await tree.action({ name: 'pullMerge' });
+  assert.equal((await tree.snapshot()).behind, 0);
+  assert.match(command('show', 'HEAD:peer.txt'), /peer only/);
+});
+
+test('reports a missing Git executable', async t => {
+  const { root } = await fixture(t);
+  await assert.rejects(new Git(join(root, 'missing-git')).open(root), /Choose an installed Git executable/);
+});

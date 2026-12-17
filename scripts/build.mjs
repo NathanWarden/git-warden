@@ -1,0 +1,29 @@
+import { build } from 'esbuild';
+import { copyFile, mkdir } from 'node:fs/promises';
+
+await mkdir('dist', { recursive: true });
+await Promise.all([
+  build({
+    entryPoints: {
+      main: 'src/main/index.ts',
+      preload: 'src/main/preload.ts',
+      git: 'src/main/git.ts',
+    },
+    bundle: true,
+    platform: 'node',
+    external: ['electron', 'electron-squirrel-startup'],
+    format: 'cjs',
+    outExtension: { '.js': '.cjs' },
+    outdir: 'dist',
+  }),
+  build({
+    entryPoints: { app: 'src/renderer/app.tsx', 'image-worker': 'src/renderer/image-worker.ts' },
+    bundle: true,
+    format: 'esm',
+    target: 'es2022',
+    jsx: 'automatic',
+    outdir: 'dist',
+  }),
+  copyFile('src/renderer/index.html', 'dist/index.html'),
+  copyFile('src/main/askpass.cjs', 'dist/askpass.cjs'),
+]);

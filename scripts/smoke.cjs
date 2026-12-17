@@ -1,0 +1,191 @@
+const assert = require('node:assert/strict');
+const { app, BrowserWindow, dialog } = require('electron');
+const { execFileSync } = require('node:child_process');
+const { createServer } = require('node:http');
+const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+
+const root = mkdtempSync(join(tmpdir(), 'warden-desktop-'));
+const repo = join(root, 'demo-project');
+mkdirSync(repo);
+mkdirSync(join(root, 'profile'));
+app.setPath('userData', join(root, 'profile'));
+app.commandLine.appendSwitch('disable-gpu');
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
+dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+
+const command = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString();
+command('init', '-b', 'main');
+command('config', 'user.name', 'Smoke Test');
+command('config', 'user.email', 'smoke@example.test');
+
+require('../dist/main.cjs');
+
+function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+async function until(check, label) {
+  for (let index = 0; index < 150; index++) {
+    if (await check()) return;
+    await delay(100);
+  }
+  throw new Error('Timed out waiting for ' + label);
+}
+
+function bitmap() {
+  const bytes = Buffer.alloc(58);
+  bytes.write('BM');
+  bytes.writeUInt32LE(58, 2);
+  bytes.writeUInt32LE(54, 10);
+  bytes.writeUInt32LE(40, 14);
+  bytes.writeUInt32LE(1, 18);
+  bytes.writeUInt32LE(1, 22);
+  bytes.writeUInt16LE(1, 26);
+  bytes.writeUInt16LE(24, 28);
+  bytes.writeUInt32LE(4, 34);
+  bytes[56] = 255;
+  return bytes.toString('base64');
+}
+
+function gif() {
+  const bytes = Buffer.from('47494638396101000100800000ff00000000002c00000000010001000002024401003b', 'hex');
+  return Buffer.concat([bytes.subarray(0, -1), bytes.subarray(19)]).toString('base64');
+}
+
+function orient(jpeg) {
+  // APP1 EXIF with TIFF orientation 6 (90 degrees clockwise).
+  const segment = Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000', 'hex');
+  return Buffer.concat([jpeg.subarray(0, 2), segment, jpeg.subarray(2)]).toString('base64');
+}
+
+async function main() {
+  await app.whenReady();
+  await until(() => BrowserWindow.getAllWindows().length, 'window');
+  const window = BrowserWindow.getAllWindows()[0];
+  const run = code => window.webContents.executeJavaScript(code);
+  const watch = async (value, label) => until(() => run(value), label);
+  window.webContents.on('console-message', details => {
+    if (details.level === 'error') process.stderr.write(details.message + '\n');
+  });
+  await watch("!!document.querySelector('.welcome') && !!window.warden", 'workspace UI and isolated preload');
+
+  const pixels = await run(String.raw`
+    (() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 2;
+      canvas.height = 1;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 1, 1);
+      const png = canvas.toDataURL('image/png').split(',')[1];
+      const jpeg = canvas.toDataURL('image/jpeg').split(',')[1];
+      const webp = canvas.toDataURL('image/webp').split(',')[1];
+      ctx.fillStyle = '#00f'; ctx.fillRect(1, 0, 1, 1);
+      const changed = canvas.toDataURL('image/png').split(',')[1];
+      canvas.width = 3;
+      ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 1, 1);
+      ctx.fillStyle = '#ff0'; ctx.fillRect(1, 0, 2, 1);
+      const sized = canvas.toDataURL('image/png').split(',')[1];
+      return { png, jpeg, webp, changed, sized };
+    })()
+  `);
+  const jpeg = Buffer.from(pixels.jpeg, 'base64');
+  const bad = Buffer.from(pixels.png, 'base64');
+  bad.writeUInt32BE(25_000, 16);
+  const fixtures = [
+    ['png', pixels.png, pixels.changed, 1, [2, 1], false],
+    ['jpg', pixels.jpeg, orient(jpeg), 2, [1, 2], false],
+    ['webp', pixels.webp, pixels.webp, 0, [2, 1], false],
+    ['gif', gif(), gif(), 0, [1, 1], true],
+    ['bmp', bitmap(), bitmap(), 0, [1, 1], false],
+    ['resized', pixels.png, pixels.sized, 2, [3, 1], false],
+    ['added', null, pixels.png, 2, [2, 1], false],
+    ['deleted', pixels.png, null, 2, [0, 0], false],
+  ];
+  for (const [name, before, after, changed, dimensions, animated] of fixtures) {
+    const result = await run(String.raw`
+      new Promise((resolve, reject) => {
+        const worker = new Worker('./image-worker.js', { type: 'module' });
+        worker.onerror = () => reject(new Error('Worker failed'));
+        worker.onmessage = ({data}) => {
+          worker.terminate();
+          resolve({ error: data.error, changed: data.changed, dims: data.newSize, animated: data.animated?.[1] });
+          data.frames?.forEach(frame => frame?.close());
+        };
+        const bytes = base64 => base64 ? Uint8Array.from(atob(base64), char => char.charCodeAt(0)) : undefined;
+        worker.postMessage({ before: bytes(` + JSON.stringify(before) + String.raw`), after: bytes(` + JSON.stringify(after) + String.raw`) });
+      })
+    `);
+    assert.equal(result.error, undefined, name);
+    assert.equal(result.changed, changed, name);
+    assert.deepEqual(result.dims, dimensions, name);
+    if (after) assert.equal(result.animated, animated, name);
+  }
+  for (const [sample, expected] of [[bad.toString('base64'), /too large/], ['YQ==', /unsupported/]]) {
+    const error = await run(`
+      new Promise(resolve => {
+        const worker = new Worker('./image-worker.js', { type: 'module' });
+        worker.onmessage = ({data}) => { worker.terminate(); resolve(data.error); };
+        worker.postMessage({ after: Uint8Array.from(atob(${JSON.stringify(sample)}), char => char.charCodeAt(0)) });
+      })
+    `);
+    assert.match(error, expected);
+  }
+
+  writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.png, 'base64'));
+  writeFileSync(join(repo, 'notes.txt'), 'before\n');
+  command('add', '.');
+  command('commit', '-m', 'Initial files');
+  writeFileSync(join(repo, 'notes.txt'), 'after\n');
+  writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.changed, 'base64'));
+  command('add', 'banner.png');
+
+  await run("document.querySelector('.welcome-actions button').click()");
+  await watch("document.body.innerText.includes('demo-project') && document.body.innerText.includes('changed pixels')", 'staged image comparison');
+  assert.equal(await run("document.querySelectorAll('.image-panels canvas').length"), 3);
+  await run("[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes('notes.txt')).click()");
+  await watch("document.body.innerText.includes('Stage hunk')", 'unstaged text diff');
+  await run("[...document.querySelectorAll('button')].find(button => button.textContent === 'Stage hunk').click()");
+  await watch("document.body.innerText.includes('Commit 2 files')", 'partial staging over IPC');
+  assert.match(command('diff', '--cached'), /\+after/);
+  await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('History')).click()");
+  await watch("document.body.innerText.includes('Initial files')", 'commit graph');
+  assert.ok(await run("!!document.querySelector('.commit-row .graph')"));
+
+  const http = createServer((_request, response) => {
+    response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Warden smoke"' });
+    response.end();
+  });
+  try {
+    await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+    const clone = join(root, 'clone');
+    mkdirSync(clone);
+    const url = 'http://127.0.0.1:' + http.address().port + '/private.git';
+    await run('window.authResult = window.warden.open(' + JSON.stringify(clone) + ', "clone", ' +
+      JSON.stringify(url) + ').then(() => "", error => error.message); true');
+    await watch("!!document.querySelector('dialog[aria-label=\"Git authentication\"]')", 'Git askpass prompt');
+    await run("document.querySelector('dialog[aria-label=\"Git authentication\"] button[aria-label=\"Close dialog\"]').click()");
+    const failure = await run('window.authResult');
+    assert.match(failure, /could not read Username|terminal prompts disabled|authentication/i);
+  } finally {
+    http.close();
+  }
+
+  if (process.env.WARDEN_SMOKE_SCREENSHOT) {
+    const image = await window.webContents.capturePage();
+    writeFileSync(process.env.WARDEN_SMOKE_SCREENSHOT, image.toPNG());
+  }
+  console.log('Electron smoke passed: isolated preload, eight image cases, preview limits, staged image, text hunk, history, and Git askpass cancellation.');
+}
+
+void main().then(() => {
+  rmSync(root, { recursive: true, force: true });
+  app.exit(0);
+}, error => {
+  console.error(error);
+  const window = BrowserWindow.getAllWindows()[0];
+  if (window && !window.isDestroyed()) {
+    void window.webContents.executeJavaScript('document.body.innerText').then(text => {
+      console.error(text.slice(0, 2500));
+      app.exit(1);
+    }, () => app.exit(1));
+  } else app.exit(1);
+});

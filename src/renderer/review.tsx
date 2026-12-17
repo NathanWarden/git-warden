@@ -1,0 +1,233 @@
+import { useEffect, useRef, useState } from 'react';
+import { Columns2, File, FileCode2, FileImage, FileWarning, Minus, Plus, Rows3, Scan, ZoomIn, ZoomOut } from 'lucide-react';
+import type { Action, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
+
+export function filename(path: string) { return path.split('/').at(-1) ?? path; }
+export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {
+  if (/\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(path)) return <FileImage size={size} />;
+  if (/\.(tsx?|jsx?|py|go|rs|sh|css|html|json|yaml|toml|md)$/i.test(path)) return <FileCode2 size={size} />;
+  return <File size={size} />;
+}
+export function Empty({ title, detail }: { title: string; detail?: string }) {
+  return <div className="empty"><span className="empty-icon"><FileCode2 size={24} /></span><h2>{title}</h2>{detail && <p>{detail}</p>}</div>;
+}
+
+interface TextRow { side: 'added' | 'removed' | 'context' | 'note'; before?: number; after?: number; text: string }
+function rows(hunk: Hunk): TextRow[] {
+  const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(hunk.header);
+  let before = Number(range?.[1]);
+  let after = Number(range?.[2]);
+  return hunk.lines.map(value => {
+    const text = value.slice(1);
+    if (value.startsWith('+')) return { side: 'added', after: after++, text };
+    if (value.startsWith('-')) return { side: 'removed', before: before++, text };
+    if (value.startsWith(' ')) return { side: 'context', before: before++, after: after++, text };
+    return { side: 'note', text: value };
+  });
+}
+
+function pairs(values: TextRow[]) {
+  const paired: [TextRow | undefined, TextRow | undefined][] = [];
+  for (let index = 0; index < values.length;) {
+    const row = values[index++];
+    if (row.side === 'context' || row.side === 'note') paired.push([row, row]);
+    else {
+      const left: TextRow[] = [], right: TextRow[] = [];
+      index--;
+      while (values[index]?.side === 'removed') left.push(values[index++]);
+      while (values[index]?.side === 'added') right.push(values[index++]);
+      for (let offset = 0; offset < Math.max(left.length, right.length); offset++) paired.push([left[offset], right[offset]]);
+    }
+  }
+  return paired;
+}
+
+function marker(row?: TextRow) {
+  return row?.side === 'added' ? '+' : row?.side === 'removed' ? '−' : ' ';
+}
+
+function TextDiff({ diff, split, change, action, busy }: {
+  diff: Diff; split: boolean; change: Change; action: (value: Action) => void; busy: boolean;
+}) {
+  return diff.hunks.length ? <div className="text-diff">{diff.hunks.map((hunk, index) => {
+    const values = rows(hunk);
+    return <section className="hunk" key={index} aria-label={'Hunk ' + (index + 1)}>
+      <div className="hunk-header"><code>{hunk.header}</code>{diff.token &&
+        <button className="small" disabled={busy} onClick={() => action({
+          name: change.area === 'staged' ? 'unstageHunk' : 'stageHunk', change, token: diff.token, hunk: index,
+        })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</div>
+      <div className="code-scroll">{split ? <table aria-label="Side-by-side diff" className="split-code"><tbody>
+        {pairs(values).map(([left, right], row) => <tr key={row}>{[left, right].map((item, side) =>
+          <td className={item?.side ?? 'gap'} key={side}><span className="line-number">{side ? item?.after : item?.before}</span>
+            <span className="marker">{marker(item)}</span><code>{item?.text}</code></td>)}</tr>)}
+      </tbody></table> : <table aria-label="Unified diff" className="unified-code"><tbody>
+        {values.map((row, index) => <tr className={row.side} key={index}>
+          <td className="line-number">{row.before}</td><td className="line-number">{row.after}</td>
+          <td className="marker">{marker(row)}</td><td><code>{row.text}</code></td>
+        </tr>)}
+      </tbody></table>}</div>
+    </section>;
+  })}</div> : <Empty title="No text hunks" detail="This change may affect a filename, file mode, or empty file." />;
+}
+
+interface ImageResult {
+  frames: [ImageBitmap | undefined, ImageBitmap | undefined, ImageBitmap];
+  width: number; height: number; oldSize: [number, number]; newSize: [number, number];
+  changed: number; animated: [boolean, boolean];
+}
+
+function ImageDiff({ diff }: { diff: Diff }) {
+  const [result, setResult] = useState<ImageResult>();
+  const [error, setError] = useState('');
+  const [zoom, setZoom] = useState<number>();
+  const [fit, setFit] = useState(1);
+  const canvases = useRef<(HTMLCanvasElement | null)[]>([]);
+  const viewports = useRef<(HTMLDivElement | null)[]>([]);
+  const drag = useRef<{ x: number; y: number; left: number; top: number } | undefined>(undefined);
+  useEffect(() => {
+    const worker = new Worker(new URL('./image-worker.js', import.meta.url), { type: 'module' });
+    let loaded: ImageResult | undefined;
+    setResult(undefined);
+    setError('');
+    setZoom(undefined);
+    worker.onmessage = (event: MessageEvent<ImageResult | { error: string }>) => {
+      if ('error' in event.data) setError(event.data.error);
+      else { loaded = event.data; setResult(loaded); }
+      worker.terminate();
+    };
+    worker.onerror = () => setError('The image preview could not be generated.');
+    worker.postMessage({ before: diff.before.bytes, after: diff.after.bytes });
+    return () => { worker.terminate(); loaded?.frames.forEach(bitmap => bitmap?.close()); };
+  }, [diff]);
+
+  useEffect(() => {
+    if (!result) return;
+    result.frames.forEach((bitmap, index) => {
+      const context = canvases.current[index]?.getContext('2d');
+      if (bitmap && context) context.drawImage(bitmap, 0, 0);
+    });
+    const node = viewports.current[0];
+    if (!node) return;
+    const observer = new ResizeObserver(() => setFit(Math.min(1, (node.clientWidth - 16) / result.width,
+      (node.clientHeight - 16) / result.height)));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [result]);
+
+  if (error) return <Empty title="Image preview unavailable" detail={error + ' ' + fileDetails(diff)} />;
+  if (!result) return <Empty title="Comparing images…" />;
+  const scale = Math.max(0.001, zoom ?? fit);
+  const dimensions = [result.oldSize, result.newSize, [result.width, result.height]];
+  return <div className="image-review">
+    <div className="image-tools">
+      <span>{result.changed ? result.changed.toLocaleString() + ' changed pixels' : 'No visual change'}</span>
+      <div className="segmented">
+        <button className="icon" aria-label="Zoom out" onClick={() => setZoom(Math.max(.05, scale / 1.25))}><ZoomOut size={16} /></button>
+        <button onClick={() => setZoom(1)} title="Actual size">{Math.round(scale * 100)}%</button>
+        <button className="icon" aria-label="Zoom in" onClick={() => setZoom(Math.min(8, scale * 1.25))}><ZoomIn size={16} /></button>
+        <button className="icon" aria-label="Fit images" onClick={() => setZoom(undefined)}><Scan size={16} /></button>
+      </div>
+    </div>
+    <div className="image-panels">{['Before', 'After', 'Diff'].map((title, index) => <section key={title}>
+      <header><strong>{title}</strong><span>{dimensions[index][0]
+        ? dimensions[index].join(' × ') + (result.animated[index] ? ' · first frame' : '') : 'Missing'}</span></header>
+      <div ref={node => { viewports.current[index] = node; }} className="image-viewport" tabIndex={0}
+        aria-label={title + ' image viewport'} onScroll={event => {
+          const { scrollLeft, scrollTop } = event.currentTarget;
+          viewports.current.forEach(other => {
+            if (other && other !== event.currentTarget && (other.scrollLeft !== scrollLeft || other.scrollTop !== scrollTop)) {
+              other.scrollTo(scrollLeft, scrollTop);
+            }
+          });
+        }} onPointerDown={event => {
+          if (event.button !== 0 || event.target !== canvases.current[index]) return;
+          const node = event.currentTarget;
+          drag.current = { x: event.clientX, y: event.clientY, left: node.scrollLeft, top: node.scrollTop };
+          node.setPointerCapture(event.pointerId);
+        }} onPointerMove={event => {
+          const start = drag.current;
+          if (start) event.currentTarget.scrollTo(start.left + start.x - event.clientX, start.top + start.y - event.clientY);
+        }} onPointerUp={() => { drag.current = undefined; }} onPointerCancel={() => { drag.current = undefined; }}>
+        <div className="image-stage">
+          <canvas ref={node => { canvases.current[index] = node; }} width={result.width} height={result.height}
+            style={{ width: result.width * scale, height: result.height * scale }} aria-label={title + ' image'} />
+        </div>
+      </div>
+    </section>)}</div>
+    <div className="image-legend"><span className="legend-added">Added area</span><span className="legend-removed">Removed area</span><span className="legend-modified">Modified pixel</span></div>
+  </div>;
+}
+
+function fileDetails(diff: Diff) {
+  const description = (value: Version) => value.kind === 'missing' ? 'missing' :
+    value.size.toLocaleString() + ' bytes' + (value.kind === 'lfs' ? ' · LFS pointer' : '');
+  return 'Before: ' + description(diff.before) + ' · After: ' + description(diff.after);
+}
+
+export function ReviewPane({ change, diff, error, busy, onAction, fileHistory }: {
+  change?: Change; diff?: Diff; error?: string; busy: boolean;
+  onAction: (value: Action) => void; fileHistory?: (path: string) => void;
+}) {
+  const [split, setSplit] = useState(false);
+  if (!change) return <Empty title="No file selected" detail="Select a changed file to review its diff." />;
+  return <>
+    <div className="file-header">
+      <div className="file-heading"><span className="file-symbol"><FileIcon path={change.path} size={19} /></span>
+        <div><h2>{filename(change.path)}</h2><p title={change.path}>{change.oldPath ? change.oldPath + ' → ' : ''}{change.path}</p></div>
+      </div>
+      <div className="file-actions">
+        {fileHistory && <button onClick={() => fileHistory(change.path)}>File history</button>}
+        {diff?.kind === 'text' && <div className="segmented">
+          <button className="icon" aria-label="Unified diff" aria-pressed={!split} onClick={() => setSplit(false)}><Rows3 size={15} /></button>
+          <button className="icon" aria-label="Side-by-side diff" aria-pressed={split} onClick={() => setSplit(true)}><Columns2 size={15} /></button>
+        </div>}
+        {(change.area === 'unstaged' || change.area === 'untracked') && <>
+          <button disabled={busy} onClick={() => onAction({ name: 'discard', change })}>Discard</button>
+          <button className="primary" disabled={busy} onClick={() => onAction({ name: 'stage', change })}><Plus size={15} /> Stage file</button>
+        </>}
+        {change.area === 'staged' && <button disabled={busy} onClick={() => onAction({ name: 'unstage', change })}><Minus size={15} /> Unstage file</button>}
+      </div>
+    </div>
+    {error ? <Empty title="Could not load the diff" detail={error} /> : !diff ? <Empty title="Loading diff…" /> :
+      diff.kind === 'image' ? <ImageDiff diff={diff} /> : diff.kind === 'text'
+        ? <TextDiff diff={diff} change={change} split={split} action={onAction} busy={busy} />
+        : <Empty title={diff.note ?? 'Binary file'} detail={fileDetails(diff)} />}
+  </>;
+}
+
+export function ConflictPane({ conflict, change, operation, onAction, busy, error }: {
+  conflict?: Conflict; change: Change; operation?: Operation; onAction: (value: Action) => void; busy: boolean; error?: string;
+}) {
+  const [edited, setEdited] = useState<string>();
+  if (!conflict) return <Empty title={error ? 'Could not load conflict' : 'Loading conflict…'} detail={error} />;
+  const text = [conflict.base, conflict.current, conflict.incoming, conflict.result]
+    .every(version => version.kind === 'text' || version.kind === 'missing');
+  const rebase = operation?.kind === 'rebase';
+  const result = edited ?? conflict.result.text ?? '';
+  return <section className="conflict-pane">
+    <div className="file-header">
+      <div className="file-heading"><span className="file-symbol"><FileWarning size={19} /></span><div><h2>{filename(change.path)}</h2><p>{change.path}</p></div></div>
+      <button className="danger" disabled={busy} onClick={() => onAction({ name: 'resolve', change, resolution: 'delete' })}>Resolve as deleted</button>
+    </div>
+    <div className="conflict-sides">
+      {([
+        ['base', 'Common base'],
+        ['current', rebase ? 'Upstream / rebased history' : 'Current branch (HEAD)'],
+        ['incoming', rebase ? 'Commit being replayed' : operation?.kind === 'revert' ? 'Inverse change' : 'Incoming change'],
+      ] as const).map(([key, label]) => {
+        const version = conflict[key];
+        return <section key={key}>
+          <h3>{label}</h3>
+          <pre>{version.kind === 'text' ? version.text : version.kind === 'missing' ? 'File missing' : 'Binary file · ' + version.size.toLocaleString() + ' bytes'}</pre>
+          {key !== 'base' && <button disabled={busy} onClick={() => onAction({ name: 'resolve', change, resolution: key })}>
+            {version.kind === 'missing' ? 'Use deletion' : 'Use this version'}</button>}
+        </section>;
+      })}
+    </div>
+    {text && <div className="conflict-result"><label htmlFor="working-result">Working result</label>
+      <textarea id="working-result" spellCheck={false} value={result} onChange={event => setEdited(event.target.value)} />
+      <button className="primary" disabled={busy}
+        onClick={() => onAction({ name: 'resolve', change, resolution: 'edit', value: result })}>Stage resolved file</button>
+    </div>}
+  </section>;
+}

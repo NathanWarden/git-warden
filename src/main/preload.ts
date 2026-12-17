@@ -1,0 +1,28 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { Warden } from '../shared';
+
+function subscribe<T>(channel: string, callback: (value: T) => void) {
+  const listener = (_event: unknown, value: T) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+const api: Warden = {
+  settings: () => ipcRenderer.invoke('settings'),
+  theme: value => ipcRenderer.invoke('theme', value),
+  chooseGit: () => ipcRenderer.invoke('chooseGit'),
+  directory: () => ipcRenderer.invoke('directory'),
+  open: (...args) => ipcRenderer.invoke('open', ...args),
+  close: id => ipcRenderer.invoke('close', id),
+  snapshot: id => ipcRenderer.invoke('snapshot', id),
+  diff: (...args) => ipcRenderer.invoke('diff', ...args),
+  history: (...args) => ipcRenderer.invoke('history', ...args),
+  review: (...args) => ipcRenderer.invoke('review', ...args),
+  conflict: (...args) => ipcRenderer.invoke('conflict', ...args),
+  action: (...args) => ipcRenderer.invoke('action', ...args),
+  credential: (...args) => ipcRenderer.invoke('credential', ...args),
+  onRefresh: callback => subscribe('refresh', callback),
+  onProgress: callback => subscribe('progress', callback),
+  onCredential: callback => subscribe('credentialPrompt', callback),
+};
+contextBridge.exposeInMainWorld('warden', api);

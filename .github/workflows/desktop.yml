@@ -1,0 +1,41 @@
+name: Desktop checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fakeroot dpkg
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Desktop smoke test on Linux
+        if: runner.os == 'Linux'
+        run: npx --no-install electron --ozone-platform=headless scripts/smoke.cjs
+      - name: Desktop smoke test on macOS and Windows
+        if: runner.os != 'Linux'
+        run: npm run smoke
+      - run: npm run make
+      - uses: actions/upload-artifact@v6
+        with:
+          name: git-warden-${{ matrix.os }}
+          path: out/make/
+          if-no-files-found: error

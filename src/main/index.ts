@@ -1,0 +1,287 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session } from 'electron';
+import type { IpcMainInvokeEvent } from 'electron';
+import { createServer } from 'node:net';
+import { chmod, copyFile, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { isAbsolute, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Git, redact, Worktree } from './git';
+import type { Action, Change, Comparison, Settings, Theme } from '../shared';
+
+const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
+const origin = 'warden://app';
+const page = origin + '/index.html';
+const repos = new Map<string, { tree: Worktree; stop(): void }>();
+const locks = new Map<string, Promise<unknown>>();
+const pending = new Map<string, (answer?: string) => void>();
+const themeValues: Theme[] = ['dark', 'light', 'system'];
+let settings: Settings = { recent: [], theme: 'dark' };
+let environment: NodeJS.ProcessEnv = {};
+let window: BrowserWindow | undefined;
+let cleanupCredentials: (() => void) | undefined;
+const settingsFile = () => join(app.getPath('userData'), 'settings.json');
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'warden', privileges: {
+  standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
+} }]);
+
+function writeSettings() {
+  const target = settingsFile();
+  writeFileSync(target + '.tmp', JSON.stringify(settings, null, 2), { mode: 0o600 });
+  renameSync(target + '.tmp', target);
+  return settings;
+}
+
+function send(channel: string, value?: unknown) {
+  if (window && !window.isDestroyed()) window.webContents.send(channel, value);
+}
+
+function git() { return new Git(settings.git, environment); }
+
+function active() {
+  if (!window || window.isDestroyed()) throw new Error('Git Warden window is closed.');
+  return window;
+}
+
+function lookup(id: string) {
+  const value = repos.get(id);
+  if (!value) throw new Error('Open and trust this repository first.');
+  return value.tree;
+}
+
+function route<Args extends unknown[], Return>(channel: string, handler: (...args: Args) => Return) {
+  ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: Args) => {
+    if (event.sender !== window?.webContents || event.senderFrame?.parent || event.senderFrame?.url !== page) {
+      throw new Error('This window cannot access Git Warden.');
+    }
+    return handler(...args);
+  });
+}
+
+async function confirm(title: string, detail: string, button: string) {
+  const response = await dialog.showMessageBox(active(), {
+    type: 'warning', title: 'Git Warden', message: title, detail,
+    buttons: ['Cancel', button], defaultId: 0, cancelId: 0, noLink: true,
+  });
+  return response.response === 1;
+}
+
+function openWatch(tree: Worktree) {
+  let timer: NodeJS.Timeout | undefined;
+  const watchers = [...new Set([tree.repo.path, tree.gitPath, tree.common])].flatMap(path => {
+    try {
+      const watcher = watch(path, { recursive: true }, (_type, filename) => {
+        if (filename?.endsWith('.lock') || (path !== tree.repo.path && filename?.startsWith('objects'))) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => send('refresh', tree.repo.id), 325);
+      });
+      watcher.on('error', () => watcher.close());
+      return [watcher];
+    } catch { return []; }
+  });
+  return () => { clearTimeout(timer); watchers.forEach(watcher => watcher.close()); };
+}
+
+async function installAskpass() {
+  const folder = await mkdtemp(join(tmpdir(), 'warden-'));
+  const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\warden-' + randomUUID() : join(folder, 'prompt.sock');
+  const token = randomBytes(32).toString('hex');
+  const server = createServer({ allowHalfOpen: true }, socket => {
+    let packet = '';
+    socket.setEncoding('utf8');
+    socket.once('error', () => socket.destroy());
+    socket.setTimeout(310_000, () => socket.destroy());
+    socket.on('data', data => {
+      packet += data;
+      if (packet.length > 8192) socket.destroy();
+    });
+    socket.on('end', () => {
+      try {
+        const request = JSON.parse(packet);
+        if (request.token !== token || typeof request.prompt !== 'string' || !window || window.isDestroyed()) {
+          socket.end('{}'); return;
+        }
+        const id = randomUUID();
+        const timeout = setTimeout(() => pending.get(id)?.(), 300_000);
+        pending.set(id, answer => {
+          pending.delete(id);
+          clearTimeout(timeout);
+          if (!socket.destroyed) socket.end(JSON.stringify({ answer }));
+        });
+        socket.once('close', () => pending.get(id)?.());
+        send('credentialPrompt', {
+          id, prompt: redact(request.prompt), secret: !/^\s*(?:username\b|are you sure you want to continue connecting\b)/i.test(request.prompt),
+        });
+      } catch { socket.end('{}'); }
+    });
+  });
+  try {
+    const script = join(folder, 'askpass.cjs');
+    const wrapper = join(folder, 'askpass.sh');
+    await copyFile(join(__dirname, 'askpass.cjs'), script);
+    await writeFile(wrapper, '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "$WARDEN_ELECTRON" "$WARDEN_ASKPASS_SCRIPT" "$@"\n');
+    await chmod(wrapper, 0o700);
+    await new Promise<void>((accept, reject) => {
+      server.once('error', reject);
+      server.listen(socketPath, accept);
+    });
+    cleanupCredentials = () => {
+      for (const callback of pending.values()) callback();
+      server.close();
+      void rm(folder, { recursive: true, force: true }).catch(() => {});
+    };
+    return {
+      GIT_ASKPASS: process.env.GIT_ASKPASS || wrapper,
+      SSH_ASKPASS: process.env.SSH_ASKPASS || wrapper,
+      SSH_ASKPASS_REQUIRE: process.env.SSH_ASKPASS_REQUIRE || 'prefer',
+      WARDEN_ELECTRON: process.execPath, WARDEN_ASKPASS_SCRIPT: script,
+      WARDEN_ASKPASS_PIPE: socketPath, WARDEN_ASKPASS_TOKEN: token,
+    };
+  } catch (error) {
+    await rm(folder, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function openRepository(path: string, mode: 'open' | 'init' | 'clone', source?: string) {
+  if (typeof path !== 'string' || !isAbsolute(path) || !['open', 'init', 'clone'].includes(mode)) {
+    throw new Error('Choose a folder for the repository.');
+  }
+  const folder = await realpath(path);
+  const existing = repos.get(folder);
+  if (mode === 'open' && existing) return existing.tree.repo;
+  const url = source?.trim();
+  if (mode === 'clone' && (!url || /^\s*-/.test(url) || /[\r\n\0]/.test(url))) throw new Error('Enter a valid Git remote URL or local path.');
+  const detail = folder + (mode === 'clone' ? '\nSource: ' + redact(url!) : '') +
+    '\n\nGit can invoke configured credential helpers, hooks, and filters. Continue only for a repository and source you trust.';
+  if (!(await confirm(mode === 'clone' ? 'Clone this repository?' : 'Trust this repository?', detail,
+    mode === 'clone' ? 'Clone and trust' : 'Trust and open'))) return;
+  const client = git();
+  if (mode === 'init') {
+    await client.run(folder, ['init']);
+  } else if (mode === 'clone') {
+    if ((await readdir(folder)).length) throw new Error('Choose an empty folder for the clone.');
+    await client.run(folder, ['clone', '--progress', '--', url!, folder],
+      { progress: message => send('progress', { message }) });
+  }
+  const tree = await client.open(folder);
+  if (!repos.has(tree.repo.id)) repos.set(tree.repo.id, { tree, stop: openWatch(tree) });
+  settings.recent = [tree.repo.path, ...settings.recent.filter(item => item !== tree.repo.path)].slice(0, 12);
+  writeSettings();
+  return tree.repo;
+}
+
+function installRoutes() {
+  route('settings', () => settings);
+  route('theme', (theme: Theme) => {
+    if (!themeValues.includes(theme)) throw new Error('Unknown theme.');
+    settings.theme = theme;
+    return writeSettings();
+  });
+  route('chooseGit', async () => {
+    const result = await dialog.showOpenDialog(active(), { title: 'Choose Git executable', properties: ['openFile'] });
+    if (result.canceled) return settings;
+    const executable = result.filePaths[0];
+    const output = await new Git(executable).run(app.getPath('home'), ['--version']);
+    if (!output.toString().startsWith('git version ')) throw new Error('The selected file is not a Git executable.');
+    settings.git = executable;
+    settings.gitVersion = output.toString().trim();
+    for (const [id, { tree, stop }] of repos) {
+      repos.set(id, { tree: new Worktree(git(), tree.repo, tree.gitPath, tree.common), stop });
+    }
+    return writeSettings();
+  });
+  route('directory', async () => {
+    const result = await dialog.showOpenDialog(active(), { title: 'Choose repository folder', properties: ['openDirectory', 'createDirectory'] });
+    return result.canceled ? undefined : result.filePaths[0];
+  });
+  route('open', openRepository);
+  route('close', (id: string) => { repos.get(id)?.stop(); repos.delete(id); });
+  route('snapshot', (id: string) => lookup(id).snapshot());
+  route('diff', (id: string, change: Change, comparison?: Comparison) => lookup(id).diff(change, comparison));
+  route('history', (id: string, path?: string, limit?: number) => lookup(id).history(path, limit));
+  route('review', (id: string, target: string, base?: string, parent?: number) => lookup(id).review(target, base, parent));
+  route('conflict', (id: string, change: Change) => lookup(id).conflict(change));
+  route('credential', (id: string, answer?: string) => {
+    if (answer !== undefined && (typeof answer !== 'string' || /[\r\n\0]/.test(answer))) throw new Error('Enter a single line.');
+    pending.get(id)?.(answer);
+  });
+  route('action', async (id: string, action: Action) => {
+    const tree = lookup(id);
+    if (action.name === 'discard' && !(await confirm('Discard changes?', (action.change?.path ?? '') +
+      (action.change?.area === 'untracked' ? '\nThis untracked file will be deleted from disk.' :
+        '\nAll unstaged changes to this file will be replaced by its staged version.'), 'Discard changes'))) return;
+    if (action.name === 'abort' && !(await confirm('Abort the current Git operation?',
+      'Git will attempt to restore the state from before the operation. Conflict edits may be lost.', 'Abort operation'))) return;
+    if (action.name === 'stashDrop' && !(await confirm('Drop this stash?', action.value ?? '', 'Drop stash'))) return;
+    if (action.name === 'amend' && !(await confirm('Amend the latest commit?', 'This replaces the current commit.', 'Amend commit'))) return;
+    const prior = locks.get(tree.common);
+    const task = (prior?.catch(() => {}) ?? Promise.resolve()).then(() =>
+      tree.action(action, message => send('progress', { repo: id, message })));
+    locks.set(tree.common, task);
+    try { await task; }
+    finally {
+      if (locks.get(tree.common) === task) locks.delete(tree.common);
+      send('refresh', id);
+    }
+  });
+}
+
+function createWindow() {
+  window = new BrowserWindow({
+    width: 1440, height: 920, minWidth: 850, minHeight: 570, backgroundColor: '#11151d',
+    title: 'Git Warden', autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.on('will-attach-webview', event => event.preventDefault());
+  window.on('focus', () => send('refresh'));
+  window.on('closed', () => {
+    for (const answer of pending.values()) answer();
+    for (const item of repos.values()) item.stop();
+    repos.clear();
+    window = undefined;
+  });
+  void window.loadURL(page);
+}
+
+if (squirrel) app.quit();
+else void app.whenReady().then(async () => {
+  try {
+    const data = JSON.parse(readFileSync(settingsFile(), 'utf8'));
+    settings = {
+      recent: Array.isArray(data.recent) ? data.recent.filter((item: unknown) => typeof item === 'string') : [],
+      theme: themeValues.includes(data.theme) ? data.theme : 'dark',
+      git: typeof data.git === 'string' && isAbsolute(data.git) ? data.git : undefined,
+    };
+  } catch { /* Use initial settings. */ }
+  try { environment = await installAskpass(); }
+  catch (error) { dialog.showErrorBox('Credential prompt unavailable', String(error)); }
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  const assets: Record<string, string> = {
+    'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
+    'app.css': 'text/css; charset=utf-8', 'image-worker.js': 'text/javascript; charset=utf-8',
+  };
+  protocol.handle('warden', async request => {
+    const url = new URL(request.url);
+    const name = url.pathname.slice(1);
+    if (url.hostname !== 'app' || !Object.hasOwn(assets, name)) return new Response(null, { status: 404 });
+    return new Response(Uint8Array.from(await readFile(join(__dirname, name))), {
+      headers: { 'Content-Type': assets[name], 'X-Content-Type-Options': 'nosniff' },
+    });
+  });
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
+  } else Menu.setApplicationMenu(null);
+  const version = await git().run(app.getPath('home'), ['--version']).catch(() => undefined);
+  settings.gitVersion = version?.toString().trim();
+  installRoutes();
+  createWindow();
+  app.on('activate', () => { if (!window) createWindow(); });
+});
+app.on('before-quit', () => cleanupCredentials?.());
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

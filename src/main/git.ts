@@ -1,0 +1,527 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type {
+  Action, Change, Commit, Comparison, Conflict, Diff, Hunk, Operation, Remote, Repository,
+  Review, Snapshot, Version,
+} from '../shared';
+
+const previewLimit = 24 * 1024 * 1024;
+const imagePath = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
+const missing: Version = { kind: 'missing', size: 0 };
+const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+const nul = (data: Buffer) => data.toString('utf8').split('\0').filter(Boolean);
+const line = (data: Buffer) => data.toString('utf8').replace(/\r?\n$/, '');
+
+export class GitError extends Error {
+  constructor(readonly code: number, message: string) { super(message); }
+}
+
+export function redact(value: string): string {
+  return value.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1[credentials]@')
+    .replace(/([?&](?:token|access_token|password|key|secret)=)[^&#\s]+/gi, '$1[redacted]');
+}
+
+interface RunOptions {
+  input?: string;
+  allowed?: number[];
+  limit?: number;
+  progress?: (message: string) => void;
+  env?: NodeJS.ProcessEnv;
+}
+
+export class Git {
+  constructor(readonly executable = 'git', readonly environment: NodeJS.ProcessEnv = {}) {}
+
+  run(cwd: string, args: string[], options: RunOptions = {}): Promise<Buffer> {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/.test(key)) delete env[key];
+    }
+    return new Promise((accept, reject) => {
+      const child = spawn(this.executable, ['--no-pager', ...args], {
+        cwd, env: { ...env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', ...this.environment, ...options.env },
+        windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const chunks: Buffer[] = [];
+      let size = 0, stderr = '', bounded = false;
+      child.on('error', (error: NodeJS.ErrnoException) => reject(error.code === 'ENOENT'
+        ? new Error('Git could not start. Choose an installed Git executable in Settings.') : error));
+      child.stdout.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= (options.limit ?? previewLimit)) chunks.push(chunk);
+        else if (!bounded) { bounded = true; child.kill(); }
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        const output = redact(chunk.toString());
+        stderr = (stderr + output).slice(-16_384);
+        if (options.progress) {
+          const last = output.split(/[\r\n]/).filter(Boolean).at(-1);
+          if (last) options.progress(last);
+        }
+      });
+      child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EPIPE') reject(error);
+      });
+      child.stdin.end(options.input);
+      child.on('close', code => {
+        if (bounded) reject(new Error('Git output is too large to preview.'));
+        else if (code !== null && (code === 0 || options.allowed?.includes(code))) accept(Buffer.concat(chunks));
+        else {
+          const stdout = options.progress ? redact(Buffer.concat(chunks).toString().slice(-16_384)).trim() : '';
+          reject(new GitError(code ?? -1, [stdout, stderr.trim()].filter(Boolean).join('\n') ||
+            'Git stopped before completing the operation.'));
+        }
+      });
+    });
+  }
+
+  async open(path: string): Promise<Worktree> {
+    const root = await realpath(line(await this.run(path, ['rev-parse', '--show-toplevel'])));
+    const gitPath = await realpath(line(await this.run(root, ['rev-parse', '--absolute-git-dir'])));
+    const common = await realpath(line(await this.run(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])));
+    return new Worktree(this, { id: root, path: root, name: basename(root) }, gitPath, common);
+  }
+}
+
+export function parseStatus(data: Buffer) {
+  const result = { branch: '', head: undefined as string | undefined, upstream: undefined as string | undefined,
+    ahead: 0, behind: 0, changes: [] as Change[] };
+  const records = nul(data);
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record.startsWith('# branch.head ')) result.branch = record.slice(14);
+    if (record.startsWith('# branch.oid ') && oid.test(record.slice(13))) result.head = record.slice(13);
+    if (record.startsWith('# branch.upstream ')) result.upstream = record.slice(18);
+    if (record.startsWith('# branch.ab ')) {
+      const [ahead, behind] = record.slice(12).split(' ');
+      result.ahead = Number(ahead.slice(1));
+      result.behind = Number(behind.slice(1));
+    }
+    if (record.startsWith('? ')) result.changes.push({ path: record.slice(2), status: '?', area: 'untracked' });
+    if (record.startsWith('u ')) {
+      result.changes.push({ path: record.split(' ').slice(10).join(' '), status: record.slice(2, 4), area: 'conflict' });
+    }
+    if (record.startsWith('1 ') || record.startsWith('2 ')) {
+      const renamed = record.startsWith('2 ');
+      const path = record.split(' ').slice(renamed ? 9 : 8).join(' ');
+      const oldPath = renamed ? records[++index] : undefined;
+      if (record[2] !== '.') result.changes.push({ path, oldPath: /[RC]/.test(record[2]) ? oldPath : undefined, status: record[2], area: 'staged' });
+      if (record[3] !== '.') result.changes.push({ path, oldPath: /[RC]/.test(record[3]) ? oldPath : undefined, status: record[3], area: 'unstaged' });
+    }
+  }
+  return result;
+}
+
+function parseChanges(data: Buffer): Change[] {
+  const fields = nul(data);
+  const changes: Change[] = [];
+  for (let index = 0; index < fields.length;) {
+    const status = fields[index++];
+    const first = fields[index++];
+    const renamed = /^[RC]/.test(status);
+    changes.push({ status, path: renamed ? fields[index++] : first, oldPath: renamed ? first : undefined, area: 'history' });
+  }
+  return changes;
+}
+
+export function splitPatch(patch: string): { prefix: string; hunks: Hunk[] } {
+  const lines = patch.replace(/\n$/, '').split('\n');
+  const first = lines.findIndex(value => value.startsWith('@@ '));
+  if (first < 0) return { prefix: patch, hunks: [] };
+  const hunks: Hunk[] = [];
+  for (const value of lines.slice(first)) {
+    if (value.startsWith('@@ ')) hunks.push({ header: value, lines: [] });
+    else hunks.at(-1)?.lines.push(value);
+  }
+  return { prefix: lines.slice(0, first).join('\n') + '\n', hunks };
+}
+
+function version(data: Buffer, path: string): Version {
+  if (data.subarray(0, 200).toString().startsWith('version https://git-lfs.github.com/spec/v1\n')) {
+    return { kind: 'lfs', size: data.length };
+  }
+  if (imagePath.test(path)) return { kind: 'image', bytes: Uint8Array.from(data), size: data.length };
+  const text = data.toString('utf8');
+  return !data.includes(0) && Buffer.from(text).equals(data)
+    ? { kind: 'text', text, size: data.length } : { kind: 'binary', size: data.length };
+}
+
+function checkPath(path: string): void {
+  if (typeof path !== 'string' || !path || isAbsolute(path) || path.includes('\0') ||
+    (sep === '\\' && /[\\:]/.test(path)) ||
+    path.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) {
+    throw new Error('Invalid repository path.');
+  }
+}
+
+function required(value?: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error('Enter a value to continue.');
+  return value;
+}
+
+function argument(value?: string): string {
+  const checked = required(value);
+  if (checked.startsWith('-')) throw new Error('Git names cannot start with a dash.');
+  return checked;
+}
+
+function exactChange(a: Change, b: Change): boolean {
+  return a.path === b.path && a.oldPath === b.oldPath && a.area === b.area && a.status === b.status;
+}
+
+export class Worktree {
+  constructor(readonly git: Git, readonly repo: Repository, readonly gitPath: string, readonly common: string) {}
+
+  run(args: string[], options?: RunOptions) {
+    return this.git.run(this.repo.path, ['--literal-pathspecs', '-c', 'color.ui=false', ...args], options);
+  }
+
+  async status() {
+    return parseStatus(await this.run(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all'], { env: { GIT_OPTIONAL_LOCKS: '0' } }));
+  }
+
+  async operation(): Promise<Operation | undefined> {
+    for (const [file, kind, canSkip] of [
+      ['rebase-merge', 'rebase', true], ['rebase-apply/rebasing', 'rebase', true], ['MERGE_HEAD', 'merge', false],
+      ['CHERRY_PICK_HEAD', 'cherry-pick', true], ['REVERT_HEAD', 'revert', true],
+    ] as const) {
+      if (await lstat(join(this.gitPath, file)).catch(() => undefined)) return { kind, canSkip };
+    }
+  }
+
+  private async configuration(key: string) {
+    return line(await this.run(['config', '--get', key], { allowed: [1] })) || undefined;
+  }
+
+  private async remotes(): Promise<Remote[]> {
+    const names = line(await this.run(['remote'])).split('\n').filter(Boolean);
+    return Promise.all(names.map(async name => ({
+      name,
+      fetch: line(await this.run(['remote', 'get-url', '--', name], { allowed: [2, 128] })),
+      push: line(await this.run(['remote', 'get-url', '--push', '--', name], { allowed: [2, 128] })),
+    })));
+  }
+
+  private async destination(branch: string, remotes: Remote[]): Promise<Snapshot['pushTarget']> {
+    if (!branch || branch === '(detached)') return;
+    const [pushRemote, defaultRemote, upstreamRemote, merge] = await Promise.all([
+      this.configuration('branch.' + branch + '.pushRemote'), this.configuration('remote.pushDefault'),
+      this.configuration('branch.' + branch + '.remote'), this.configuration('branch.' + branch + '.merge'),
+    ]);
+    const remote = pushRemote ?? defaultRemote ?? upstreamRemote ??
+      (remotes.length === 1 ? remotes[0].name : remotes.find(item => item.name === 'origin')?.name);
+    if (remote && remotes.some(item => item.name === remote)) {
+      return { remote, ref: remote === upstreamRemote && merge?.startsWith('refs/heads/') ? merge : 'refs/heads/' + branch };
+    }
+  }
+
+  async snapshot(): Promise<Snapshot> {
+    const [status, refs, rawRemotes, stashes, operation] = await Promise.all([
+      this.status(), this.run(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']),
+      this.remotes(), this.run(['stash', 'list', '--format=%gd%x00%gs%x00']), this.operation(),
+    ]);
+    const refNames = line(refs).split('\n').filter(ref => ref && !ref.endsWith('/HEAD'));
+    const fields = nul(stashes).map((field, index) => index % 2 === 0 ? field.trim() : field);
+    return {
+      repo: this.repo, ...status, operation,
+      branches: refNames.filter(ref => ref.startsWith('refs/heads/')).map(ref => ref.slice(11)), refs: refNames,
+      remotes: rawRemotes.map(remote => ({ ...remote, fetch: redact(remote.fetch), push: redact(remote.push) })),
+      pushTarget: await this.destination(status.branch, rawRemotes),
+      stashes: fields.filter((field, index) => index % 2 === 0 && field).map((id, index) => ({ id, subject: fields[index * 2 + 1] })),
+    };
+  }
+
+  private async gitFile(path: string) {
+    checkPath(path);
+    const target = resolve(this.repo.path, path);
+    const parent = await realpath(resolve(target, '..')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (parent !== undefined) {
+      const within = relative(this.repo.path, parent);
+      if (within === '..' || within.startsWith('..' + sep) || isAbsolute(within)) throw new Error('File is outside this worktree.');
+    }
+    return target;
+  }
+
+  private async working(path: string): Promise<Version> {
+    const target = await this.gitFile(path);
+    const stats = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      return undefined;
+    });
+    if (!stats) return missing;
+    if (stats.isSymbolicLink()) {
+      const text = await readlink(target);
+      return { kind: 'text', text, size: Buffer.byteLength(text) };
+    }
+    if (!stats.isFile()) return { kind: 'binary', size: 0 };
+    if (stats.size > previewLimit) return { kind: 'large', size: stats.size };
+    return version(await readFile(target), path);
+  }
+
+  private async blob(spec: string, path: string): Promise<Version> {
+    checkPath(path);
+    const info = line(await this.run(['cat-file', '--batch-check=%(objecttype) %(objectsize)'], { input: spec + '\n' }));
+    // Batch input is line-oriented. Address filenames containing line breaks through their object ID.
+    if (info.endsWith(' missing')) return missing;
+    const [type, rawSize] = info.split(' ');
+    const size = Number(rawSize) || 0;
+    if (type !== 'blob') return { kind: 'binary', size };
+    if (size > previewLimit) return { kind: 'large', size };
+    return version(await this.run(['cat-file', 'blob', spec]), path);
+  }
+
+  private async entry(ref: string | undefined, path: string, stage = 0): Promise<Version> {
+    checkPath(path);
+    if (ref === undefined && stage < 0) return missing;
+    const record = ref
+      ? nul(await this.run(['ls-tree', '-z', ref, '--', path])).find(item => item.slice(item.indexOf('\t') + 1) === path)
+      : nul(await this.run(['ls-files', '--stage', '-z', '--', path])).find(item => {
+        const [meta, ...name] = item.split('\t');
+        return name.join('\t') === path && meta.split(' ')[2] === String(stage);
+      });
+    if (!record) return missing;
+    const [mode, second, third] = record.slice(0, record.indexOf('\t')).split(' ');
+    if (mode === '160000') return { kind: 'binary', size: 0 };
+    const spec = ref ? third : second;
+    const value = await this.blob(spec, mode === '120000' ? path + '.symlink' : path);
+    return value;
+  }
+
+  private async resolveRef(name: string): Promise<string> {
+    const resolved = line(await this.run(['rev-parse', '--verify', '--end-of-options', name + '^{commit}']));
+    if (!oid.test(resolved)) throw new Error('Could not resolve the selected revision.');
+    return resolved;
+  }
+
+  async review(target: string, base?: string, parent = 0): Promise<Review> {
+    const tip = await this.resolveRef(target);
+    const bases = line(await this.run(['show', '-s', '--format=%P', tip])).split(' ').filter(Boolean);
+    if (!Number.isInteger(parent) || parent < 0 || (parent > 0 && parent >= bases.length)) throw new Error('Parent is unavailable.');
+    const baseline = base ? await this.resolveRef(base) : bases[parent];
+    const emptyTree = baseline ?? line(await this.run(['hash-object', '-t', 'tree', '--stdin'], { input: '' }));
+    const [changes, message] = await Promise.all([
+      this.run(['diff', '--name-status', '-z', '--find-renames', emptyTree, tip, '--']),
+      this.run(['show', '-s', '--format=%B', tip]),
+    ]);
+    return { comparison: { base: baseline, target: tip }, changes: parseChanges(changes), message: line(message) };
+  }
+
+  async history(path?: string, limit = 150): Promise<Commit[]> {
+    if (path !== undefined) checkPath(path);
+    const args = ['log', '--topo-order', '-z', '--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s',
+      '-n', String(Math.max(1, Math.min(1000, Math.trunc(limit) || 150)))];
+    const status = await this.status();
+    if (path) args.push('--follow', '--', path);
+    else args.push('--all', ...(status.head ? ['HEAD'] : []));
+    if (path && !status.head) return [];
+    const records = (await this.run(args)).toString('utf8').split('\0');
+    const commits: Commit[] = [];
+    let lanes: string[] = [];
+    for (let index = 0; index + 5 < records.length; index += 6) {
+      const [id, parentsRaw, author, date, refs, subject] = records.slice(index, index + 6);
+      const parents = parentsRaw.split(' ').filter(Boolean);
+      if (!lanes.includes(id)) lanes.push(id);
+      const lane = lanes.indexOf(id);
+      const from = [...lanes];
+      lanes.splice(lane, 1, ...parents.filter(parent => !lanes.includes(parent)));
+      commits.push({ id, parents, author, date, refs, subject, lane, from, to: [...lanes] });
+    }
+    return commits;
+  }
+
+  private async patch(change: Change, comparison?: Comparison): Promise<string> {
+    const paths = [change.oldPath, change.path].filter((path): path is string => path !== undefined);
+    const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-indent-heuristic',
+      '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--unified=3', '--inter-hunk-context=0', '--patch'];
+    if (change.area === 'untracked') {
+      return (await this.run([...args, '--no-index', '--', '/dev/null', change.path], { allowed: [1] })).toString();
+    }
+    if (comparison) {
+      const base = comparison.base ?? line(await this.run(['hash-object', '-t', 'tree', '--stdin'], { input: '' }));
+      args.push(base, comparison.target);
+    } else if (change.area === 'staged') args.push('--cached');
+    return (await this.run([...args, '--', ...paths])).toString();
+  }
+
+  private async comparison(value: Comparison): Promise<Comparison> {
+    if (!oid.test(value.target) || (value.base !== undefined && !oid.test(value.base))) throw new Error('Invalid comparison.');
+    return { target: await this.resolveRef(value.target), base: value.base ? await this.resolveRef(value.base) : undefined };
+  }
+
+  async diff(change: Change, input?: Comparison): Promise<Diff> {
+    checkPath(change.path);
+    if (change.oldPath !== undefined) checkPath(change.oldPath);
+    if (input && change.area !== 'history') throw new Error('Invalid comparison view.');
+    const comparison = input ? await this.comparison(input) : undefined;
+    let pair: Promise<Version>[];
+    const previous = change.oldPath ?? change.path;
+    switch (change.area) {
+      case 'history':
+        if (!comparison) throw new Error('Select a comparison.');
+        pair = [this.entry(comparison.base, previous, -1), this.entry(comparison.target, change.path)];
+        break;
+      case 'staged': {
+        const { head } = await this.status();
+        pair = [this.entry(head, previous, -1), this.entry(undefined, change.path)];
+        break;
+      }
+      case 'unstaged': pair = [this.entry(undefined, previous), this.working(change.path)]; break;
+      case 'untracked': pair = [Promise.resolve(missing), this.working(change.path)]; break;
+      default: throw new Error('Select a file to review.');
+    }
+    const [before, after] = await Promise.all(pair);
+    const kinds = [before.kind, after.kind];
+    if (kinds.includes('image') && kinds.every(kind => kind === 'image' || kind === 'missing')) {
+      return { kind: 'image', before, after, hunks: [] };
+    }
+    if (kinds.includes('lfs')) return { kind: 'binary', before, after, hunks: [], note: 'Git LFS pointer' };
+    if (kinds.includes('large')) return { kind: 'binary', before, after, hunks: [], note: 'File exceeds the 24 MiB preview limit.' };
+    if (kinds.every(kind => kind === 'text' || kind === 'missing')) {
+      const patch = await this.patch(change, comparison);
+      const { hunks } = splitPatch(patch);
+      const partial = !comparison && change.area !== 'untracked' && !change.oldPath && change.status === 'M';
+      const token = partial ? this.patchToken(patch, before, after) : undefined;
+      return { kind: 'text', before: { ...before, text: undefined }, after: { ...after, text: undefined }, hunks, token };
+    }
+    return { kind: 'binary', before, after, hunks: [], note: 'Visual preview unavailable for these file versions.' };
+  }
+
+  private patchToken(patch: string, before: Version, after: Version): string {
+    return createHash('sha256').update(JSON.stringify([patch, before.kind, before.text, after.kind, after.text])).digest('hex');
+  }
+
+  async conflict(change: Change): Promise<Conflict> {
+    checkPath(change.path);
+    const [base, current, incoming, result] = await Promise.all([
+      this.entry(undefined, change.path, 1), this.entry(undefined, change.path, 2),
+      this.entry(undefined, change.path, 3), this.working(change.path),
+    ]);
+    return { base, current, incoming, result };
+  }
+
+  async action(action: Action, progress?: (message: string) => void): Promise<void> {
+    const { name, change, value, secondary } = action;
+    const run = (args: string[], options?: RunOptions) => this.run(args, { progress, ...options });
+    switch (name) {
+      case 'stage': case 'unstage': case 'discard': case 'stageHunk': case 'unstageHunk': case 'resolve': {
+        if (!change) throw new Error('Select a file first.');
+        checkPath(change.path);
+        if (change.oldPath !== undefined) checkPath(change.oldPath);
+        const { changes, head } = await this.status();
+        if (!changes.some(item => exactChange(item, change))) throw new Error('This file changed on disk. Review the refreshed changes.');
+        const path = change.path;
+        const paths = change.oldPath ? [change.oldPath, path] : [path];
+        if (name === 'stage' && (change.area === 'unstaged' || change.area === 'untracked')) {
+          await run(['add', '-A', '--', ...paths]); return;
+        }
+        if (name === 'unstage' && change.area === 'staged') {
+          await run(head ? ['restore', '--staged', '--', ...paths] : ['rm', '--cached', '--force', '--', ...paths]); return;
+        }
+        if (name === 'discard' && change.area === 'untracked') {
+          const file = await this.gitFile(path);
+          if (!(await lstat(file)).isDirectory()) await unlink(file);
+          else throw new Error('Open the nested repository separately to manage its files.');
+          return;
+        }
+        if (name === 'discard' && change.area === 'unstaged') {
+          if (change.oldPath) throw new Error('Stage or restore this rename using Git before discarding it.');
+          await run(['restore', '--worktree', '--', path]); return;
+        }
+        if ((name === 'stageHunk' && change.area === 'unstaged') || (name === 'unstageHunk' && change.area === 'staged')) {
+          if (change.oldPath || change.status !== 'M') throw new Error('Select a modified text file.');
+          const [patch, before, after] = await Promise.all([
+            this.patch(change), this.entry(name === 'stageHunk' ? undefined : head, path, name === 'stageHunk' ? 0 : -1),
+            name === 'stageHunk' ? this.working(path) : this.entry(undefined, path),
+          ]);
+          const { prefix, hunks } = splitPatch(patch);
+          const part = action.hunk === undefined ? undefined : hunks[action.hunk];
+          if (!part || !action.token || action.token !== this.patchToken(patch, before, after)) {
+            throw new Error('This diff changed on disk. Review the refreshed hunk.');
+          }
+          const args = ['apply', '--cached', '--whitespace=nowarn', ...(name === 'unstageHunk' ? ['--reverse'] : []), '-'];
+          // A standalone hunk uses its original offset on both sides.
+          const header = part.header.replace(/^(@@ -)(\d+)(,\d+)? \+(\d+)(,\d+)?/, (_all, start, oldLine, oldCount, newLine, newCount) => {
+            const offset = name === 'stageHunk' ? oldLine : newLine;
+            return start + offset + (oldCount ?? '') + ' +' + offset + (newCount ?? '');
+          });
+          const contentOnly = prefix.replace(/^(?:old|new) mode [0-7]+\n/gm, '');
+          await run(args, { input: contentOnly + [header, ...part.lines].join('\n') + '\n' }); return;
+        }
+        if (name === 'resolve' && change.area === 'conflict') {
+          const result = await this.conflict(change);
+          if (action.resolution === 'delete') { await run(['rm', '--force', '--', path]); return; }
+          if (action.resolution === 'edit') {
+            if ([result.base, result.current, result.incoming, result.result].some(item => item.kind !== 'text' && item.kind !== 'missing')) {
+              throw new Error('Choose a file version for binary conflicts.');
+            }
+            if (typeof value !== 'string') throw new Error('Enter the resolved file contents.');
+            const file = await this.gitFile(path);
+            if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) throw new Error('Choose a file version for symbolic links.');
+            await writeFile(file, value);
+          } else if (action.resolution === 'current' || action.resolution === 'incoming') {
+            if (result[action.resolution].kind === 'missing') { await run(['rm', '--force', '--', path]); return; }
+            await run(['checkout', action.resolution === 'current' ? '--ours' : '--theirs', '--', path]);
+          } else throw new Error('Choose a conflict resolution.');
+          await run(['add', '--', path]); return;
+        }
+        throw new Error('This action is unavailable for the selected file.');
+      }
+      case 'commit': await run(['commit', '-m', required(value)]); return;
+      case 'amend': await run(['commit', '--amend', ...(value?.trim() ? ['-m', value] : ['--no-edit'])]); return;
+      case 'createBranch': {
+        const branch = argument(value);
+        await run(['check-ref-format', '--branch', branch]);
+        await run(['switch', '-c', branch, ...(secondary ? [await this.resolveRef(secondary)] : [])]); return;
+      }
+      case 'switch': await run(['switch', '--', argument(value)]); return;
+      case 'renameBranch': await run(['branch', '-m', '--', argument(value), argument(secondary)]); return;
+      case 'deleteBranch': await run(['branch', '-d', '--', argument(value)]); return;
+      case 'merge': await run(['merge', '--no-edit', '--', argument(value)]); return;
+      case 'rebase': await run(['rebase', '--', argument(value)]); return;
+      case 'cherryPick': case 'revert': {
+        const id = await this.resolveRef(argument(value));
+        if (secondary !== undefined && !/^[1-9][0-9]*$/.test(secondary)) throw new Error('Select a valid mainline parent.');
+        const args = name === 'cherryPick' ? ['cherry-pick'] : ['revert', '--no-edit'];
+        await run([...args, ...(secondary ? ['-m', secondary] : []), '--', id]); return;
+      }
+      case 'tag': await run(['tag', '--', argument(value), ...(secondary ? [await this.resolveRef(secondary)] : [])]); return;
+      case 'stash': await run(['stash', 'push', '--include-untracked', ...(value?.trim() ? ['-m', value] : [])]); return;
+      case 'stashApply': case 'stashPop': case 'stashDrop':
+        if (!/^stash@\{\d+\}$/.test(value ?? '')) throw new Error('Select a stash.');
+        await run(['stash', { stashApply: 'apply', stashPop: 'pop', stashDrop: 'drop' }[name], '--', value!]); return;
+      case 'addRemote': await run(['remote', 'add', '--', argument(value), required(secondary)]); return;
+      case 'editRemote': case 'editPushRemote':
+        await run(['remote', 'set-url', ...(name === 'editPushRemote' ? ['--push'] : []), '--', argument(value), required(secondary)]); return;
+      case 'removeRemote': await run(['remote', 'remove', '--', argument(value)]); return;
+      case 'fetch': await run(['fetch', '--progress', ...(value ? ['--', argument(value)] : ['--all'])]); return;
+      case 'pull': await run(['pull', '--progress', '--ff-only', '--no-rebase']); return;
+      case 'pullMerge': await run(['pull', '--progress', '--no-rebase', '--no-edit']); return;
+      case 'pullRebase': await run(['pull', '--progress', '--rebase']); return;
+      case 'push': case 'publish': {
+        const { branch, head, upstream } = await this.status();
+        const remotes = await this.remotes();
+        if (!head || branch === '(detached)') throw new Error('Switch to a local branch with a commit first.');
+        if (action.branch && action.branch !== branch) throw new Error('The active branch changed. Review the refreshed branch information.');
+        const target = name === 'publish' && value
+          ? { remote: argument(value), ref: 'refs/heads/' + branch } : await this.destination(branch, remotes);
+        if (!target || !remotes.some(remote => remote.name === target.remote)) throw new Error('Choose a configured remote.');
+        if (name === 'push' && (!upstream || value !== target.remote || secondary !== target.ref)) {
+          throw new Error('The push destination changed. Review the refreshed branch information.');
+        }
+        await run(['push', '--progress', ...(name === 'publish' ? ['--set-upstream'] : []),
+          '--', target.remote, 'refs/heads/' + branch + ':' + target.ref]); return;
+      }
+      case 'continue': case 'skip': case 'abort': {
+        const operation = await this.operation();
+        if (!operation || (name === 'skip' && !operation.canSkip)) throw new Error('There is no matching Git operation.');
+        await run([operation.kind, '--' + name], { env: { GIT_EDITOR: 'true' } }); return;
+      }
+      default: throw new Error('Unknown Git action.');
+    }
+  }
+}
