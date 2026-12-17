@@ -168,7 +168,13 @@ async function main() {
       ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 1, 1);
       ctx.fillStyle = '#ff0'; ctx.fillRect(1, 0, 2, 1);
       const sized = canvas.toDataURL('image/png').split(',')[1];
-      return { png, jpeg, webp, changed, sized };
+      canvas.width = 4;
+      ctx.fillStyle = '#142850'; ctx.fillRect(0, 0, 4, 1);
+      const original = canvas.toDataURL('image/png').split(',')[1];
+      ctx.fillStyle = '#ebd7af'; ctx.fillRect(0, 0, 4, 1);
+      ctx.fillStyle = '#000'; ctx.fillRect(3, 0, 1, 1);
+      const inverted = canvas.toDataURL('image/png').split(',')[1];
+      return { png, jpeg, webp, changed, sized, original, inverted };
     })()
   `);
   const jpeg = Buffer.from(pixels.jpeg, 'base64');
@@ -214,7 +220,7 @@ async function main() {
     assert.match(error, expected);
   }
 
-  writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.png, 'base64'));
+  writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.original, 'base64'));
   writeFileSync(join(repo, 'deleted.png'), Buffer.from(pixels.png, 'base64'));
   writeFileSync(join(repo, 'sound.wav'), wav(2));
   writeFileSync(join(repo, 'broken.wav'), wav(2));
@@ -226,7 +232,7 @@ async function main() {
   writeFileSync(join(repo, 'notes.txt'), 'after\n');
   writeFileSync(join(repo, 'sound.wav'), wav(3));
   writeFileSync(join(repo, 'broken.wav'), 'invalid WAV');
-  writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.changed, 'base64'));
+  writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.inverted, 'base64'));
   command('add', 'banner.png');
   writeFileSync(join(repo, 'added.png'), Buffer.from(pixels.png, 'base64'));
   unlinkSync(join(repo, 'deleted.png'));
@@ -253,6 +259,32 @@ async function main() {
   })()`);
   assert.deepEqual(tab, { label: repoName, truncated: true, iconsFit: true });
   assert.equal(await run("document.querySelectorAll('.image-panels canvas').length"), 3);
+  const selectMode = "document.querySelector('.image-mode select')";
+  const diffPixel = x => `[...document.querySelector('canvas[aria-label="Diff image"]').getContext('2d').getImageData(${x}, 0, 1, 1).data]`;
+  const yellow = [252, 192, 83, 255];
+  assert.equal(await run(`${selectMode}.value`), 'inversion');
+  await watch("document.querySelector('.image-legend')?.textContent.includes('Color inversion compensated')", 'default inversion diff');
+  assert.notDeepEqual(await run(diffPixel(0)), yellow);
+  assert.deepEqual(await run(diffPixel(3)), yellow);
+  assert.match(await run("document.querySelector('.image-mode').textContent"), /4 changed pixels/);
+  for (const [mode, marker, expected] of [
+    ['exact', 'Modified pixel', yellow],
+    ['magnitude', 'Brighter pixels changed more', [169, 169, 169, 255]],
+    ['wipe', null, [20, 40, 80, 255]],
+    ['inversion', 'Color inversion compensated', null],
+  ]) {
+    await run(`${selectMode}.value = '${mode}'; ${selectMode}.dispatchEvent(new Event('change', { bubbles: true }));`);
+    if (marker) await watch(`document.querySelector('.image-legend')?.textContent.includes('${marker}')`, mode + ' diff mode');
+    else await watch("!!document.querySelector('.image-wipe-control input')", 'wipe slider');
+    if (expected) assert.deepEqual(await run(diffPixel(0)), expected, mode);
+    if (mode === 'wipe') {
+      assert.deepEqual(await run(diffPixel(2)), [235, 215, 175, 255]);
+      await run(`const slider = document.querySelector('.image-wipe-control input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, '100');
+        slider.dispatchEvent(new Event('input', { bubbles: true }));`);
+      await watch(`${diffPixel(2)}[0] === 20`, 'wipe moved to show original');
+    }
+  }
   for (const [file, missingSide, presentSide] of [
     ['added.png', 'Before', 'After'],
     ['deleted.png', 'After', 'Before'],

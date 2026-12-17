@@ -1,5 +1,6 @@
 interface ImageHeader { width: number; height: number; mime: string; animated: boolean }
-interface Input { before?: Uint8Array; after?: Uint8Array }
+export type PixelDiffMode = 'inversion' | 'exact' | 'magnitude';
+interface Input { before?: Uint8Array; after?: Uint8Array; mode?: PixelDiffMode }
 
 const pixelLimit = 16_000_000;
 const axisLimit = 16_384;
@@ -99,8 +100,35 @@ function pixels(bitmap: ImageBitmap | undefined, width: number, height: number) 
   return ctx.getImageData(0, 0, width, height).data;
 }
 
-export function comparePixels(before: Uint8ClampedArray, after: Uint8ClampedArray,
-  width: number, height: number, oldSize: [number, number], newSize: [number, number]) {
+interface PixelPair {
+  before: Uint8ClampedArray; after: Uint8ClampedArray; width: number; height: number;
+  oldSize: [number, number]; newSize: [number, number];
+}
+
+function rgbDistance(before: Uint8ClampedArray, after: Uint8ClampedArray, index: number, inverted: boolean) {
+  const a = before[index + 3] / 255, b = after[index + 3] / 255;
+  const r = (inverted ? 255 - before[index] : before[index]) * a - after[index] * b;
+  const g = (inverted ? 255 - before[index + 1] : before[index + 1]) * a - after[index + 1] * b;
+  const blue = (inverted ? 255 - before[index + 2] : before[index + 2]) * a - after[index + 2] * b;
+  return Math.max(Math.abs(before[index + 3] - after[index + 3]), Math.sqrt((r * r + g * g + blue * blue) / 3));
+}
+
+function hasColorInversion({ before, after }: PixelPair) {
+  let comparable = 0, inverted = 0;
+  const step = Math.ceil(before.length / (4 * 4096)) * 4;
+  for (let index = 0; index < before.length; index += step) {
+    if (before[index + 3] !== 255 || after[index + 3] !== 255) continue;
+    comparable++;
+    const residual = rgbDistance(before, after, index, true);
+    if (residual <= 32 && residual + 24 < rgbDistance(before, after, index, false)) inverted++;
+  }
+  // Keep the raw comparison unless most sampled opaque pixels fit an inversion.
+  return inverted > comparable / 2;
+}
+
+function comparePixels(pair: PixelPair, mode: PixelDiffMode) {
+  const { before, after, width, height, oldSize, newSize } = pair;
+  const inverted = mode === 'inversion' && hasColorInversion(pair);
   const data = new Uint8ClampedArray(width * height * 4);
   let changed = 0;
   for (let row = 0; row < height; row++) {
@@ -114,43 +142,69 @@ export function comparePixels(before: Uint8ClampedArray, after: Uint8ClampedArra
         before[index + 1] * a !== after[index + 1] * b ||
         before[index + 2] * a !== after[index + 2] * b
       ));
-      if (existsBefore !== existsAfter || different) {
-        const color = !existsBefore ? [58, 218, 163] : !existsAfter ? [255, 116, 135] : [252, 192, 83];
+      if (existsBefore !== existsAfter || different) changed++;
+      if (existsBefore !== existsAfter) {
+        const color = existsAfter ? [58, 218, 163] : [255, 116, 135];
         data[index] = color[0];
         data[index + 1] = color[1];
         data[index + 2] = color[2];
         data[index + 3] = 255;
-        changed++;
+      } else if (mode === 'magnitude') {
+        data[index] = data[index + 1] = data[index + 2] = rgbDistance(before, after, index, false);
+        data[index + 3] = Math.max(a, b);
       } else {
-        const gray = 0.2126 * after[index] + 0.7152 * after[index + 1] + 0.0722 * after[index + 2];
-        data[index] = data[index + 1] = data[index + 2] = gray;
-        data[index + 3] = b * 0.55;
+        const base = inverted ? before : after;
+        const gray = 0.2126 * base[index] + 0.7152 * base[index + 1] + 0.0722 * base[index + 2];
+        const strength = inverted ? Math.min(1, Math.max(0, (rgbDistance(before, after, index, true) - 18) / 62))
+          : Number(different);
+        data[index] = gray + (252 - gray) * strength;
+        data[index + 1] = gray + (192 - gray) * strength;
+        data[index + 2] = gray + (83 - gray) * strength;
+        data[index + 3] = Math.max(a, b) * 0.55 * (1 - strength) + 255 * strength;
       }
     }
   }
-  return { data, changed };
+  return { data, changed, inverted };
 }
 
-async function compare({ before: beforeBytes, after: afterBytes }: Input) {
+function render(pair: PixelPair, mode: PixelDiffMode) {
+  const { width, height } = pair;
+  const { data, changed, inverted } = comparePixels(pair, mode);
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext('2d')!.putImageData(new ImageData(data, width, height), 0, 0);
+  return { bitmap: canvas.transferToImageBitmap(), changed, inverted, mode };
+}
+
+async function compare({ before: beforeBytes, after: afterBytes, mode = 'exact' }: Input) {
   const [before, after] = await Promise.all([decode(beforeBytes), decode(afterBytes)]);
   const oldSize: [number, number] = [before?.bitmap.width ?? 0, before?.bitmap.height ?? 0];
   const newSize: [number, number] = [after?.bitmap.width ?? 0, after?.bitmap.height ?? 0];
   const width = Math.max(oldSize[0], newSize[0]), height = Math.max(oldSize[1], newSize[1]);
   checkSize(width, height);
-  const result = comparePixels(pixels(before?.bitmap, width, height), pixels(after?.bitmap, width, height),
-    width, height, oldSize, newSize);
-  const canvas = new OffscreenCanvas(width, height);
-  canvas.getContext('2d')!.putImageData(new ImageData(result.data, width, height), 0, 0);
-  const diff = canvas.transferToImageBitmap();
-  const frames = [before?.bitmap, after?.bitmap, diff];
-  self.postMessage({ frames, width, height, oldSize, newSize, changed: result.changed,
+  const pair = { before: pixels(before?.bitmap, width, height), after: pixels(after?.bitmap, width, height),
+    width, height, oldSize, newSize };
+  const { bitmap, changed, inverted } = render(pair, mode);
+  const frames = [before?.bitmap, after?.bitmap, bitmap];
+  self.postMessage({ frames, width, height, oldSize, newSize, changed, inverted, mode,
     animated: [before?.animated, after?.animated] }, { transfer: frames.filter(frame => frame !== undefined) });
+  return pair;
 }
 
 if (typeof self !== 'undefined') {
-  self.onmessage = (event: MessageEvent<Input>) => {
-    void compare(event.data).catch((error: Error) => self.postMessage({
-      error: error instanceof RangeError ? 'The image header is incomplete or corrupt.' : error.message,
-    }));
+  let pair: PixelPair | undefined;
+  self.onmessage = async ({ data }: MessageEvent<Input | { render: PixelDiffMode }>) => {
+    try {
+      if ('render' in data) {
+        if (!pair) return;
+        const { bitmap, mode, inverted } = render(pair, data.render);
+        self.postMessage({ bitmap, mode, inverted }, { transfer: [bitmap] });
+      } else {
+        pair = await compare(data);
+      }
+    } catch (error) {
+      self.postMessage({
+        error: error instanceof RangeError ? 'The image header is incomplete or corrupt.' : (error as Error).message,
+      });
+    }
   };
 }
