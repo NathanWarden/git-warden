@@ -259,14 +259,21 @@ async function main() {
   })()`);
   assert.deepEqual(tab, { label: repoName, truncated: true, iconsFit: true });
   assert.equal(await run("document.querySelectorAll('.image-panels canvas').length"), 3);
-  const selectMode = "document.querySelector('.image-mode select')";
+  const selectMode = "document.querySelector('.image-controls select')";
   const diffPixel = x => `[...document.querySelector('canvas[aria-label="Diff image"]').getContext('2d').getImageData(${x}, 0, 1, 1).data]`;
   const yellow = [252, 192, 83, 255];
   assert.equal(await run(`${selectMode}.value`), 'inversion');
   await watch("document.querySelector('.image-legend')?.textContent.includes('Color inversion compensated')", 'default inversion diff');
   assert.notDeepEqual(await run(diffPixel(0)), yellow);
   assert.deepEqual(await run(diffPixel(3)), yellow);
-  assert.match(await run("document.querySelector('.image-mode').textContent"), /4 changed pixels/);
+  assert.equal(await run("document.querySelector('.image-tools > span').textContent"), '4 changed pixels');
+  assert.equal(await run(`(() => {
+    const count = document.querySelector('.image-tools > span').getBoundingClientRect();
+    const dropdown = ${selectMode}.getBoundingClientRect();
+    const zoom = document.querySelector('.image-controls .segmented').getBoundingClientRect();
+    const panels = document.querySelector('.image-panels').getBoundingClientRect();
+    return count.right <= dropdown.left && dropdown.right <= zoom.left && dropdown.bottom <= panels.top;
+  })()`), true);
   for (const [mode, marker, expected] of [
     ['exact', 'Modified pixel', yellow],
     ['magnitude', 'Brighter pixels changed more', [169, 169, 169, 255]],
@@ -275,14 +282,26 @@ async function main() {
   ]) {
     await run(`${selectMode}.value = '${mode}'; ${selectMode}.dispatchEvent(new Event('change', { bubbles: true }));`);
     if (marker) await watch(`document.querySelector('.image-legend')?.textContent.includes('${marker}')`, mode + ' diff mode');
-    else await watch("!!document.querySelector('.image-wipe-control input')", 'wipe slider');
+    else await watch("!!document.querySelector('.image-frame > input.image-wipe-control')", 'wipe slider on the image');
     if (expected) assert.deepEqual(await run(diffPixel(0)), expected, mode);
     if (mode === 'wipe') {
       assert.deepEqual(await run(diffPixel(2)), [235, 215, 175, 255]);
-      await run(`const slider = document.querySelector('.image-wipe-control input');
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, '100');
-        slider.dispatchEvent(new Event('input', { bubbles: true }));`);
-      await watch(`${diffPixel(2)}[0] === 20`, 'wipe moved to show original');
+      for (let step = 0; step < 10; step++) await run(`document.querySelector('[aria-label="Zoom in"]').click()`);
+      await watch(`document.querySelector('canvas[aria-label="Diff image"]').getBoundingClientRect().width === 32`, 'image zoomed for mouse input');
+      const { x, y, right } = await run(`(() => {
+        const image = document.querySelector('canvas[aria-label="Diff image"]').getBoundingClientRect();
+        return { x: Math.round(image.left + image.width / 2), y: Math.round(image.top + image.height / 2), right: Math.round(image.right) };
+      })()`);
+      window.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      window.webContents.sendInputEvent({ type: 'mouseMove', x: right, y, modifiers: ['leftButtonDown'] });
+      window.webContents.sendInputEvent({ type: 'mouseUp', x: right, y, button: 'left', clickCount: 1 });
+      await watch(`${diffPixel(2)}[0] === 20`, 'dragging the on-image handle reveals the original');
+      await run("document.querySelector('.image-wipe-control').focus()");
+      pressKey('Home');
+      await watch(`${diffPixel(0)}[0] === 235`, 'wipe Home key reveals the edit');
+      pressKey('End');
+      await watch(`${diffPixel(2)}[0] === 20`, 'wipe End key reveals the original');
+      await run(`document.querySelector('[aria-label="Fit images"]').click()`);
     }
   }
   for (const [file, missingSide, presentSide] of [

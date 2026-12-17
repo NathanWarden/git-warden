@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Columns2, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Rows3, Scan, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronsLeftRight, Columns2, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Rows3, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 import type { PixelDiffMode } from './image-worker';
@@ -183,20 +183,20 @@ function ImageDiff({ diff }: { diff: Diff }) {
   const pending = mode !== 'wipe' && rendered?.mode !== mode;
   return <div className="image-review">
     <div className="image-tools">
-      <div className="image-mode">
+      <span>{result.changed ? result.changed.toLocaleString() + ' changed pixels' : 'No visual change'}</span>
+      <div className="image-controls">
         <label>Diff mode <select value={mode} onChange={event => changeMode(event.target.value as ImageDiffMode)}>
           <option value="inversion">Inversion-adjusted</option>
           <option value="exact">Exact pixel mask</option>
           <option value="magnitude">Change magnitude</option>
           <option value="wipe">Before / after wipe</option>
         </select></label>
-        <span>{result.changed ? result.changed.toLocaleString() + ' changed pixels' : 'No visual change'}</span>
-      </div>
-      <div className="segmented">
-        <button className="icon" aria-label="Zoom out" onClick={() => setZoom(Math.max(.05, scale / 1.25))}><ZoomOut size={16} /></button>
-        <button onClick={() => setZoom(1)} title="Actual size">{Math.round(scale * 100)}%</button>
-        <button className="icon" aria-label="Zoom in" onClick={() => setZoom(Math.min(8, scale * 1.25))}><ZoomIn size={16} /></button>
-        <button className="icon" aria-label="Fit images" onClick={() => setZoom(undefined)}><Scan size={16} /></button>
+        <div className="segmented">
+          <button className="icon" aria-label="Zoom out" onClick={() => setZoom(Math.max(.05, scale / 1.25))}><ZoomOut size={16} /></button>
+          <button onClick={() => setZoom(1)} title="Actual size">{Math.round(scale * 100)}%</button>
+          <button className="icon" aria-label="Zoom in" onClick={() => setZoom(Math.min(8, scale * 1.25))}><ZoomIn size={16} /></button>
+          <button className="icon" aria-label="Fit images" onClick={() => setZoom(undefined)}><Scan size={16} /></button>
+        </div>
       </div>
     </div>
     <div className="image-panels">{['Before', 'After', 'Diff'].map((title, index) => <section key={title}>
@@ -225,16 +225,19 @@ function ImageDiff({ diff }: { diff: Diff }) {
             <canvas ref={node => { canvases.current[index] = node; }} width={result.width} height={result.height}
               style={{ width: result.width * scale, height: result.height * scale,
                 visibility: index === 2 && pending ? 'hidden' : undefined }} aria-label={title + ' image'} />
-            {index === 2 && mode === 'wipe' && wipe > 0 && wipe < 100 &&
-              <span className="wipe-divider" style={{ left: wipe + '%' }} aria-hidden="true" />}
+            {index === 2 && mode === 'wipe' && <>
+              <input className="image-wipe-control" type="range" min={0} max={100} value={wipe}
+                aria-label="Before and after wipe" aria-valuetext={`${wipe}% before, ${100 - wipe}% after`}
+                onChange={event => setWipe(event.target.valueAsNumber)} />
+              <span className="wipe-divider" style={{ left: wipe + '%' }} aria-hidden="true">
+                <span className="wipe-handle"><ChevronsLeftRight size={18} /></span>
+              </span>
+            </>}
           </div>
         </div>
       </div> : <div className="image-missing">No image</div>}
     </section>)}</div>
-    {mode === 'wipe' ? <label className="image-wipe-control">Before (left) / After (right)
-      <input type="range" min={0} max={100} value={wipe} aria-valuetext={`${wipe}% before, ${100 - wipe}% after`}
-        onChange={event => setWipe(event.target.valueAsNumber)} />
-    </label> : <div className="image-legend" role="status">
+    {mode !== 'wipe' && <div className="image-legend" role="status">
       <span className="legend-added">Added area</span><span className="legend-removed">Removed area</span>
       {pending ? <span>Updating diff…</span> : mode === 'magnitude' ? <span>Brighter pixels changed more</span> :
         <><span className="legend-modified">{rendered?.inverted ? 'Remaining change' : 'Modified pixel'}</span>
