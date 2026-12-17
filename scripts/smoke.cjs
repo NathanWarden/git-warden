@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { app, BrowserWindow, dialog } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
-const { mkdirSync, renameSync, unlinkSync, writeFileSync } = require('node:fs');
+const { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const root = process.env.WARDEN_SMOKE_ROOT;
@@ -16,8 +16,14 @@ app.setPath('userData', profile);
 app.commandLine.appendSwitch('disable-gpu');
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
 let trustPrompts = 0;
+let discardResponse = 0;
+const discardPrompts = [];
 dialog.showMessageBox = async (_window, options) => {
   if (options.buttons.includes('Trust and open')) trustPrompts++;
+  if (options.buttons.includes('Discard changes')) {
+    discardPrompts.push(options);
+    return { response: discardResponse, checkboxChecked: false };
+  }
   return { response: restart ? 0 : 1, checkboxChecked: false };
 };
 
@@ -177,6 +183,8 @@ async function main() {
   writeFileSync(join(repo, 'sound.wav'), wav(2));
   writeFileSync(join(repo, 'broken.wav'), wav(2));
   writeFileSync(join(repo, 'notes.txt'), 'before\n');
+  const batch = ['batch-a.txt', 'batch-b.txt', 'batch-c.txt'];
+  for (const path of batch) writeFileSync(join(repo, path), 'committed\n');
   command('add', '.');
   command('commit', '-m', 'Initial files');
   writeFileSync(join(repo, 'notes.txt'), 'after\n');
@@ -226,6 +234,67 @@ async function main() {
   await run("[...document.querySelectorAll('button')].find(button => button.textContent === 'Stage hunk').click()");
   await watch("document.body.innerText.includes('Commit 2 files')", 'partial staging over IPC');
   assert.match(command('diff', '--cached'), /\+after/);
+
+  for (const path of batch) writeFileSync(join(repo, path), 'unstaged\n');
+  const row = (path, area = 'Unstaged') => `[...document.querySelectorAll('.file-row')].find(button =>
+    button.querySelector('strong')?.textContent === ${JSON.stringify(path)} &&
+    button.closest('section').querySelector('h3').textContent.startsWith(${JSON.stringify(area)}))`;
+  const clickRow = (path, modifier = '') => run(`${row(path)}.dispatchEvent(new MouseEvent('click', { bubbles: true, ${modifier} }))`);
+  const rightClick = path => run(`${row(path)}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 200 }))`);
+  const shortcut = (key, target = 'document.body', modifiers = 'ctrlKey: true') =>
+    run(`${target}.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, ${modifiers} }))`);
+  const selected = (paths, area) => paths.map(path => `${row(path, area)}?.getAttribute('aria-pressed') === 'true'`).join(' && ');
+  const ready = "document.querySelector('.live-status').textContent === 'Ready'";
+  const [a, b, c] = batch;
+  await watch(`!!${row(c)}`, 'batch files listed');
+  await clickRow(a);
+  await clickRow(c, 'shiftKey: true');
+  assert.equal(await run(selected(batch)), true);
+  await clickRow(c, 'ctrlKey: true');
+  await rightClick(c);
+  assert.equal(await run("document.querySelectorAll('.file-row[aria-pressed=true]').length"), 1);
+  assert.equal(await run(selected([c])), true);
+  await shortcut('Escape', "document.querySelector('.file-menu button')", 'ctrlKey: false');
+  assert.equal(await run(`document.activeElement === ${row(c)}`), true);
+  await clickRow(a);
+  await clickRow(b, 'ctrlKey: true');
+  await rightClick(a);
+  assert.equal(await run(selected([a, b])), true);
+  await run("document.querySelector('.file-menu button').click()");
+  await watch(`${ready} && ${selected([a, b], 'Staged')}`, 'context menu stages both files and keeps them selected');
+  assert.deepEqual(command('diff', '--cached', '--name-only', '--', ...batch).trim().split(/\r?\n/), [a, b]);
+  await shortcut('j');
+  assert.equal(discardPrompts.length, 0, 'Ctrl+J on staged files should not open discard');
+  await shortcut('t', "document.getElementById('commit-summary')");
+  assert.deepEqual(command('diff', '--cached', '--name-only', '--', ...batch).trim().split(/\r?\n/), [a, b]);
+  await shortcut('t');
+  await watch(`${ready} && ${selected([a, b])}`, 'Ctrl+T unstages both files and keeps them selected');
+  await shortcut('t');
+  await watch(`${ready} && ${selected([a, b], 'Staged')}`, 'Ctrl+T stages the selected unstaged files');
+  await shortcut('u');
+  await watch(`${ready} && ${selected([a, b])}`, 'Ctrl+U unstages the selection');
+
+  writeFileSync(join(repo, a), 'staged\n');
+  command('add', '--', a);
+  writeFileSync(join(repo, a), 'unstaged\n');
+  await watch(`!!${row(a, 'Staged')} && ${selected([a, b])}`, 'staged and unstaged rows for the same file');
+  await shortcut('F10', row(a), 'shiftKey: true');
+  await run("[...document.querySelectorAll('.file-menu button')].find(button => button.textContent.includes('Discard')).click()");
+  await until(() => discardPrompts.length === 1, 'batch discard confirmation');
+  await watch(ready, 'discard cancelled');
+  assert.equal(discardPrompts[0].defaultId, 0);
+  assert.match(discardPrompts[0].message, /2 files/);
+  assert.deepEqual(discardPrompts[0].detail.split('\n\n')[0].split('\n').sort(), [a, b]);
+  for (const path of batch) assert.equal(readFileSync(join(repo, path), 'utf8'), 'unstaged\n');
+  discardResponse = 1;
+  await shortcut('j');
+  await watch(`${ready} && !${row(a)} && !${row(b)}`, 'Ctrl+J discards only the selected unstaged edits');
+  assert.equal(discardPrompts.length, 2);
+  assert.equal(readFileSync(join(repo, a), 'utf8'), 'staged\n');
+  assert.equal(command('show', ':' + a), 'staged\n');
+  assert.equal(readFileSync(join(repo, b), 'utf8'), 'committed\n');
+  assert.equal(readFileSync(join(repo, c), 'utf8'), 'unstaged\n');
+
   await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('History')).click()");
   await watch("document.body.innerText.includes('Initial files') && !!document.querySelector('.history-files')", 'commit graph and changed files');
   assert.ok(await run("!!document.querySelector('.commit-row .graph')"));
@@ -260,7 +329,7 @@ async function main() {
     const image = await window.webContents.capturePage();
     writeFileSync(process.env.WARDEN_SMOKE_SCREENSHOT, image.toPNG());
   }
-  console.log('Electron smoke passed: isolated preload, image and audio comparisons, preview limits, text hunk, history, and Git askpass cancellation.');
+  console.log('Electron smoke passed: image and audio comparisons, text hunk, batch file actions, history, and Git askpass cancellation.');
 }
 
 void main().then(() => {

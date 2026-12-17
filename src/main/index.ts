@@ -250,9 +250,18 @@ function installRoutes() {
   });
   route('action', async (id: string, action: Action) => {
     const tree = lookup(id);
-    if (action.name === 'discard' && !(await confirm('Discard changes?', (action.change?.path ?? '') +
-      (action.change?.area === 'untracked' ? '\nThis untracked file will be deleted from disk.' :
-        '\nAll unstaged changes to this file will be replaced by its staged version.'), 'Discard changes'))) return;
+    if (action.name === 'discard') {
+      const files = action.changes ?? (action.change ? [action.change] : []);
+      if (!Array.isArray(files) || !files.length) throw new Error('Select a file first.');
+      const deleting = action.changes === undefined && files[0].area === 'untracked';
+      const names = files.slice(0, 10).map(file => file.path);
+      if (files.length > names.length) names.push(`… and ${files.length - names.length} more`);
+      const title = deleting ? 'Delete untracked file?' :
+        `Discard unstaged changes in ${files.length === 1 ? '1 file' : `${files.length} files`}?`;
+      const detail = deleting ? 'This untracked file will be deleted from disk.' :
+        'Unstaged edits will be lost. Staged edits will be kept.';
+      if (!(await confirm(title, `${names.join('\n')}\n\n${detail}`, deleting ? 'Delete file' : 'Discard changes'))) return;
+    }
     if (action.name === 'abort' && !(await confirm('Abort the current Git operation?',
       'Git will attempt to restore the state from before the operation. Conflict edits may be lost.', 'Abort operation'))) return;
     if (action.name === 'stashDrop' && !(await confirm('Drop this stash?', action.value ?? '', 'Drop stash'))) return;

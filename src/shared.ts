@@ -44,7 +44,7 @@ export type ActionName =
   | 'addRemote' | 'editRemote' | 'editPushRemote' | 'removeRemote' | 'fetch' | 'pull' | 'pullMerge' | 'pullRebase'
   | 'publish' | 'push' | 'continue' | 'skip' | 'abort' | 'resolve';
 export interface Action {
-  name: ActionName; change?: Change; value?: string; secondary?: string; token?: string;
+  name: ActionName; change?: Change; changes?: Change[]; value?: string; secondary?: string; token?: string;
   hunk?: number; branch?: string; resolution?: 'current' | 'incoming' | 'delete' | 'edit';
 }
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string }

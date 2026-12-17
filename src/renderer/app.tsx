@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, CircleHelp,
@@ -20,6 +21,9 @@ const fileKey = (change: Change) => JSON.stringify([change.area, change.path]);
 const message = (error: unknown) => error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : String(error);
 type Mode = 'changes' | 'history';
 type OpenMode = 'open' | 'init' | 'clone';
+type FileAction = 'stage' | 'unstage' | 'discard';
+interface FileSelection { keys: Set<string>; current?: string; anchor?: string; version: number }
+interface FileMenuPosition { key: string; trigger: HTMLButtonElement; x: number; y: number }
 
 interface Field { label: string; options?: { name: string; value: string }[]; value?: string; optional?: boolean }
 interface Form { title: string; fields: Field[]; submit: (values: string[]) => void | Promise<void>; button?: string }
@@ -70,7 +74,72 @@ function CredentialModal({ prompt, finish }: { prompt: Credentials; finish: (ans
   </Modal>;
 }
 
-function FileList({ changes, selected, onSelect }: { changes: Change[]; selected?: string; onSelect: (key: string) => void }) {
+function FileMenu({ position, area, onClose, onAction }: {
+  position: FileMenuPosition; area: Change['area']; onClose: () => void; onAction: (action: FileAction) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = ref.current!;
+    menu.style.left = `${Math.max(4, Math.min(position.x, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(position.y, innerHeight - menu.offsetHeight - 4))}px`;
+    menu.querySelector('button')?.focus({ preventScroll: true });
+  }, [position]);
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !ref.current?.contains(event.target)) onClose();
+    }
+    window.addEventListener('pointerdown', dismiss);
+    window.addEventListener('resize', onClose);
+    window.addEventListener('scroll', onClose, true);
+    return () => {
+      window.removeEventListener('pointerdown', dismiss);
+      window.removeEventListener('resize', onClose);
+      window.removeEventListener('scroll', onClose, true);
+    };
+  }, [onClose]);
+  function invoke(action: FileAction) {
+    onClose();
+    position.trigger.focus({ preventScroll: true });
+    onAction(action);
+  }
+  return createPortal(<div className="file-menu popover" ref={ref} role="menu" aria-label="File actions"
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onClose(); }}
+    onKeyDown={event => {
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation();
+        onClose(); position.trigger.focus({ preventScroll: true });
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const items = [...event.currentTarget.querySelectorAll('button')];
+        const offset = event.key === 'ArrowDown' ? 1 : -1;
+        items[(items.indexOf(document.activeElement as HTMLButtonElement) + offset + items.length) % items.length]?.focus();
+      }
+    }}>
+    {area === 'staged' ? <button role="menuitem" onClick={() => invoke('unstage')}>Unstage <kbd>Ctrl+T</kbd></button>
+      : <button role="menuitem" onClick={() => invoke('stage')}>Stage <kbd>Ctrl+T</kbd></button>}
+    {area === 'unstaged' && <button role="menuitem" className="danger" onClick={() => invoke('discard')}>
+      Discard unstaged changes <kbd>Ctrl+J</kbd>
+    </button>}
+  </div>, document.body);
+}
+
+function FileList({ changes, current, selection, actionsAvailable, onSelect, onAction }: {
+  changes: Change[]; current?: string; selection: Set<string>; actionsAvailable: boolean;
+  onSelect: (change: Change, group: Change[], toggle?: boolean, extend?: boolean) => void;
+  onAction: (action: FileAction) => void;
+}) {
+  const [menu, setMenu] = useState<FileMenuPosition>();
+  const closeMenu = useCallback(() => setMenu(undefined), []);
+  const menuChange = menu && changes.find(item => fileKey(item) === menu.key);
+  useEffect(() => {
+    if (!actionsAvailable || (menu && !menuChange)) closeMenu();
+  }, [actionsAvailable, closeMenu, menu, menuChange]);
+  function openMenu(change: Change, group: Change[], trigger: HTMLButtonElement, x: number, y: number) {
+    if (!actionsAvailable || change.area === 'conflict') return;
+    const key = fileKey(change);
+    if (!selection.has(key)) onSelect(change, group);
+    setMenu({ key, trigger, x, y });
+  }
   return <div className="file-list">
     {(Object.keys(areaNames) as Change['area'][]).map(area => {
       const files = changes.filter(change => change.area === area);
@@ -79,8 +148,20 @@ function FileList({ changes, selected, onSelect }: { changes: Change[]; selected
         {files.map(change => {
           const key = fileKey(change);
           const directory = change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
-          return <button key={key} className="file-row" aria-current={key === selected ? 'true' : undefined}
-            title={(change.oldPath ? change.oldPath + ' → ' : '') + change.path} onClick={() => onSelect(key)}>
+          return <button key={key} className="file-row" aria-current={key === current ? 'true' : undefined}
+            aria-pressed={selection.has(key)} aria-haspopup={change.area !== 'conflict' ? 'menu' : undefined}
+            title={(change.oldPath ? change.oldPath + ' → ' : '') + change.path}
+            onClick={event => onSelect(change, files, event.ctrlKey || event.metaKey, event.shiftKey)}
+            onContextMenu={event => {
+              event.preventDefault();
+              openMenu(change, files, event.currentTarget, event.clientX, event.clientY);
+            }}
+            onKeyDown={event => {
+              if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+              event.preventDefault();
+              const bounds = event.currentTarget.getBoundingClientRect();
+              openMenu(change, files, event.currentTarget, bounds.left, bounds.bottom);
+            }}>
             <FileIcon path={change.path} /><span className="file-name"><strong>{filename(change.path)}</strong>
               {directory && <small>{directory}</small>}</span>
             <span className={'file-status status-' + (change.area === 'conflict' ? 'conflict' : change.status[0])}
@@ -90,6 +171,7 @@ function FileList({ changes, selected, onSelect }: { changes: Change[]; selected
         })}
       </section> : null;
     })}
+    {menu && menuChange && actionsAvailable && <FileMenu position={menu} area={menuChange.area} onClose={closeMenu} onAction={onAction} />}
   </div>;
 }
 
@@ -169,6 +251,7 @@ function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [mode, setMode] = useState<Mode>('changes');
   const [selected, setSelected] = useState<string>();
+  const [fileSelection, setFileSelection] = useState<FileSelection>(() => ({ keys: new Set(), version: 0 }));
   const [diff, setDiff] = useState<Diff>();
   const [conflict, setConflict] = useState<Conflict>();
   const [diffError, setDiffError] = useState<string>();
@@ -194,6 +277,7 @@ function App() {
   const [amend, setAmend] = useState(false);
   const request = useRef(0);
   const running = useRef(false);
+  const movedFiles = useRef<{ repo: string; version: number; paths: string[]; staged: boolean }>(undefined);
   const latestRepo = useRef<string | undefined>(undefined);
   latestRepo.current = repo;
 
@@ -202,6 +286,28 @@ function App() {
     try {
       const data = await api.snapshot(id);
       if (serial === request.current && id === latestRepo.current) {
+        const move = movedFiles.current;
+        if (move?.repo === id) movedFiles.current = undefined;
+        setFileSelection(selection => {
+          if (move?.repo === id && move.version === selection.version) {
+            const destinations = new Map(data.changes.filter(item => move.staged ? item.area === 'staged'
+              : item.area === 'unstaged' || item.area === 'untracked').map(item => [item.path, item]));
+            const files = move.paths.map(path => destinations.get(path));
+            const first = files[0];
+            if (first && files.every(item => item?.area === first.area)) {
+              const key = fileKey(first);
+              return { keys: new Set(files.map(item => fileKey(item!))), anchor: key, current: key, version: selection.version };
+            }
+            return { keys: new Set(), version: selection.version };
+          }
+          if (!selection.keys.size && !selection.current) return selection;
+          const keys = new Set(data.changes.map(fileKey));
+          const remaining = new Set([...selection.keys].filter(key => keys.has(key)));
+          const current = selection.current && keys.has(selection.current) ? selection.current : remaining.values().next().value;
+          if (remaining.size === selection.keys.size && current === selection.current) return selection;
+          const anchor = selection.anchor && keys.has(selection.anchor) ? selection.anchor : current;
+          return { ...selection, keys: remaining, current, anchor };
+        });
         setSnapshot(data);
         setRevision(count => count + 1);
       }
@@ -237,10 +343,14 @@ function App() {
 
   const active = snapshot?.repo.id === repo ? snapshot : undefined;
   const changes = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
-  const change = changes.find(item => fileKey(item) === selected) ?? changes[0];
+  const selectedFiles = changes.filter(item => fileSelection.keys.has(fileKey(item)));
+  const currentKey = mode === 'history' ? selected : fileSelection.current;
+  const change = changes.find(item => fileKey(item) === currentKey) ?? selectedFiles[0] ?? changes[0];
   const selectionKey = change ? fileKey(change) : undefined;
   const changeSignature = JSON.stringify(change);
   const comparisonKey = JSON.stringify(review?.comparison);
+  const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
+    !busy && !form && !showSettings && !showRemotes && !showStashes && !prompts.length;
 
   useEffect(() => {
     if (!repo || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
@@ -288,9 +398,37 @@ function App() {
     return () => { canceled = true; };
   }, [repo, mode, commitId, parent, comparison]);
 
+  function switchMode(next: Mode) {
+    setSelected(undefined);
+    setFileSelection(selection => ({ keys: new Set(), version: selection.version + 1 }));
+    setMode(next);
+  }
+
+  function selectFile(item: Change, group: Change[], toggle?: boolean, extend?: boolean) {
+    const key = fileKey(item);
+    setFileSelection(selection => {
+      const groupKeys = group.map(fileKey);
+      const anchorIndex = selection.anchor === undefined ? -1 : groupKeys.indexOf(selection.anchor);
+      const prior = groupKeys.filter(groupKey => selection.keys.has(groupKey));
+      const next = { keys: new Set([key]), current: key, anchor: key, version: selection.version + 1 };
+      if (item.area === 'conflict') return next;
+      if (extend && anchorIndex >= 0) {
+        const index = groupKeys.indexOf(key);
+        next.keys = new Set(groupKeys.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1));
+        next.anchor = groupKeys[anchorIndex];
+      } else if (toggle) {
+        next.keys = new Set(prior);
+        if (next.keys.delete(key)) next.current = next.keys.values().next().value ?? key;
+        else next.keys.add(key);
+      }
+      return next;
+    });
+  }
+
   function selectRepo(id?: string) {
     if (id === repo) return;
-    setRepo(id); setMode('changes'); setSelected(undefined); setCommit(undefined); setHistory([]);
+    movedFiles.current = undefined;
+    setRepo(id); switchMode('changes'); setCommit(undefined); setHistory([]);
     setReview(undefined); setComparison(undefined); setHistoryPath(undefined); setHistoryLimit(150);
     setParent(0); setSummary(''); setBody(''); setAmend(false); setError('');
   }
@@ -299,8 +437,19 @@ function App() {
     function keyboard(event: KeyboardEvent) {
       const target = event.target;
       if (!(event.ctrlKey || event.metaKey) || !(target instanceof HTMLElement)) return;
-      if (event.key.toLowerCase() === 'o') { event.preventDefault(); open('open'); }
-      if (event.key.toLowerCase() === 'r') { event.preventDefault(); if (repo) void refresh(repo); }
+      const key = event.key.toLowerCase();
+      if (key === 'o') { event.preventDefault(); open('open'); }
+      if (key === 'r') { event.preventDefault(); if (repo) void refresh(repo); }
+      if (!fileActionsAvailable || event.defaultPrevented || event.repeat || event.altKey || event.shiftKey ||
+        target.isContentEditable || target.closest('input, textarea, select, dialog')) return;
+      const area = selectedFiles[0]?.area;
+      if (key === 't' && (area === 'staged' || area === 'unstaged' || area === 'untracked')) {
+        event.preventDefault(); runFileAction(area === 'staged' ? 'unstage' : 'stage');
+      } else if (key === 'u' && area === 'staged') {
+        event.preventDefault(); runFileAction('unstage');
+      } else if (key === 'j' && area === 'unstaged') {
+        event.preventDefault(); runFileAction('discard');
+      }
     }
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
@@ -341,6 +490,20 @@ function App() {
     });
   }
 
+  function runFileAction(name: FileAction) {
+    if (!repo || !fileActionsAvailable || !selectedFiles.length) return;
+    const id = repo;
+    const version = fileSelection.version;
+    const files = [...selectedFiles];
+    const current = files.findIndex(item => fileKey(item) === currentKey);
+    if (current > 0) files.unshift(...files.splice(current, 1));
+    void run({ name, changes: files }, () => {
+      if (name !== 'discard' && latestRepo.current === id) {
+        movedFiles.current = { repo: id, version, paths: files.map(item => item.path), staged: name === 'stage' };
+      }
+    });
+  }
+
   function ask(title: string, name: ActionName, fields: Field[], defaults?: Partial<Action>) {
     setForm({ title, fields, button: title, submit: ([value, secondary]) => run({ name, value, secondary, ...defaults }) });
   }
@@ -351,7 +514,7 @@ function App() {
     if (!refs.length) return;
     setForm({ title: 'Compare revisions', fields: [{ label: 'Base (before)', options: refs }, { label: 'Target (after)', options: refs }],
       button: 'Compare', submit: ([base, tip]) => {
-        setComparison([base, tip]); setCommit(undefined); setParent(0); setMode('history'); setSelected(undefined);
+        setComparison([base, tip]); setCommit(undefined); setParent(0); switchMode('history');
       } });
   }
 
@@ -374,7 +537,7 @@ function App() {
   }
 
   function fileHistory(path: string) {
-    setHistoryPath(path); setHistoryLimit(150); setCommit(undefined); setParent(0); setComparison(undefined); setSelected(undefined); setMode('history');
+    setHistoryPath(path); setHistoryLimit(150); setCommit(undefined); setParent(0); setComparison(undefined); switchMode('history');
   }
 
   function saveCommit(event: FormEvent<HTMLFormElement>) {
@@ -459,12 +622,14 @@ function App() {
         <main className="workspace">
           <aside className="sidebar">
             <div className="view-tabs" aria-label="Repository views">
-              <button aria-pressed={mode === 'changes'} onClick={() => { setSelected(undefined); setMode('changes'); }}><Layers3 size={16} /> Changes <span>{counts}</span></button>
-              <button aria-pressed={mode === 'history'} onClick={() => { setSelected(undefined); setMode('history'); }}><History size={16} /> History</button>
+              <button aria-pressed={mode === 'changes'} onClick={() => switchMode('changes')}><Layers3 size={16} /> Changes <span>{counts}</span></button>
+              <button aria-pressed={mode === 'history'} onClick={() => switchMode('history')}><History size={16} /> History</button>
             </div>
             {mode === 'changes' ? <>
               <div className="sidebar-scroll">
-                {counts ? <FileList changes={changes} selected={selectionKey} onSelect={setSelected} /> : <p className="sidebar-empty"><Check size={15} /> Working tree clean</p>}
+                {counts ? <FileList key={repo} changes={changes} current={selectionKey} selection={fileSelection.keys}
+                  actionsAvailable={fileActionsAvailable} onSelect={selectFile} onAction={runFileAction} />
+                  : <p className="sidebar-empty"><Check size={15} /> Working tree clean</p>}
               </div>
               <div className="stash-bar"><button onClick={() => setShowStashes(true)}><Archive size={15} /> Stashes <span>{active.stashes.length}</span></button>
                 <button className="icon" title="Stash changes" aria-label="Stash changes" disabled={busy || !counts || conflicts}

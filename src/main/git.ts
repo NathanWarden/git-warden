@@ -416,31 +416,48 @@ export class Worktree {
   async action(action: Action, progress?: (message: string) => void): Promise<void> {
     const { name, change, value, secondary } = action;
     const run = (args: string[], options?: RunOptions) => this.run(args, { progress, ...options });
+    if (action.changes !== undefined && name !== 'stage' && name !== 'unstage' && name !== 'discard') {
+      throw new Error('This action applies to one file.');
+    }
     switch (name) {
-      case 'stage': case 'unstage': case 'discard': case 'stageHunk': case 'unstageHunk': case 'resolve': {
+      case 'stage': case 'unstage': case 'discard': {
+        const selected = action.changes ?? (change ? [change] : []);
+        if (!Array.isArray(selected) || !selected.length) throw new Error('Select a file first.');
+        const { changes, head } = await this.status();
+        const matches = new Map(changes.map(item => [JSON.stringify([item.area, item.path]), item]));
+        const paths = new Set<string>();
+        for (const item of selected) {
+          checkPath(item.path);
+          if (item.oldPath !== undefined) checkPath(item.oldPath);
+          const current = matches.get(JSON.stringify([item.area, item.path]));
+          if (!current || !exactChange(current, item)) throw new Error('The selected files changed on disk. Review the refreshed changes.');
+          const eligible = name === 'stage' ? item.area === 'unstaged' || item.area === 'untracked'
+            : name === 'unstage' ? item.area === 'staged'
+            : item.area === 'unstaged' || (action.changes === undefined && item.area === 'untracked');
+          if (!eligible) throw new Error('This action is unavailable for the selected files.');
+          if (item.oldPath && name === 'discard') throw new Error('Stage or restore this rename using Git before discarding it.');
+          if (item.oldPath && item.status === 'R') paths.add(item.oldPath);
+          paths.add(item.path);
+        }
+        if (name === 'discard' && change?.area === 'untracked' && action.changes === undefined) {
+          const file = await this.gitFile(change.path);
+          if (!(await lstat(file)).isDirectory()) await unlink(file);
+          else throw new Error('Open the nested repository separately to manage its files.');
+          return;
+        }
+        const args = name === 'stage' ? ['add', '-A']
+          : name === 'unstage' ? head ? ['restore', '--staged'] : ['rm', '--cached', '--force']
+          : ['restore', '--worktree', '--no-recurse-submodules'];
+        await run([...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: [...paths].join('\0') + '\0' });
+        return;
+      }
+      case 'stageHunk': case 'unstageHunk': case 'resolve': {
         if (!change) throw new Error('Select a file first.');
         checkPath(change.path);
         if (change.oldPath !== undefined) checkPath(change.oldPath);
         const { changes, head } = await this.status();
         if (!changes.some(item => exactChange(item, change))) throw new Error('This file changed on disk. Review the refreshed changes.');
         const path = change.path;
-        const paths = change.oldPath ? [change.oldPath, path] : [path];
-        if (name === 'stage' && (change.area === 'unstaged' || change.area === 'untracked')) {
-          await run(['add', '-A', '--', ...paths]); return;
-        }
-        if (name === 'unstage' && change.area === 'staged') {
-          await run(head ? ['restore', '--staged', '--', ...paths] : ['rm', '--cached', '--force', '--', ...paths]); return;
-        }
-        if (name === 'discard' && change.area === 'untracked') {
-          const file = await this.gitFile(path);
-          if (!(await lstat(file)).isDirectory()) await unlink(file);
-          else throw new Error('Open the nested repository separately to manage its files.');
-          return;
-        }
-        if (name === 'discard' && change.area === 'unstaged') {
-          if (change.oldPath) throw new Error('Stage or restore this rename using Git before discarding it.');
-          await run(['restore', '--worktree', '--', path]); return;
-        }
         if ((name === 'stageHunk' && change.area === 'unstaged') || (name === 'unstageHunk' && change.area === 'staged')) {
           if (change.oldPath || change.status !== 'M') throw new Error('Select a modified text file.');
           const [patch, before, after] = await Promise.all([

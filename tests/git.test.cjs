@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtemp, mkdir, rm, truncate, writeFile } = require('node:fs/promises');
+const { mkdtemp, mkdir, readFile, rm, truncate, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const test = require('node:test');
@@ -46,6 +46,43 @@ test('stages a later text hunk, rejects stale patches, then unstages', async t =
   await tree.action({ name: 'unstageHunk', change: staged, token: stagedDiff.token, hunk: 0 });
   assert.equal(command('diff', '--cached'), '');
   assert.match(command('diff'), /\+extra/);
+});
+
+test('stages and unstages a selection before the first commit', async t => {
+  const { root, tree, write, command, change } = await fixture(t);
+  const paths = ['with spaces.txt', '[literal].txt'];
+  for (const path of [...paths, 'l.txt']) await write(path, path);
+  const batch = area => Promise.all(paths.map(path => change(path, area)));
+  await tree.action({ name: 'stage', changes: await batch('untracked') });
+  assert.deepEqual(command('diff', '--cached', '--name-only').split('\n'), [...paths].sort());
+  await tree.action({ name: 'unstage', changes: await batch('staged') });
+  assert.equal(command('diff', '--cached', '--name-only'), '');
+  for (const path of paths) assert.equal(await readFile(join(root, path), 'utf8'), path);
+});
+
+test('validates the whole discard selection and preserves the index', async t => {
+  const { root, tree, write, command, change } = await fixture(t);
+  const partial = 'partially staged.txt';
+  const deleted = 'deleted.txt';
+  for (const path of [partial, deleted, 'unrelated.txt']) await write(path, 'committed\n');
+  command('add', '.');
+  command('commit', '-m', 'Initial files');
+  await write(partial, 'staged\n');
+  command('add', '--', partial);
+  await write(partial, 'unstaged\n');
+  await write('unrelated.txt', 'unrelated edit\n');
+  await rm(join(root, deleted));
+  const batch = await Promise.all([change(partial, 'unstaged'), change(deleted, 'unstaged')]);
+  await write(deleted, 'committed\n');
+  await assert.rejects(tree.action({ name: 'discard', changes: batch }), /changed on disk/);
+  assert.equal(await readFile(join(root, partial), 'utf8'), 'unstaged\n');
+  await rm(join(root, deleted));
+  const index = command('diff', '--cached');
+  await tree.action({ name: 'discard', changes: batch });
+  assert.equal(command('diff', '--cached'), index);
+  assert.equal(command('diff', '--name-only'), 'unrelated.txt');
+  assert.equal(await readFile(join(root, partial), 'utf8'), 'staged\n');
+  assert.equal(await readFile(join(root, deleted), 'utf8'), 'committed\n');
 });
 
 test('shows unborn commits, image bytes from every comparison, and old rename paths', async t => {
