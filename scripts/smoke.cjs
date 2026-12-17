@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { app, BrowserWindow, dialog } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
-const { mkdirSync, renameSync, writeFileSync } = require('node:fs');
+const { mkdirSync, renameSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const root = process.env.WARDEN_SMOKE_ROOT;
@@ -155,17 +155,31 @@ async function main() {
   }
 
   writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.png, 'base64'));
+  writeFileSync(join(repo, 'deleted.png'), Buffer.from(pixels.png, 'base64'));
   writeFileSync(join(repo, 'notes.txt'), 'before\n');
   command('add', '.');
   command('commit', '-m', 'Initial files');
   writeFileSync(join(repo, 'notes.txt'), 'after\n');
   writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.changed, 'base64'));
   command('add', 'banner.png');
+  writeFileSync(join(repo, 'added.png'), Buffer.from(pixels.png, 'base64'));
+  unlinkSync(join(repo, 'deleted.png'));
 
   await run("document.querySelector('.welcome-actions button').click()");
   await watch("document.body.innerText.includes('demo-project') && document.body.innerText.includes('changed pixels')", 'staged image comparison');
   assert.equal(trustPrompts, 1, 'opening a repository for the first time should prompt');
   assert.equal(await run("document.querySelectorAll('.image-panels canvas').length"), 3);
+  for (const [file, missingSide, presentSide] of [
+    ['added.png', 'Before', 'After'],
+    ['deleted.png', 'After', 'Before'],
+  ]) {
+    await run(`[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes('${file}')).click()`);
+    await watch(`document.querySelector('.image-missing')?.parentElement.querySelector('strong').textContent === '${missingSide}'`,
+      'missing image text for ' + file);
+    assert.equal(await run("document.querySelector('.image-missing').textContent"), 'No image');
+    assert.deepEqual(await run("[...document.querySelectorAll('.image-panels canvas')].map(canvas => canvas.getAttribute('aria-label'))"),
+      [presentSide + ' image', 'Diff image']);
+  }
   await run("[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes('notes.txt')).click()");
   await watch("document.body.innerText.includes('Stage hunk')", 'unstaged text diff');
   await run("[...document.querySelectorAll('button')].find(button => button.textContent === 'Stage hunk').click()");

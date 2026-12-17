@@ -106,7 +106,7 @@ function ImageDiff({ diff }: { diff: Diff }) {
       const context = canvases.current[index]?.getContext('2d');
       if (bitmap && context) context.drawImage(bitmap, 0, 0);
     });
-    const node = viewports.current[0];
+    const node = viewports.current.find(Boolean);
     if (!node) return;
     const observer = new ResizeObserver(() => setFit(Math.min(1, (node.clientWidth - 16) / result.width,
       (node.clientHeight - 16) / result.height)));
@@ -129,9 +129,10 @@ function ImageDiff({ diff }: { diff: Diff }) {
       </div>
     </div>
     <div className="image-panels">{['Before', 'After', 'Diff'].map((title, index) => <section key={title}>
-      <header><strong>{title}</strong><span>{dimensions[index][0]
-        ? dimensions[index].join(' × ') + (result.animated[index] ? ' · first frame' : '') : 'Missing'}</span></header>
-      <div ref={node => { viewports.current[index] = node; }} className="image-viewport" tabIndex={0}
+      <header><strong>{title}</strong>{result.frames[index] && <span>
+        {dimensions[index].join(' × ') + (result.animated[index] ? ' · first frame' : '')}
+      </span>}</header>
+      {result.frames[index] ? <div ref={node => { viewports.current[index] = node; }} className="image-viewport" tabIndex={0}
         aria-label={title + ' image viewport'} onScroll={event => {
           const { scrollLeft, scrollTop } = event.currentTarget;
           viewports.current.forEach(other => {
@@ -152,7 +153,7 @@ function ImageDiff({ diff }: { diff: Diff }) {
           <canvas ref={node => { canvases.current[index] = node; }} width={result.width} height={result.height}
             style={{ width: result.width * scale, height: result.height * scale }} aria-label={title + ' image'} />
         </div>
-      </div>
+      </div> : <div className="image-missing">No image</div>}
     </section>)}</div>
     <div className="image-legend"><span className="legend-added">Added area</span><span className="legend-removed">Removed area</span><span className="legend-modified">Modified pixel</span></div>
   </div>;

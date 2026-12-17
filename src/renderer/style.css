@@ -191,6 +191,7 @@ code, pre { font-family: var(--mono); }
 .image-panels header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 10px; border-bottom: 1px solid var(--line); }
 .image-panels header span { color: var(--muted); font-size: 11px; }
 .image-viewport { overflow: auto; flex: 1; min-height: 0; background: var(--bg); }
+.image-missing { flex: 1; display: grid; place-items: center; padding: 7px; background: var(--bg); color: var(--muted); font-size: 16px; }
 .image-stage { width: max-content; height: max-content; min-width: 100%; min-height: 100%; display: grid; justify-items: center; align-items: center; padding: 7px; }
 .image-stage canvas { display: block; image-rendering: pixelated; cursor: grab; background: repeating-conic-gradient(var(--raised) 0% 25%, var(--hover) 0% 50%) 0 0 / 16px 16px; }
 .image-stage canvas:active { cursor: grabbing; }
