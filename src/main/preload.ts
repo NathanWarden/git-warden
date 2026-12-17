@@ -21,8 +21,10 @@ const api: Warden = {
   conflict: (...args) => ipcRenderer.invoke('conflict', ...args),
   action: (...args) => ipcRenderer.invoke('action', ...args),
   credential: (...args) => ipcRenderer.invoke('credential', ...args),
+  confirm: (...args) => ipcRenderer.invoke('confirmation', ...args),
   onRefresh: callback => subscribe('refresh', callback),
   onProgress: callback => subscribe('progress', callback),
   onCredential: callback => subscribe('credentialPrompt', callback),
+  onConfirmation: callback => subscribe('confirmationPrompt', callback),
 };
 contextBridge.exposeInMainWorld('warden', api);

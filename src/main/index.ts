@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, Comparison, Settings, Theme } from '../shared';
+import type { Action, Change, Comparison, Confirmation, Settings, Theme } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -15,6 +15,7 @@ const page = origin + '/index.html';
 const repos = new Map<string, { tree: Worktree; stop(): void }>();
 const locks = new Map<string, Promise<unknown>>();
 const pending = new Map<string, (answer?: string) => void>();
+const confirmations = new Map<string, (approved: boolean) => void>();
 const themeValues: Theme[] = ['dark', 'light', 'system'];
 type StoredSettings = Settings & { trustedRepositories: Record<string, string> };
 let settings: StoredSettings = { recent: [], theme: 'dark', trustedRepositories: {} };
@@ -61,12 +62,17 @@ function route<Args extends unknown[], Return>(channel: string, handler: (...arg
   });
 }
 
-async function confirm(title: string, detail: string, button: string) {
-  const response = await dialog.showMessageBox(active(), {
-    type: 'warning', title: 'Git Warden', message: title, detail,
-    buttons: ['Cancel', button], defaultId: 0, cancelId: 0, noLink: true,
+function confirm(title: string, detail: string, button: string, enterConfirms = false) {
+  const prompt: Confirmation = { id: randomUUID(), title, detail, button, enterConfirms };
+  return new Promise<boolean>(resolve => {
+    active().webContents.send('confirmationPrompt', prompt);
+    confirmations.set(prompt.id, resolve);
   });
-  return response.response === 1;
+}
+
+function cancelConfirmations() {
+  for (const resolve of confirmations.values()) resolve(false);
+  confirmations.clear();
 }
 
 function openWatch(tree: Worktree) {
@@ -187,7 +193,7 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
     const detail = folder + (mode === 'clone' ? '\nSource: ' + redact(url!) : '') +
       '\n\nGit can invoke configured credential helpers, hooks, and filters. Git Warden will remember your approval for this repository.';
     if (!(await confirm(mode === 'clone' ? 'Clone this repository?' : 'Trust this repository?', detail,
-      mode === 'clone' ? 'Clone and trust' : 'Trust and open'))) return;
+      mode === 'clone' ? 'Clone and trust' : 'Trust and open', mode !== 'clone'))) return;
   }
   const client = git();
   if (mode === 'init') {
@@ -248,19 +254,35 @@ function installRoutes() {
     if (answer !== undefined && (typeof answer !== 'string' || /[\r\n\0]/.test(answer))) throw new Error('Enter a single line.');
     pending.get(id)?.(answer);
   });
+  route('confirmation', (id: string, approved: boolean) => {
+    const resolve = confirmations.get(id);
+    confirmations.delete(id);
+    resolve?.(approved === true);
+  });
   route('action', async (id: string, action: Action) => {
     const tree = lookup(id);
     if (action.name === 'discard') {
       const files = action.changes ?? (action.change ? [action.change] : []);
       if (!Array.isArray(files) || !files.length) throw new Error('Select a file first.');
-      const deleting = action.changes === undefined && files[0].area === 'untracked';
-      const names = files.slice(0, 10).map(file => file.path);
-      if (files.length > names.length) names.push(`… and ${files.length - names.length} more`);
-      const title = deleting ? 'Delete untracked file?' :
-        `Discard unstaged changes in ${files.length === 1 ? '1 file' : `${files.length} files`}?`;
-      const detail = deleting ? 'This untracked file will be deleted from disk.' :
-        'Unstaged edits will be lost. Staged edits will be kept.';
-      if (!(await confirm(title, `${names.join('\n')}\n\n${detail}`, deleting ? 'Delete file' : 'Discard changes'))) return;
+      const untracked = files.filter(file => file.area === 'untracked');
+      const unstaged = files.filter(file => file.area === 'unstaged');
+      if (untracked.length + unstaged.length !== files.length) throw new Error('This action is unavailable for the selected files.');
+      const count = (items: Change[]) => `${items.length} ${items.length === 1 ? 'file' : 'files'}`;
+      const list = (items: Change[]) => {
+        const names = items.slice(0, 10).map(file => file.path);
+        if (items.length > names.length) names.push(`… and ${items.length - names.length} more`);
+        return names.join('\n');
+      };
+      const discardTitle = `Discard unstaged changes in ${count(unstaged)}`;
+      const deleteTitle = `Delete ${untracked.length} untracked ${untracked.length === 1 ? 'file' : 'files'}`;
+      const discardDetail = 'Unstaged edits will be lost. Staged edits will be kept.';
+      const deleteDetail = 'Untracked files will be permanently deleted from disk.';
+      if (unstaged.length && untracked.length) {
+        const detail = `${discardTitle}\n${list(unstaged)}\n\n${deleteTitle}\n${list(untracked)}\n\n${discardDetail}\n${deleteDetail}`;
+        if (!(await confirm('Discard changes and delete untracked files?', detail, 'Discard and delete', true))) return;
+      } else if (untracked.length) {
+        if (!(await confirm(`${deleteTitle}?`, `${list(untracked)}\n\n${deleteDetail}`, 'Delete files', true))) return;
+      } else if (!(await confirm(`${discardTitle}?`, `${list(unstaged)}\n\n${discardDetail}`, 'Discard changes', true))) return;
     }
     if (action.name === 'abort' && !(await confirm('Abort the current Git operation?',
       'Git will attempt to restore the state from before the operation. Conflict edits may be lost.', 'Abort operation'))) return;
@@ -289,8 +311,13 @@ function createWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
+  window.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) cancelConfirmations();
+  });
+  window.webContents.on('render-process-gone', cancelConfirmations);
   window.on('focus', () => send('refresh'));
   window.on('closed', () => {
+    cancelConfirmations();
     for (const answer of pending.values()) answer();
     for (const item of repos.values()) item.stop();
     repos.clear();

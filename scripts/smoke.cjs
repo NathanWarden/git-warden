@@ -15,17 +15,7 @@ mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.commandLine.appendSwitch('disable-gpu');
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] });
-let trustPrompts = 0;
-let discardResponse = 0;
-const discardPrompts = [];
-dialog.showMessageBox = async (_window, options) => {
-  if (options.buttons.includes('Trust and open')) trustPrompts++;
-  if (options.buttons.includes('Discard changes')) {
-    discardPrompts.push(options);
-    return { response: discardResponse, checkboxChecked: false };
-  }
-  return { response: restart ? 0 : 1, checkboxChecked: false };
-};
+dialog.showMessageBox = async () => { throw new Error('Expected an in-app confirmation dialog.'); };
 
 const command = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString();
 if (!restart) {
@@ -96,6 +86,16 @@ async function main() {
   const window = BrowserWindow.getAllWindows()[0];
   const run = (code, userGesture) => window.webContents.executeJavaScript(code, userGesture);
   const watch = async (value, label) => until(() => run(value), label);
+  const confirmation = "document.querySelector('dialog[open]:has(.confirmation-detail)')";
+  const waitForConfirmation = title => watch(`${confirmation}?.getAttribute('aria-label') === ${JSON.stringify(title)}`, title);
+  const acceptConfirmation = () => run(`${confirmation}.querySelector('button.primary').click()`);
+  const pressKey = keyCode => {
+    window.focus();
+    window.webContents.focus();
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+    if (keyCode === 'Enter') window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+  };
   window.webContents.on('console-message', details => {
     if (details.level === 'error') process.stderr.write(details.message + '\n');
   });
@@ -105,13 +105,18 @@ async function main() {
     const open = path => run(`window.warden.open(${JSON.stringify(path)}, 'open')`);
     const opened = await open(subfolder);
     assert.equal(opened?.name, 'demo-project');
-    assert.equal(trustPrompts, 0, 'reopening a trusted repository after restart should not prompt');
+    assert.equal(await run(`!!${confirmation}`), false, 'reopening a trusted repository after restart should not prompt');
     await run(`window.warden.close(${JSON.stringify(opened.id)})`);
     renameSync(join(repo, '.git'), join(root, 'old-git-dir'));
     command('init', '-b', 'main');
-    assert.equal(await open(repo), undefined);
-    assert.equal(await open(repo), undefined);
-    assert.equal(trustPrompts, 2, 'a replacement repository should prompt until approved');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await run(`window.openResult = window.warden.open(${JSON.stringify(repo)}, 'open'); true`);
+      await waitForConfirmation('Trust this repository?');
+      assert.equal(await run('document.activeElement.textContent'), 'Trust and open');
+      pressKey('Escape');
+      assert.equal(await run('window.openResult'), undefined);
+      await watch(`!${confirmation}`, 'trust modal closed');
+    }
     console.log('Electron smoke passed: repository trust across restart and replacement.');
     return;
   }
@@ -196,8 +201,10 @@ async function main() {
   unlinkSync(join(repo, 'deleted.png'));
 
   await run("document.querySelector('.welcome-actions button').click()");
+  await waitForConfirmation('Trust this repository?');
+  assert.equal(await run('document.activeElement.textContent'), 'Trust and open');
+  pressKey('Enter');
   await watch("document.body.innerText.includes('demo-project') && document.body.innerText.includes('changed pixels')", 'staged image comparison');
-  assert.equal(trustPrompts, 1, 'opening a repository for the first time should prompt');
   assert.equal(await run("document.querySelectorAll('.image-panels canvas').length"), 3);
   for (const [file, missingSide, presentSide] of [
     ['added.png', 'Before', 'After'],
@@ -239,7 +246,7 @@ async function main() {
   const row = (path, area = 'Unstaged') => `[...document.querySelectorAll('.file-row')].find(button =>
     button.querySelector('strong')?.textContent === ${JSON.stringify(path)} &&
     button.closest('section').querySelector('h3').textContent.startsWith(${JSON.stringify(area)}))`;
-  const clickRow = (path, modifier = '') => run(`${row(path)}.dispatchEvent(new MouseEvent('click', { bubbles: true, ${modifier} }))`);
+  const clickRow = (path, modifier = '', area) => run(`${row(path, area)}.dispatchEvent(new MouseEvent('click', { bubbles: true, ${modifier} }))`);
   const rightClick = path => run(`${row(path)}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 200 }))`);
   const shortcut = (key, target = 'document.body', modifiers = 'ctrlKey: true') =>
     run(`${target}.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, ${modifiers} }))`);
@@ -264,7 +271,7 @@ async function main() {
   await watch(`${ready} && ${selected([a, b], 'Staged')}`, 'context menu stages both files and keeps them selected');
   assert.deepEqual(command('diff', '--cached', '--name-only', '--', ...batch).trim().split(/\r?\n/), [a, b]);
   await shortcut('j');
-  assert.equal(discardPrompts.length, 0, 'Ctrl+J on staged files should not open discard');
+  assert.equal(await run(`!!${confirmation}`), false, 'Ctrl+J on staged files should not open discard');
   await shortcut('t', "document.getElementById('commit-summary')");
   assert.deepEqual(command('diff', '--cached', '--name-only', '--', ...batch).trim().split(/\r?\n/), [a, b]);
   await shortcut('t');
@@ -280,20 +287,57 @@ async function main() {
   await watch(`!!${row(a, 'Staged')} && ${selected([a, b])}`, 'staged and unstaged rows for the same file');
   await shortcut('F10', row(a), 'shiftKey: true');
   await run("[...document.querySelectorAll('.file-menu button')].find(button => button.textContent.includes('Discard')).click()");
-  await until(() => discardPrompts.length === 1, 'batch discard confirmation');
+  await waitForConfirmation('Discard unstaged changes in 2 files?');
+  assert.deepEqual((await run(`${confirmation}.querySelector('.confirmation-detail').textContent`)).split('\n\n')[0].split('\n').sort(), [a, b]);
+  assert.equal(await run('document.activeElement.textContent'), 'Discard changes');
+  pressKey('Escape');
   await watch(ready, 'discard cancelled');
-  assert.equal(discardPrompts[0].defaultId, 0);
-  assert.match(discardPrompts[0].message, /2 files/);
-  assert.deepEqual(discardPrompts[0].detail.split('\n\n')[0].split('\n').sort(), [a, b]);
   for (const path of batch) assert.equal(readFileSync(join(repo, path), 'utf8'), 'unstaged\n');
-  discardResponse = 1;
   await shortcut('j');
+  await waitForConfirmation('Discard unstaged changes in 2 files?');
+  pressKey('Enter');
   await watch(`${ready} && !${row(a)} && !${row(b)}`, 'Ctrl+J discards only the selected unstaged edits');
-  assert.equal(discardPrompts.length, 2);
   assert.equal(readFileSync(join(repo, a), 'utf8'), 'staged\n');
   assert.equal(command('show', ':' + a), 'staged\n');
   assert.equal(readFileSync(join(repo, b), 'utf8'), 'committed\n');
   assert.equal(readFileSync(join(repo, c), 'utf8'), 'unstaged\n');
+
+  const fresh = 'new untracked.txt';
+  writeFileSync(join(repo, fresh), 'untracked\n');
+  await watch(`!!${row(fresh, 'Untracked')}`, 'new untracked file listed');
+  await clickRow('sound.wav');
+  await clickRow('added.png', 'shiftKey: true', 'Untracked');
+  assert.equal(await run(`${selected(['sound.wav'])} && ${selected(['added.png'], 'Untracked')}`), true);
+  await clickRow(c);
+  await clickRow(fresh, 'ctrlKey: true', 'Untracked');
+  await shortcut('t');
+  await watch(`${ready} && ${selected([c, fresh], 'Staged')}`, 'Ctrl+T stages a mixed selection');
+  await shortcut('t');
+  await watch(`${ready} && ${selected([c])} && ${selected([fresh], 'Untracked')}`, 'Ctrl+T keeps the mixed selection after unstaging');
+  await shortcut('F10', row(fresh, 'Untracked'), 'shiftKey: true');
+  assert.match(await run("document.querySelector('.file-menu').textContent"), /Discard changes and delete untracked files/);
+  await shortcut('Escape', "document.querySelector('.file-menu button')", 'ctrlKey: false');
+
+  await shortcut('j');
+  await waitForConfirmation('Discard changes and delete untracked files?');
+  const detail = await run(`${confirmation}.querySelector('.confirmation-detail').textContent`);
+  assert.match(detail, /Discard unstaged changes in 1 file\nbatch-c\.txt\n\nDelete 1 untracked file\nnew untracked\.txt/);
+  await run(`[...${confirmation}.querySelectorAll('button')].find(button => button.textContent === 'Cancel').click()`);
+  await watch(ready, 'mixed operation cancelled');
+  assert.equal(readFileSync(join(repo, c), 'utf8'), 'unstaged\n');
+  assert.equal(readFileSync(join(repo, fresh), 'utf8'), 'untracked\n');
+  await shortcut('j');
+  await waitForConfirmation('Discard changes and delete untracked files?');
+  await acceptConfirmation();
+  await watch(`${ready} && !${row(c)} && !${row(fresh, 'Untracked')}`, 'mixed operation confirmed');
+  assert.equal(readFileSync(join(repo, c), 'utf8'), 'committed\n');
+  assert.throws(() => readFileSync(join(repo, fresh)), { code: 'ENOENT' });
+  await clickRow('added.png', '', 'Untracked');
+  await shortcut('j');
+  await waitForConfirmation('Delete 1 untracked file?');
+  pressKey('Enter');
+  await watch(`${ready} && !${row('added.png', 'Untracked')}`, 'Ctrl+J deletes an untracked-only selection');
+  assert.throws(() => readFileSync(join(repo, 'added.png')), { code: 'ENOENT' });
 
   await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('History')).click()");
   await watch("document.body.innerText.includes('Initial files') && !!document.querySelector('.history-files')", 'commit graph and changed files');
@@ -317,6 +361,8 @@ async function main() {
     const url = 'http://127.0.0.1:' + http.address().port + '/private.git';
     await run('window.authResult = window.warden.open(' + JSON.stringify(clone) + ', "clone", ' +
       JSON.stringify(url) + ').then(() => "", error => error.message); true');
+    await waitForConfirmation('Clone this repository?');
+    await acceptConfirmation();
     await watch("!!document.querySelector('dialog[aria-label=\"Git authentication\"]')", 'Git askpass prompt');
     await run("document.querySelector('dialog[aria-label=\"Git authentication\"] button[aria-label=\"Close dialog\"]').click()");
     const failure = await run('window.authResult');

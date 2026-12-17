@@ -50,6 +50,7 @@ export interface Action {
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string }
 export interface Progress { repo?: string; message: string }
 export interface Credentials { id: string; prompt: string; secret: boolean }
+export interface Confirmation { id: string; title: string; detail: string; button: string; enterConfirms: boolean }
 export interface Warden {
   settings(): Promise<Settings>;
   theme(theme: Theme): Promise<Settings>;
@@ -64,7 +65,9 @@ export interface Warden {
   conflict(repo: string, change: Change): Promise<Conflict>;
   action(repo: string, action: Action): Promise<void>;
   credential(id: string, answer?: string): Promise<void>;
+  confirm(id: string, approved: boolean): Promise<void>;
   onRefresh(callback: (repo?: string) => void): () => void;
   onProgress(callback: (progress: Progress) => void): () => void;
   onCredential(callback: (prompt: Credentials) => void): () => void;
+  onConfirmation(callback: (prompt: Confirmation) => void): () => void;
 }

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
@@ -8,7 +8,7 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, Conflict, Credentials, Diff, Repository, Review, Settings, Snapshot, Theme, Version, Warden,
+  Action, ActionName, Change, Commit, Confirmation, Conflict, Credentials, Diff, Repository, Review, Settings, Snapshot, Theme, Version, Warden,
 } from '../shared';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
 import './style.css';
@@ -22,6 +22,7 @@ const message = (error: unknown) => error instanceof Error ? error.message.repla
 type Mode = 'changes' | 'history';
 type OpenMode = 'open' | 'init' | 'clone';
 type FileAction = 'stage' | 'unstage' | 'discard';
+const isWorktreeFile = (area: Change['area']) => area === 'unstaged' || area === 'untracked';
 interface FileSelection { keys: Set<string>; current?: string; anchor?: string; version: number }
 interface FileMenuPosition { key: string; trigger: HTMLButtonElement; x: number; y: number }
 
@@ -34,16 +35,34 @@ function sameAudioSide(previous: Version, next: Version) {
   return previous.kind === next.kind && previous.size === next.size;
 }
 
-function Modal({ title, onCancel, children }: { title: string; onCancel: () => void; children: ReactNode }) {
+function Modal({ title, onCancel, children, initialFocus, descriptionId }: {
+  title: string; onCancel: () => void; children: ReactNode;
+  initialFocus?: RefObject<HTMLButtonElement | null>; descriptionId?: string;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = ref.current;
     if (node && !node.open) node.showModal();
-  }, []);
-  return <dialog ref={ref} aria-label={title} onCancel={event => { event.preventDefault(); onCancel(); }}>
+    initialFocus?.current?.focus();
+    return () => { if (node?.open) node.close(); };
+  }, [initialFocus]);
+  return <dialog ref={ref} aria-label={title} aria-describedby={descriptionId}
+    onCancel={event => { event.preventDefault(); onCancel(); }}>
     <div className="modal-title"><h2>{title}</h2><button className="icon" aria-label="Close dialog" onClick={onCancel}><X size={18} /></button></div>
     {children}
   </dialog>;
+}
+
+function ConfirmationModal({ prompt, finish }: { prompt: Confirmation; finish: (approved: boolean) => void }) {
+  const defaultButton = useRef<HTMLButtonElement>(null);
+  const descriptionId = useId();
+  return <Modal title={prompt.title} onCancel={() => finish(false)} initialFocus={defaultButton} descriptionId={descriptionId}>
+    <p className="confirmation-detail" id={descriptionId}>{prompt.detail}</p>
+    <div className="modal-actions">
+      <button ref={prompt.enterConfirms ? undefined : defaultButton} onClick={() => finish(false)}>Cancel</button>
+      <button className="primary" ref={prompt.enterConfirms ? defaultButton : undefined} onClick={() => finish(true)}>{prompt.button}</button>
+    </div>
+  </Modal>;
 }
 
 function FormModal({ form, close }: { form: Form; close: () => void }) {
@@ -74,8 +93,8 @@ function CredentialModal({ prompt, finish }: { prompt: Credentials; finish: (ans
   </Modal>;
 }
 
-function FileMenu({ position, area, onClose, onAction }: {
-  position: FileMenuPosition; area: Change['area']; onClose: () => void; onAction: (action: FileAction) => void;
+function FileMenu({ position, area, discardLabel, onClose, onAction }: {
+  position: FileMenuPosition; area: Change['area']; discardLabel: string; onClose: () => void; onAction: (action: FileAction) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -117,8 +136,8 @@ function FileMenu({ position, area, onClose, onAction }: {
     }}>
     {area === 'staged' ? <button role="menuitem" onClick={() => invoke('unstage')}>Unstage <kbd>Ctrl+T</kbd></button>
       : <button role="menuitem" onClick={() => invoke('stage')}>Stage <kbd>Ctrl+T</kbd></button>}
-    {area === 'unstaged' && <button role="menuitem" className="danger" onClick={() => invoke('discard')}>
-      Discard unstaged changes <kbd>Ctrl+J</kbd>
+    {isWorktreeFile(area) && <button role="menuitem" className="danger" onClick={() => invoke('discard')}>
+      {discardLabel} <kbd>Ctrl+J</kbd>
     </button>}
   </div>, document.body);
 }
@@ -131,6 +150,13 @@ function FileList({ changes, current, selection, actionsAvailable, onSelect, onA
   const [menu, setMenu] = useState<FileMenuPosition>();
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const menuChange = menu && changes.find(item => fileKey(item) === menu.key);
+  const unstaged = changes.filter(item => item.area === 'unstaged');
+  const untracked = changes.filter(item => item.area === 'untracked');
+  const worktreeFiles = [...unstaged, ...untracked];
+  const discarding = unstaged.some(item => selection.has(fileKey(item)));
+  const deleting = untracked.some(item => selection.has(fileKey(item)));
+  const discardLabel = deleting ? discarding ? 'Discard changes and delete untracked files' : 'Delete untracked files'
+    : 'Discard unstaged changes';
   useEffect(() => {
     if (!actionsAvailable || (menu && !menuChange)) closeMenu();
   }, [actionsAvailable, closeMenu, menu, menuChange]);
@@ -143,6 +169,7 @@ function FileList({ changes, current, selection, actionsAvailable, onSelect, onA
   return <div className="file-list">
     {(Object.keys(areaNames) as Change['area'][]).map(area => {
       const files = changes.filter(change => change.area === area);
+      const group = isWorktreeFile(area) ? worktreeFiles : files;
       return files.length ? <section key={area}>
         <h3>{areaNames[area]} <span>{files.length}</span></h3>
         {files.map(change => {
@@ -151,16 +178,16 @@ function FileList({ changes, current, selection, actionsAvailable, onSelect, onA
           return <button key={key} className="file-row" aria-current={key === current ? 'true' : undefined}
             aria-pressed={selection.has(key)} aria-haspopup={change.area !== 'conflict' ? 'menu' : undefined}
             title={(change.oldPath ? change.oldPath + ' → ' : '') + change.path}
-            onClick={event => onSelect(change, files, event.ctrlKey || event.metaKey, event.shiftKey)}
+            onClick={event => onSelect(change, group, event.ctrlKey || event.metaKey, event.shiftKey)}
             onContextMenu={event => {
               event.preventDefault();
-              openMenu(change, files, event.currentTarget, event.clientX, event.clientY);
+              openMenu(change, group, event.currentTarget, event.clientX, event.clientY);
             }}
             onKeyDown={event => {
               if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
               event.preventDefault();
               const bounds = event.currentTarget.getBoundingClientRect();
-              openMenu(change, files, event.currentTarget, bounds.left, bounds.bottom);
+              openMenu(change, group, event.currentTarget, bounds.left, bounds.bottom);
             }}>
             <FileIcon path={change.path} /><span className="file-name"><strong>{filename(change.path)}</strong>
               {directory && <small>{directory}</small>}</span>
@@ -171,7 +198,8 @@ function FileList({ changes, current, selection, actionsAvailable, onSelect, onA
         })}
       </section> : null;
     })}
-    {menu && menuChange && actionsAvailable && <FileMenu position={menu} area={menuChange.area} onClose={closeMenu} onAction={onAction} />}
+    {menu && menuChange && actionsAvailable && <FileMenu position={menu} area={menuChange.area}
+      discardLabel={discardLabel} onClose={closeMenu} onAction={onAction} />}
   </div>;
 }
 
@@ -272,6 +300,7 @@ function App() {
   const [showRemotes, setShowRemotes] = useState(false);
   const [showStashes, setShowStashes] = useState(false);
   const [prompts, setPrompts] = useState<Credentials[]>([]);
+  const [confirmations, setConfirmations] = useState<Confirmation[]>([]);
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [amend, setAmend] = useState(false);
@@ -291,10 +320,10 @@ function App() {
         setFileSelection(selection => {
           if (move?.repo === id && move.version === selection.version) {
             const destinations = new Map(data.changes.filter(item => move.staged ? item.area === 'staged'
-              : item.area === 'unstaged' || item.area === 'untracked').map(item => [item.path, item]));
+              : isWorktreeFile(item.area)).map(item => [item.path, item]));
             const files = move.paths.map(path => destinations.get(path));
             const first = files[0];
-            if (first && files.every(item => item?.area === first.area)) {
+            if (first && files.every(item => item !== undefined)) {
               const key = fileKey(first);
               return { keys: new Set(files.map(item => fileKey(item!))), anchor: key, current: key, version: selection.version };
             }
@@ -324,7 +353,8 @@ function App() {
     });
     const stopProgress = api.onProgress(event => setProgress(event.message));
     const stopCredential = api.onCredential(prompt => setPrompts(items => [...items, prompt]));
-    return () => { stopRefresh(); stopProgress(); stopCredential(); };
+    const stopConfirmation = api.onConfirmation(prompt => setConfirmations(items => [...items, prompt]));
+    return () => { stopRefresh(); stopProgress(); stopCredential(); stopConfirmation(); };
   }, [refresh]);
 
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
@@ -350,7 +380,7 @@ function App() {
   const changeSignature = JSON.stringify(change);
   const comparisonKey = JSON.stringify(review?.comparison);
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
-    !busy && !form && !showSettings && !showRemotes && !showStashes && !prompts.length;
+    !busy && !form && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
   useEffect(() => {
     if (!repo || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
@@ -443,11 +473,11 @@ function App() {
       if (!fileActionsAvailable || event.defaultPrevented || event.repeat || event.altKey || event.shiftKey ||
         target.isContentEditable || target.closest('input, textarea, select, dialog')) return;
       const area = selectedFiles[0]?.area;
-      if (key === 't' && (area === 'staged' || area === 'unstaged' || area === 'untracked')) {
+      if (key === 't' && (area === 'staged' || (area && isWorktreeFile(area)))) {
         event.preventDefault(); runFileAction(area === 'staged' ? 'unstage' : 'stage');
       } else if (key === 'u' && area === 'staged') {
         event.preventDefault(); runFileAction('unstage');
-      } else if (key === 'j' && area === 'unstaged') {
+      } else if (key === 'j' && area && isWorktreeFile(area)) {
         event.preventDefault(); runFileAction('discard');
       }
     }
@@ -729,6 +759,11 @@ function App() {
     </Modal>}
     {prompts[0] && <CredentialModal key={prompts[0].id} prompt={prompts[0]} finish={answer => {
       void api.credential(prompts[0].id, answer).then(() => setPrompts(items => items.slice(1)), failure => setError(message(failure)));
+    }} />}
+    {confirmations[0] && <ConfirmationModal key={confirmations[0].id} prompt={confirmations[0]} finish={approved => {
+      const { id } = confirmations[0];
+      void api.confirm(id, approved).then(() => setConfirmations(items => items.filter(item => item.id !== id)),
+        failure => setError(message(failure)));
     }} />}
   </div>;
 }

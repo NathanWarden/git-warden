@@ -426,6 +426,7 @@ export class Worktree {
         const { changes, head } = await this.status();
         const matches = new Map(changes.map(item => [JSON.stringify([item.area, item.path]), item]));
         const paths = new Set<string>();
+        const deletions = new Set<string>();
         for (const item of selected) {
           checkPath(item.path);
           if (item.oldPath !== undefined) checkPath(item.oldPath);
@@ -433,22 +434,36 @@ export class Worktree {
           if (!current || !exactChange(current, item)) throw new Error('The selected files changed on disk. Review the refreshed changes.');
           const eligible = name === 'stage' ? item.area === 'unstaged' || item.area === 'untracked'
             : name === 'unstage' ? item.area === 'staged'
-            : item.area === 'unstaged' || (action.changes === undefined && item.area === 'untracked');
+            : item.area === 'unstaged' || item.area === 'untracked';
           if (!eligible) throw new Error('This action is unavailable for the selected files.');
           if (item.oldPath && name === 'discard') throw new Error('Stage or restore this rename using Git before discarding it.');
           if (item.oldPath && item.status === 'R') paths.add(item.oldPath);
-          paths.add(item.path);
+          if (name === 'discard' && item.area === 'untracked') deletions.add(item.path);
+          else paths.add(item.path);
         }
-        if (name === 'discard' && change?.area === 'untracked' && action.changes === undefined) {
-          const file = await this.gitFile(change.path);
-          if (!(await lstat(file)).isDirectory()) await unlink(file);
-          else throw new Error('Open the nested repository separately to manage its files.');
-          return;
+        const filesToDelete: string[] = [];
+        for (const path of deletions) {
+          const file = await this.gitFile(path);
+          if ((await lstat(file)).isDirectory()) throw new Error('Open the nested repository separately to manage its files.');
+          filesToDelete.push(file);
+        }
+        if (name === 'discard') {
+          for (const path of paths) {
+            const target = await this.gitFile(path);
+            const stats = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== 'ENOENT') throw error;
+              return undefined;
+            });
+            if (stats?.isDirectory()) throw new Error(`Move the directory at ${path} before restoring the file.`);
+          }
         }
         const args = name === 'stage' ? ['add', '-A']
           : name === 'unstage' ? head ? ['restore', '--staged'] : ['rm', '--cached', '--force']
           : ['restore', '--worktree', '--no-recurse-submodules'];
-        await run([...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: [...paths].join('\0') + '\0' });
+        if (paths.size) {
+          await run([...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: [...paths].join('\0') + '\0' });
+        }
+        for (const file of filesToDelete) await unlink(file);
         return;
       }
       case 'stageHunk': case 'unstageHunk': case 'resolve': {

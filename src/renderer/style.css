@@ -248,6 +248,7 @@ dialog::backdrop { background: #0a0e16a5; }
 .modal-title button { border: none; background: transparent; color: var(--muted); }
 dialog label { display: grid; gap: 6px; margin: 10px 0; overflow-wrap: anywhere; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 7px; padding-top: 14px; }
+.confirmation-detail { max-height: 48vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.55; color: var(--muted); }
 .manage-list > div { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 8px 0; }
 .manage-list span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .manage-list small { display: block; margin-top: 3px; }

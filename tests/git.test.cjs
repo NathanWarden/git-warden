@@ -60,7 +60,7 @@ test('stages and unstages a selection before the first commit', async t => {
   for (const path of paths) assert.equal(await readFile(join(root, path), 'utf8'), path);
 });
 
-test('validates the whole discard selection and preserves the index', async t => {
+test('validates a mixed discard selection and preserves the index', async t => {
   const { root, tree, write, command, change } = await fixture(t);
   const partial = 'partially staged.txt';
   const deleted = 'deleted.txt';
@@ -71,11 +71,14 @@ test('validates the whole discard selection and preserves the index', async t =>
   command('add', '--', partial);
   await write(partial, 'unstaged\n');
   await write('unrelated.txt', 'unrelated edit\n');
+  await write('untracked.txt', 'selected untracked file\n');
+  await write('other.txt', 'unselected untracked file\n');
   await rm(join(root, deleted));
-  const batch = await Promise.all([change(partial, 'unstaged'), change(deleted, 'unstaged')]);
+  const batch = await Promise.all([change('untracked.txt', 'untracked'), change(partial, 'unstaged'), change(deleted, 'unstaged')]);
   await write(deleted, 'committed\n');
   await assert.rejects(tree.action({ name: 'discard', changes: batch }), /changed on disk/);
   assert.equal(await readFile(join(root, partial), 'utf8'), 'unstaged\n');
+  assert.equal(await readFile(join(root, 'untracked.txt'), 'utf8'), 'selected untracked file\n');
   await rm(join(root, deleted));
   const index = command('diff', '--cached');
   await tree.action({ name: 'discard', changes: batch });
@@ -83,6 +86,23 @@ test('validates the whole discard selection and preserves the index', async t =>
   assert.equal(command('diff', '--name-only'), 'unrelated.txt');
   assert.equal(await readFile(join(root, partial), 'utf8'), 'staged\n');
   assert.equal(await readFile(join(root, deleted), 'utf8'), 'committed\n');
+  await assert.rejects(readFile(join(root, 'untracked.txt')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(root, 'other.txt'), 'utf8'), 'unselected untracked file\n');
+});
+
+test('a discard leaves untracked files alone when a directory blocks restoring a file', async t => {
+  const { root, tree, write, command, change } = await fixture(t);
+  await write('blocked', 'committed\n');
+  command('add', 'blocked');
+  command('commit', '-m', 'Initial file');
+  await rm(join(root, 'blocked'));
+  await mkdir(join(root, 'blocked'));
+  await write('blocked/keep.txt', 'keep\n');
+  await write('remove.txt', 'selected\n');
+  const changes = await Promise.all([change('blocked', 'unstaged'), change('remove.txt', 'untracked')]);
+  await assert.rejects(tree.action({ name: 'discard', changes }), /Move the directory at blocked/);
+  assert.equal(await readFile(join(root, 'blocked', 'keep.txt'), 'utf8'), 'keep\n');
+  assert.equal(await readFile(join(root, 'remove.txt'), 'utf8'), 'selected\n');
 });
 
 test('shows unborn commits, image bytes from every comparison, and old rename paths', async t => {
