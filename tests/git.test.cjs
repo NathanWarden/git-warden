@@ -459,3 +459,31 @@ test('finds files whose shown diff matches, across staged, unstaged, untracked a
     ['history:fresh.txt', 'history:gone.txt', 'history:kept.txt']);
   assert.deepEqual(keys(await tree.searchChanges(options('renamed body'), { target: parent })), ['history:old name.txt']);
 });
+
+test('searches history in Git by message, author and added or removed text', async t => {
+  const { tree, write, command } = await fixture(t);
+  const subjects = async (search, path) => (await tree.history(path, 150, search)).map(commit => commit.subject);
+  await write('a.txt', 'first value\n');
+  command('add', '.');
+  command('commit', '-m', 'Add a file', '-m', 'Body mentions the [Widget].');
+  await write('a.txt', 'first value\nNeedle (literal)\n');
+  command('add', '.');
+  command('-c', 'user.name=Other Person', '-c', 'user.email=other@example.test', 'commit', '-m', 'Second change');
+  await write('a.txt', 'first value\nNeedle (literal)\ncontext only\n');
+  await write('b.txt', 'unrelated\n');
+  command('add', '.');
+  command('commit', '-m', 'Third change');
+  await write('a.txt', 'first value\ncontext only\n');
+  command('add', '.');
+  command('commit', '-m', 'Remove the needle');
+
+  assert.deepEqual(await subjects({ kind: 'message', query: '[widget]' }), ['Add a file']);
+  assert.deepEqual(await subjects({ kind: 'message', query: 'CHANGE' }), ['Third change', 'Second change']);
+  assert.deepEqual(await subjects({ kind: 'author', query: 'other@EXAMPLE' }), ['Second change']);
+  assert.deepEqual(await subjects({ kind: 'author', query: 'other person' }), ['Second change']);
+  assert.deepEqual(await subjects({ kind: 'changes', query: 'needle (literal)' }), ['Remove the needle', 'Second change']);
+  assert.deepEqual(await subjects({ kind: 'changes', query: 'unrelated' }, 'b.txt'), ['Third change']);
+  assert.deepEqual(await subjects({ kind: 'changes', query: '  ' }), ['Remove the needle', 'Third change', 'Second change', 'Add a file']);
+  assert.deepEqual(await subjects({ kind: 'message', query: 'nothing matches this' }), []);
+  await assert.rejects(tree.history(undefined, 150, { kind: 'message', query: 'a\nb' }), /line breaks/);
+});

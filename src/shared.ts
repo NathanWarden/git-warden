@@ -27,6 +27,8 @@ export interface Review { comparison: Comparison; changes: Change[]; message?: s
 export interface Hunk { header: string; lines: string[] }
 export interface FindOptions { query: string; caseSensitive: boolean; regex: boolean }
 export interface FileMatch { area: Area; path: string }
+/** Searches history in Git: commit messages, author names and emails, or text a commit added or removed. */
+export interface HistorySearch { kind: 'message' | 'author' | 'changes'; query: string }
 export interface AudioVersion { kind: 'audio'; size: number; bytes: Uint8Array<ArrayBuffer>; mime: string; hash: string; text?: undefined }
 export type Version = AudioVersion | {
   kind: 'missing' | 'text' | 'image' | 'binary' | 'lfs' | 'large'; size: number; text?: string; bytes?: Uint8Array;
@@ -80,7 +82,7 @@ export interface Warden {
   switchWorktree(repo: string, path: string): Promise<Repository | undefined>;
   snapshot(repo: string): Promise<Snapshot>;
   diff(repo: string, change: Change, comparison?: Comparison): Promise<Diff>;
-  history(repo: string, path?: string, limit?: number): Promise<Commit[]>;
+  history(repo: string, path?: string, limit?: number, search?: HistorySearch): Promise<Commit[]>;
   review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;
   searchChanges(repo: string, options: FindOptions, comparison?: Comparison): Promise<FileMatch[]>;
   conflict(repo: string, change: Change): Promise<Conflict>;

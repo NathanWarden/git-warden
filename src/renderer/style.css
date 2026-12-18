@@ -176,6 +176,9 @@ code, pre { font-family: var(--mono); }
 .search-box { position: relative; margin: 7px 12px; }
 .search-box svg { position: absolute; top: 9px; left: 9px; color: var(--muted); }
 .search-box input { padding-left: 30px; }
+.history-search { display: flex; gap: 6px; align-items: center; margin: 7px 12px; }
+.history-search .search-box { flex: 1; min-width: 0; margin: 0; }
+.history-search select { width: auto; max-width: 42%; }
 .compare-button { margin: 10px 12px 0; }
 .file-filter { margin: 0 12px 6px; white-space: normal; overflow-wrap: anywhere; }
 .history-list { padding: 0 7px 10px; }

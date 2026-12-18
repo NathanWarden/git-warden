@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, Comparison, Confirmation, FindOptions, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
+import type { Action, Change, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -370,7 +370,7 @@ function installRoutes() {
   route('switchWorktree', (id: string, path: string) => openRepository(path, 'open', undefined, undefined, lookup(id)));
   route('snapshot', (id: string) => lookup(id).snapshot());
   route('diff', (id: string, change: Change, comparison?: Comparison) => lookup(id).diff(change, comparison));
-  route('history', (id: string, path?: string, limit?: number) => lookup(id).history(path, limit));
+  route('history', (id: string, path?: string, limit?: number, search?: HistorySearch) => lookup(id).history(path, limit, search));
   route('review', (id: string, target: string, base?: string, parent?: number) => lookup(id).review(target, base, parent));
   route('conflict', (id: string, change: Change) => lookup(id).conflict(change));
   route('searchChanges', (id: string, options: FindOptions, comparison?: Comparison) => lookup(id).searchChanges(options, comparison));

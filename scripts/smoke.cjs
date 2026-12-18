@@ -473,6 +473,24 @@ async function main() {
   })()`);
   await watch(`${afterAudio}?.duration === 2 && !${beforeAudio} && document.querySelector('.audio-panels p')?.textContent === 'No file'`,
     'added audio in history');
+  const setControl = (selector, value) => run(`(() => {
+    const control = document.querySelector(${JSON.stringify(selector)});
+    const prototype = control instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(control, ${JSON.stringify(value)});
+    control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  })()`);
+  await setControl('.history-search select', 'message');
+  await setControl('.history-search input', 'no such commit');
+  await watch("!document.querySelector('.commit-row') && document.querySelector('.history-list').textContent.includes('No commits found')",
+    'history search with no matches');
+  await setControl('.history-search input', 'INITIAL');
+  await watch("document.querySelectorAll('.commit-row').length === 1 && document.querySelector('.commit-row strong').textContent === 'Initial files' && document.querySelector('.find-bar input')?.value === 'INITIAL'",
+    'history searched in Git and the term carried into find');
+  await setControl('.history-search input', '');
+  await setControl('.history-search select', 'loaded');
+  await run("document.querySelector('.find-bar input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await watch("document.querySelectorAll('.commit-row').length === 1 && !document.querySelector('.find-bar') && document.querySelector('.history-search input').placeholder === 'Search loaded commits'",
+    'history search cleared');
 
   const http = createServer((_request, response) => {
     response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Warden smoke"' });

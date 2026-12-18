@@ -8,7 +8,7 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, Change, Commit, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
@@ -232,15 +232,30 @@ function Graph({ commit }: { commit: Commit }) {
   </svg>;
 }
 
-function HistoryList({ commits, selected, select, path, clear, count, more, busy, query, setQuery }: {
-  query: string; setQuery: (value: string) => void;
+type SearchMode = 'loaded' | HistorySearch['kind'];
+const searchModes: Record<SearchMode, [label: string, placeholder: string]> = {
+  loaded: ['Loaded commits', 'Search loaded commits'],
+  message: ['Messages', 'Search commit messages in Git'],
+  author: ['Authors', 'Search author names and emails in Git'],
+  changes: ['Added or removed text', 'Search text that commits added or removed'],
+};
+
+function HistoryList({ commits, selected, select, path, clear, count, more, busy, query, setQuery, searchMode, setSearchMode }: {
+  query: string; setQuery: (value: string) => void; searchMode: SearchMode; setSearchMode: (value: SearchMode) => void;
   commits: Commit[]; selected?: string; select: (commit: Commit) => void; path?: string;
   clear: () => void; count: number; more: () => void; busy: boolean;
 }) {
-  const visible = commits.filter(commit => [commit.id, commit.author, commit.subject, commit.refs]
+  const visible = searchMode !== 'loaded' ? commits : commits.filter(commit => [commit.id, commit.author, commit.subject, commit.refs]
     .some(term => term.toLowerCase().includes(query.trim().toLowerCase())));
+  const [label, placeholder] = searchModes[searchMode];
   return <>
-    <label className="search-box"><Search size={15} /><input aria-label="Search loaded commits" placeholder="Search loaded commits" value={query} onChange={event => setQuery(event.target.value)} /></label>
+    <div className="history-search">
+      <label className="search-box"><Search size={15} /><input aria-label={placeholder} placeholder={placeholder} value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <select aria-label="Search history in" title={'Searching ' + label.toLowerCase()} value={searchMode}
+        onChange={event => setSearchMode(event.target.value as SearchMode)}>
+        {(Object.keys(searchModes) as SearchMode[]).map(mode => <option key={mode} value={mode}>{searchModes[mode][0]}</option>)}
+      </select>
+    </div>
     {path && <button className="file-filter" onClick={clear} title="Clear file history filter">{path} <X size={14} /></button>}
     <div className="history-list">
       {visible.map(commit => <button className="commit-row" key={commit.id} aria-current={commit.id === selected ? 'true' : undefined}
@@ -251,7 +266,7 @@ function HistoryList({ commits, selected, select, path, clear, count, more, busy
           {commit.refs && <span className="commit-refs" title={commit.refs}>{commit.refs}</span>}
         </span>
       </button>)}
-      {!visible.length && <p className="sidebar-empty">{busy ? 'Loading commits…' : 'No commits found'}</p>}
+      {!visible.length && <p className="sidebar-empty">{busy ? searchMode !== 'loaded' && query.trim() ? 'Searching history…' : 'Loading commits…' : 'No commits found'}</p>}
       {commits.length === count && count < 1000 && <button className="load-more" onClick={more}>Load more commits</button>}
     </div>
   </>;
@@ -320,6 +335,8 @@ function App() {
   const [body, setBody] = useState('');
   const [amend, setAmend] = useState(false);
   const [query, setQuery] = useState('');
+  const [searchMode, setSearchMode] = useState<SearchMode>('loaded');
+  const [historyQuery, setHistoryQuery] = useState('');
   const [find, setFind] = useState<FindState>(closedFind);
   const [findQuery, setFindQuery] = useState('');
   const [findActive, setFindActive] = useState(0);
@@ -331,7 +348,7 @@ function App() {
   const draftKey = identity && 'commit:' + identity;
   const [conflictDrafts, setConflictDrafts] = useState(new Map<string, { original: Conflict; text: string }>());
   const positions = useRef(new Map<string, [number, number]>());
-  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, find, split, amend, head: snapshot?.head };
+  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, split, amend, head: snapshot?.head };
   const views = useRef(new Map<string, typeof view>());
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
@@ -352,6 +369,8 @@ function App() {
     setParent(saved?.parent ?? 0);
     setComparison(saved?.comparison);
     setQuery(saved?.query ?? '');
+    setSearchMode(saved?.searchMode ?? 'loaded');
+    setHistoryQuery(saved?.query.trim() ?? '');
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
     setSplit(saved?.split ?? false);
@@ -548,16 +567,28 @@ function App() {
   useEffect(() => { setDiff(undefined); setConflict(undefined); }, [repo, selectionKey, comparisonKey]);
   const head = active?.head;
   useEffect(() => {
+    const timer = setTimeout(() => setHistoryQuery(query.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const historySearch: HistorySearch | undefined = searchMode !== 'loaded' && historyQuery ? { kind: searchMode, query: historyQuery } : undefined;
+  const historySearchKey = JSON.stringify(historySearch ?? null);
+  useEffect(() => {
+    if (mode !== 'history' || !historySearch || historySearch.kind === 'author') return;
+    // Carry the search into the review pane so the matching lines are highlighted and only matching files are listed.
+    setFind(state => ({ ...state, open: true, query: historySearch.query, caseSensitive: false, regex: false,
+      filterFiles: historySearch.kind === 'changes' || state.filterFiles }));
+  }, [historySearchKey]);
+  useEffect(() => {
     if (!repo || !active || mode !== 'history') return;
     let canceled = false;
     setHistoryLoading(true);
-    void api.history(repo, historyPath, historyLimit).then(items => {
+    void api.history(repo, historyPath, historyLimit, historySearch).then(items => {
       if (canceled) return;
       setHistory(items);
       if (!comparison) setCommit(existing => items.find(item => item.id === existing?.id) ?? items[0]);
     }, failure => { if (!canceled) setError(message(failure)); }).finally(() => { if (!canceled) setHistoryLoading(false); });
     return () => { canceled = true; };
-  }, [repo, Boolean(active), mode, historyPath, historyLimit, head, revision]);
+  }, [repo, Boolean(active), mode, historyPath, historyLimit, head, revision, historySearchKey]);
 
   const commitId = commit?.id;
   useEffect(() => {
@@ -1043,7 +1074,7 @@ function App() {
               </form>
             </> : <>
               <button className="compare-button" disabled={!active.refs.length} onClick={compare}><GitCompareArrows size={16} /> Compare revisions</button>
-              <HistoryList query={query} setQuery={setQuery} commits={history} selected={commitId} path={historyPath} busy={historyLoading} select={item => {
+              <HistoryList query={query} setQuery={setQuery} searchMode={searchMode} setSearchMode={setSearchMode} commits={history} selected={commitId} path={historyPath} busy={historyLoading} select={item => {
                 setCommit(item); setComparison(undefined); setParent(0); setSelected(undefined);
               }} clear={() => { setHistoryPath(undefined); setCommit(undefined); }} count={historyLimit}
                 more={() => setHistoryLimit(limit => Math.min(1000, limit + 150))} />

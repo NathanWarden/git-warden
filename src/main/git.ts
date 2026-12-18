@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
-  Action, Change, Commit, Comparison, Conflict, Diff, FileMatch, FindOptions, Hunk, Operation, Remote, Repository,
+  Action, Change, Commit, Comparison, Conflict, Diff, FileMatch, FindOptions, HistorySearch, Hunk, Operation, Remote, Repository,
   Review, Snapshot, Version, NewWorktree, Removal,
 } from '../shared';
 import { audioMime } from '../shared';
@@ -449,10 +449,19 @@ export class Worktree {
     return { comparison: { base: baseline, target: tip }, changes: parseChanges(changes), message: line(message) };
   }
 
-  async history(path?: string, limit = 150): Promise<Commit[]> {
+  async history(path?: string, limit = 150, search?: HistorySearch): Promise<Commit[]> {
     if (path !== undefined) checkPath(path);
     const args = ['log', '--topo-order', '-z', '--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s',
       '-n', String(Math.max(1, Math.min(1000, Math.trunc(limit) || 150)))];
+    const query = search?.query.trim();
+    if (search && query) {
+      if (query.includes('\0') || query.includes('\n')) throw new Error('Search text cannot contain line breaks.');
+      // Plain text, ignoring case. -S finds commits that change how often the text occurs, so it was added or removed.
+      if (search.kind === 'message') args.push('--regexp-ignore-case', '--fixed-strings', '--grep=' + query);
+      else if (search.kind === 'author') args.push('--regexp-ignore-case', '--fixed-strings', '--author=' + query);
+      else if (search.kind === 'changes') args.push('--regexp-ignore-case', '-S' + query);
+      else throw new Error('Unknown history search.');
+    }
     const status = await this.status();
     if (path) args.push('--follow', '--', path);
     else args.push('--all', ...(status.head ? ['HEAD'] : []));
