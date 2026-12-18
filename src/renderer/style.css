@@ -94,6 +94,16 @@ code, pre { font-family: var(--mono); }
 .branch-context > div { min-width: 0; }
 .branch-context strong, .branch-context small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .branch-context small { margin-top: 2px; font-size: 10px; }
+.worktrees summary { background: transparent; border-color: transparent; padding: 3px 5px; text-align: left; }
+.worktrees summary small { text-align: left; }
+.worktrees[open] summary { background: var(--hover); }
+.worktrees .popover { width: min(440px, 84vw); max-height: 60vh; overflow: auto; }
+.worktrees .popover > strong, .worktrees .popover p { display: block; margin: 7px 10px; color: var(--muted); overflow-wrap: anywhere; }
+.worktrees .popover button { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 9px; text-align: left; padding: 9px; }
+.worktrees button[aria-current=true] { color: var(--accent); background: var(--accent-bg); }
+.worktrees button strong, .worktrees button small { display: block; overflow: hidden; text-overflow: ellipsis; }
+.worktrees button small { margin-top: 3px; color: var(--muted); text-align: left; }
+.worktrees button span:last-child { font-size: 12px; }
 .tracking { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; color: var(--muted); font-size: 12px; }
 .tracking span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .tracking span:first-child { display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -240,6 +250,9 @@ code, pre { font-family: var(--mono); }
 .audio-preview { display: grid; flex: 1; align-items: center; min-height: 78px; padding: 10px; }
 .audio-preview audio { width: 100%; }
 .audio-preview p { color: var(--muted); text-align: center; }
+.draft-recovery { padding: 5px 18px; background: var(--bar); max-height: 28vh; overflow: auto; }
+.draft-recovery summary { color: var(--warn); }
+.draft-recovery textarea { display: block; width: 100%; margin: 6px 0; }
 .conflict-pane { overflow: auto; flex: 1; }
 .conflict-sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; padding: 14px 18px; }
 .conflict-sides section { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 9px; }

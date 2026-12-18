@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, Comparison, Confirmation, Settings, Theme, Workspace } from '../shared';
+import type { Action, Change, Comparison, Confirmation, Settings, Theme, Workspace, WorktreeEntry } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -40,7 +40,9 @@ function readWorkspace(value?: Partial<Workspace> | null): Workspace {
   const paths = Array.isArray(value?.paths)
     ? [...new Set(value.paths.filter(path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0')))]
     : [];
-  return { paths, activePath: value?.activePath && paths.includes(value.activePath) ? value.activePath : null };
+  const worktrees = Object.fromEntries(Object.entries(value?.worktrees ?? {}).filter(([root, target]) =>
+    paths.includes(root) && typeof target === 'string' && isAbsolute(target) && !target.includes('\0')));
+  return { paths, worktrees, activePath: value?.activePath && paths.includes(value.activePath) ? value.activePath : null };
 }
 
 function send(channel: string, value?: unknown) {
@@ -186,7 +188,7 @@ async function findTrustedRepository(folder: string) {
   }
 }
 
-async function openRepository(path: string, mode: 'open' | 'init' | 'clone', source?: string, restoring?: BrowserWindow) {
+async function openRepository(path: string, mode: 'open' | 'init' | 'clone', source?: string, restoring?: BrowserWindow, linked?: Worktree) {
   if (typeof path !== 'string' || !isAbsolute(path) || !['open', 'init', 'clone'].includes(mode)) {
     throw new Error('Choose a folder for the repository.');
   }
@@ -196,8 +198,11 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
     }
     throw error;
   });
+  if (linked && (folder !== path || !(await linked.worktrees()).some(entry => entry.path === path))) {
+    throw new Error('This worktree is no longer registered. Refresh the worktree list.');
+  }
   const existing = repos.get(folder);
-  if (mode === 'open' && existing && !restoring) return existing.tree.repo;
+  if (mode === 'open' && existing && !restoring && !linked) return existing.tree.repo;
   const url = source?.trim();
   if (mode === 'clone' && (!url || /^\s*-/.test(url) || /[\r\n\0]/.test(url))) throw new Error('Enter a valid Git remote URL or local path.');
   const trusted = mode === 'open' ? await findTrustedRepository(folder) : undefined;
@@ -218,19 +223,53 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
   }
   const tree = await client.open(folder);
   const identity = await repositoryIdentity(tree.repo.path);
+  tree.repo.identity = identity;
+  if (linked && (tree.common !== linked.common || tree.repo.path !== path || !identity)) {
+    throw new Error('The selected folder is no longer part of this repository.');
+  }
   if (trusted && (trusted.path !== tree.repo.path || trusted.identity !== identity)) {
     throw new Error('The repository changed while opening. Open it again to confirm trust.');
   }
-  if (restoring && (restoring !== window || !settings.workspace.paths.includes(path))) return;
+  if (restoring && (restoring !== window || !settings.workspace.paths.includes(linked?.repo.path ?? path))) return;
   if (!restoring) writeSettings({
     ...settings,
     trustedRepositories: !trusted && identity
       ? { ...settings.trustedRepositories, [tree.repo.path]: identity }
       : settings.trustedRepositories,
-    recent: [tree.repo.path, ...settings.recent.filter(item => item !== tree.repo.path)].slice(0, 12),
+    recent: linked ? settings.recent : [tree.repo.path, ...settings.recent.filter(item => item !== tree.repo.path)].slice(0, 12),
   });
   if (!repos.has(tree.repo.id)) repos.set(tree.repo.id, { tree, stop: openWatch(tree) });
   return tree.repo;
+}
+
+async function restoreRepository(path: string, owner: BrowserWindow) {
+  const root = await openRepository(path, 'open', undefined, owner);
+  const selected = settings.workspace.worktrees?.[path];
+  if (!root || !selected || selected === path) return root;
+  try {
+    const restored = await openRepository(selected, 'open', undefined, owner, lookup(root.id));
+    if (restored) {
+      closeRepository(root.id);
+      return restored;
+    }
+  } catch { /* Keep the original folder usable if a linked worktree disappeared or lost trust. */ }
+  return root;
+}
+
+function closeRepository(id: string) {
+  repos.get(id)?.stop();
+  repos.delete(id);
+}
+
+async function listWorktrees(tree: Worktree): Promise<WorktreeEntry[]> {
+  return Promise.all((await tree.worktrees()).map(async entry => {
+    try {
+      const path = await realpath(entry.path);
+      const identity = await repositoryIdentity(path);
+      if (!identity || path !== entry.path) return { ...entry, state: 'missing' as const };
+      return settings.trustedRepositories[path] === identity ? entry : { ...entry, state: 'untrusted' as const };
+    } catch { return { ...entry, state: 'missing' as const }; }
+  }));
 }
 
 function installRoutes() {
@@ -239,7 +278,7 @@ function installRoutes() {
   route('saveWorkspace', (workspace: Workspace) => { writeSettings({ ...settings, workspace: readWorkspace(workspace) }); });
   route('restoreTab', (path: string) => {
     if (!settings.workspace.paths.includes(path)) return;
-    return openRepository(path, 'open', undefined, active());
+    return restoreRepository(path, active());
   });
   route('theme', (theme: Theme) => {
     if (!themeValues.includes(theme)) throw new Error('Unknown theme.');
@@ -264,7 +303,18 @@ function installRoutes() {
     return result.canceled ? undefined : result.filePaths[0];
   });
   route('open', (path: string, mode: 'open' | 'init' | 'clone', source?: string) => openRepository(path, mode, source));
-  route('close', (id: string) => { repos.get(id)?.stop(); repos.delete(id); });
+  route('close', closeRepository);
+  route('worktrees', (id: string) => listWorktrees(lookup(id)));
+  route('changeCount', async (id: string, path: string) => {
+    const source = lookup(id);
+    if (await realpath(path) !== path || (await findTrustedRepository(path))?.path !== path) {
+      throw new Error('Trust this worktree first.');
+    }
+    const target = await git().open(path);
+    if (target.common !== source.common || target.repo.path !== path) throw new Error('Worktree changed.');
+    return target.changeCount();
+  });
+  route('switchWorktree', (id: string, path: string) => openRepository(path, 'open', undefined, undefined, lookup(id)));
   route('snapshot', (id: string) => lookup(id).snapshot());
   route('diff', (id: string, change: Change, comparison?: Comparison) => lookup(id).diff(change, comparison));
   route('history', (id: string, path?: string, limit?: number) => lookup(id).history(path, limit));
@@ -307,7 +357,7 @@ function installRoutes() {
     if (action.name === 'abort' && !(await confirm('Abort the current Git operation?',
       'Git will attempt to restore the state from before the operation. Conflict edits may be lost.', 'Abort operation'))) return;
     if (action.name === 'stashDrop' && !(await confirm('Drop this stash?', action.value ?? '', 'Drop stash'))) return;
-    if (action.name === 'amend' && !(await confirm('Amend the latest commit?', 'This replaces the current commit.', 'Amend commit'))) return;
+    if (action.name === 'amend' && !(await confirm('Amend the latest commit?', 'This replaces the current commit.', 'Amend commit'))) return false;
     const prior = locks.get(tree.common);
     const task = (prior?.catch(() => {}) ?? Promise.resolve()).then(() =>
       tree.action(action, message => send('progress', { repo: id, message })));

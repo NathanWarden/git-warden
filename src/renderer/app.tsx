@@ -10,7 +10,9 @@ import {
 import type {
   Action, ActionName, Change, Commit, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden,
 } from '../shared';
+import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
+import { WorktreeMenu } from './worktrees';
 import { RepositoryTabs } from './tabs';
 import type { RepositoryTab } from './tabs';
 import './style.css';
@@ -226,11 +228,11 @@ function Graph({ commit }: { commit: Commit }) {
   </svg>;
 }
 
-function HistoryList({ commits, selected, select, path, clear, count, more, busy }: {
+function HistoryList({ commits, selected, select, path, clear, count, more, busy, query, setQuery }: {
+  query: string; setQuery: (value: string) => void;
   commits: Commit[]; selected?: string; select: (commit: Commit) => void; path?: string;
   clear: () => void; count: number; more: () => void; busy: boolean;
 }) {
-  const [query, setQuery] = useState('');
   const visible = commits.filter(commit => [commit.id, commit.author, commit.subject, commit.refs]
     .some(term => term.toLowerCase().includes(query.trim().toLowerCase())));
   return <>
@@ -310,16 +312,68 @@ function App() {
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [amend, setAmend] = useState(false);
+  const [query, setQuery] = useState('');
+  const imageViews = useRef(new Map<string, ImageView>());
+  const [split, setSplit] = useState(false);
+  const identity = repo && JSON.stringify([repo, current?.repository?.identity]);
+  const draftKey = identity && 'commit:' + identity;
+  const [conflictDrafts, setConflictDrafts] = useState(new Map<string, { original: Conflict; text: string }>());
+  const positions = useRef(new Map<string, [number, number]>());
+  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, split, amend, head: snapshot?.head };
+  const views = useRef(new Map<string, typeof view>());
+  const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
   const running = useRef(false);
   const movedFiles = useRef<{ repo: string; version: number; paths: string[]; staged: boolean }>(undefined);
   const latestRepo = useRef<string | undefined>(undefined);
   latestRepo.current = repo;
 
+  useLayoutEffect(() => {
+    const saved = identity ? views.current.get(identity) : undefined;
+    setMode(saved?.mode ?? 'changes');
+    setSelected(saved?.selected);
+    setFileSelection(saved?.fileSelection ?? { keys: new Set(), version: 0 });
+    setHistoryPath(saved?.historyPath);
+    setHistoryLimit(saved?.historyLimit ?? 150);
+    setHistory([]);
+    setCommit(saved?.commit);
+    setParent(saved?.parent ?? 0);
+    setComparison(saved?.comparison);
+    setQuery(saved?.query ?? '');
+    setSplit(saved?.split ?? false);
+    setAmend(false);
+    setDiff(undefined);
+    setConflict(undefined);
+    setReview(undefined);
+    setSnapshot(undefined);
+    setError('');
+    movedFiles.current = undefined;
+    try {
+      const draft = JSON.parse((draftKey && localStorage.getItem(draftKey)) || '{}');
+      setSummary(draft.summary ?? '');
+      setBody(draft.body ?? '');
+    } catch {
+      setSummary(''); setBody('');
+      setError('Could not load the saved commit draft.');
+    }
+  }, [identity]);
+
+  function updateDraft(summary: string, body: string) {
+    setSummary(summary);
+    setBody(body);
+    if (!draftKey) return;
+    try {
+      if (summary || body) localStorage.setItem(draftKey, JSON.stringify({ summary, body }));
+      else localStorage.removeItem(draftKey);
+    } catch { setError('Could not save the commit draft on this device.'); }
+  }
+
   const refresh = useCallback(async (id: string) => {
     const serial = ++request.current;
     try {
-      const data = await api.snapshot(id);
+      const pending = pendingSnapshot.current;
+      pendingSnapshot.current = undefined;
+      const data = pending?.repo.id === id ? pending : await api.snapshot(id);
       if (serial === request.current && id === latestRepo.current) {
         const move = movedFiles.current;
         if (move?.repo === id) movedFiles.current = undefined;
@@ -343,6 +397,12 @@ function App() {
           const anchor = selection.anchor && keys.has(selection.anchor) ? selection.anchor : current;
           return { ...selection, keys: remaining, current, anchor };
         });
+        const key = JSON.stringify([id, data.repo.identity]);
+        const saved = views.current.get(key);
+        if (saved) {
+          setAmend(saved.amend && saved.head === data.head);
+          views.current.delete(key);
+        }
         setSnapshot(data);
         setRevision(count => count + 1);
       }
@@ -375,12 +435,21 @@ function App() {
       const latest = sessionRef.current;
       const tab = latest.tabs.find(item => item.path === path);
       if (!tab || tab.repository || tab.error) return;
-      updateSession({ ...latest, tabs: latest.tabs.map(item => item === tab ? { ...item, ...result } : item) });
+      // Older workspaces can have a tab for each linked folder. Keep the active one.
+      const duplicate = result.repository && latest.tabs.find(item => item.repository?.common === result.repository?.common);
+      const remove = duplicate && (tab.path === latest.activePath ? duplicate : tab);
+      const tabs = latest.tabs.map(item => item === tab ? { ...item, ...result } : item);
+      if (remove) {
+        const unused = remove === tab ? result.repository : duplicate?.repository;
+        const kept = remove === tab ? duplicate?.repository : result.repository;
+        if (unused && unused.id !== kept?.id) void api.close(unused.id);
+      }
+      updateSession({ ...latest, tabs: tabs.filter(item => item.path !== remove?.path) });
     }
     void api.workspace().then(workspace => {
       if (canceled) return;
       updateSession({
-        tabs: workspace.paths.map(path => ({ path, name: path.split(/[\\/]/).at(-1) || path })),
+        tabs: workspace.paths.map(path => ({ path, selectedPath: workspace.worktrees?.[path], name: path.split(/[\\/]/).at(-1) || path })),
         activePath: workspace.activePath,
       });
       setSessionReady(true);
@@ -422,7 +491,7 @@ function App() {
     !busy && !form && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
   useEffect(() => {
-    if (!repo || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
+    if (!repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
     let canceled = false;
     setDiffError(undefined);
     if (change.area === 'conflict') {
@@ -456,7 +525,7 @@ function App() {
 
   const commitId = commit?.id;
   useEffect(() => {
-    if (!repo || mode !== 'history') return;
+    if (!repo || !active || mode !== 'history') return;
     if (!commitId && !comparison) { setReview(undefined); return; }
     let canceled = false;
     const target = comparison?.[1] ?? commitId!;
@@ -465,7 +534,36 @@ function App() {
       if (!canceled) setReview(value);
     }, failure => { if (!canceled) setError(message(failure)); });
     return () => { canceled = true; };
-  }, [repo, mode, commitId, parent, comparison]);
+  }, [repo, Boolean(active), mode, commitId, parent, comparison]);
+
+  const conflictKey = JSON.stringify([identity, change?.path]);
+  function updateConflictDraft(draft?: { original: Conflict; text: string }) {
+    setConflictDrafts(previous => {
+      const next = new Map(previous);
+      if (draft) next.set(conflictKey, draft);
+      else next.delete(conflictKey);
+      return next;
+    });
+  }
+  const scrollTargets = '.sidebar-scroll,.history-list,.text-diff,.conflict-pane,.audio-review,#working-result';
+  const scrollKey = (name: string) => JSON.stringify([identity, mode, name,
+    name === 'sidebar-scroll' || name === 'history-list' ? null : [selectionKey, comparisonKey]]);
+  const imageKey = scrollKey('image');
+  const imageView = imageViews.current.get(imageKey) ?? { mode: 'inversion', wipe: 50 };
+  useLayoutEffect(() => {
+    if (diff?.kind === 'image') imageViews.current.set(imageKey, imageView);
+  }, [diff, imageKey, imageView]);
+  function rememberScroll(node: HTMLElement) {
+    if (!node.matches(scrollTargets)) return;
+    positions.current.set(scrollKey(node.id || node.classList[0]), [node.scrollLeft, node.scrollTop]);
+  }
+  useLayoutEffect(() => {
+    if (!active) return;
+    for (const node of document.querySelectorAll<HTMLElement>(scrollTargets)) {
+      const position = positions.current.get(scrollKey(node.id || node.classList[0]));
+      if (position) node.scrollTo(...position);
+    }
+  }, [identity, Boolean(active), mode, history, selectionKey, comparisonKey, diff, conflict]);
 
   function switchMode(next: Mode) {
     setSelected(undefined);
@@ -495,18 +593,43 @@ function App() {
   }
 
   function saveSession(next: TabSession) {
-    if (next.activePath !== sessionRef.current.activePath) {
-      movedFiles.current = undefined;
-      switchMode('changes'); setCommit(undefined); setHistory([]);
-      setReview(undefined); setComparison(undefined); setHistoryPath(undefined); setHistoryLimit(150);
-      setParent(0); setSummary(''); setBody(''); setAmend(false); setError('');
+    const destination = next.tabs.find(tab => tab.path === next.activePath)?.repository;
+    if (identity && destination?.id !== repo && active) {
+      views.current.set(identity, {
+        ...view,
+        fileSelection: mode === 'changes' ? { ...fileSelection, current: selectionKey } : fileSelection,
+        selected: mode === 'history' ? selectionKey : selected,
+      });
     }
     updateSession(next);
-    void api.saveWorkspace({ paths: next.tabs.map(tab => tab.path), activePath: next.activePath })
+    const worktrees = Object.fromEntries(next.tabs.flatMap(tab => {
+      const selected = tab.repository?.path ?? tab.selectedPath;
+      return selected && selected !== tab.path ? [[tab.path, selected]] : [];
+    }));
+    void api.saveWorkspace({ paths: next.tabs.map(tab => tab.path), activePath: next.activePath, worktrees })
       .catch(failure => setError(message(failure)));
   }
 
+  function switchWorktree(path: string) {
+    if (!repo || !current) return;
+    void guarded(async () => {
+      const opened = await api.switchWorktree(repo, path);
+      if (!opened) return;
+      try {
+        pendingSnapshot.current = await api.snapshot(opened.id);
+      } catch (failure) {
+        await api.close(opened.id);
+        throw failure;
+      }
+      const latest = sessionRef.current;
+      const tabs = latest.tabs.map(tab => tab.path === current.path ? { ...tab, repository: opened } : tab);
+      saveSession({ ...latest, tabs });
+      await api.close(repo);
+    });
+  }
+
   function selectTab(path: string | null) {
+    if (running.current) return;
     const latest = sessionRef.current;
     if (path !== latest.activePath) saveSession({ ...latest, activePath: path });
   }
@@ -558,7 +681,15 @@ function App() {
       const opened = await api.open(directory, kind, source);
       if (!opened) return;
       const latest = sessionRef.current;
-      const existing = latest.tabs.find(tab => tab.path === opened.path);
+      const existing = latest.tabs.find(tab => tab.repository?.common === opened.common)
+        ?? latest.tabs.find(tab => tab.path === opened.path);
+      if (existing?.repository) {
+        const tabs = latest.tabs.filter(tab => tab === existing || tab.path !== retryPath)
+          .map(tab => tab === existing ? { ...tab, repository: opened } : tab);
+        saveSession({ tabs, activePath: existing.path });
+        if (existing.repository.id !== opened.id) await api.close(existing.repository.id);
+        return;
+      }
       const placeholder = retryPath && latest.tabs.find(tab => tab.path === retryPath);
       if (retryPath && !placeholder) {
         if (!existing) await api.close(opened.id);
@@ -576,6 +707,7 @@ function App() {
   }
 
   function closeTab(path: string) {
+    if (running.current) return;
     const latest = sessionRef.current;
     const tab = latest.tabs.find(item => item.path === path);
     if (!tab) return;
@@ -588,7 +720,7 @@ function App() {
     if (!repo) return Promise.resolve();
     const id = repo;
     return guarded(async () => {
-      try { await api.action(id, action); after?.(); }
+      try { if (await api.action(id, action) !== false) after?.(); }
       finally { if (latestRepo.current === id) await refresh(id); }
     });
   }
@@ -646,7 +778,7 @@ function App() {
   function saveCommit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = [summary.trim(), body.trim()].filter(Boolean).join('\n\n');
-    void run({ name: amend ? 'amend' : 'commit', value }, () => { setSummary(''); setBody(''); setAmend(false); });
+    void run({ name: amend ? 'amend' : 'commit', value }, () => { updateDraft('', ''); setAmend(false); });
   }
 
   const counts = active?.changes.length ?? 0;
@@ -678,10 +810,7 @@ function App() {
       </section> :
       !active ? <Empty title="Loading repository…" detail={current.path} /> : <>
         <div className="repo-toolbar">
-          <div className="branch-context">
-            <FolderGit2 size={18} />
-            <div><strong>{current.name}</strong><small title={current.path}>{current.path}</small></div>
-          </div>
+          <WorktreeMenu key={repo} active={active} name={current.name} busy={busy} choose={switchWorktree} />
           <details className="menu">
             <summary><GitBranch size={16} />{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}<ChevronDown size={14} /></summary>
             <div className="popover" onClick={event => { if ((event.target as HTMLElement).closest('button')) event.currentTarget.parentElement?.removeAttribute('open'); }}>
@@ -723,7 +852,16 @@ function App() {
           {active.operation.canSkip && <button disabled={busy} onClick={() => void run({ name: 'skip' })}>Skip</button>}
           <button className="primary" disabled={busy || conflicts} onClick={() => void run({ name: 'continue' })}>Continue</button>
         </div>}
-        <main className="workspace">
+        {[...conflictDrafts].map(([key, draft]) => {
+          const [owner, path] = JSON.parse(key);
+          if (owner !== identity || active.changes.some(item => item.area === 'conflict' && item.path === path)) return null;
+          return <details key={key} className="draft-recovery"><summary>Conflict no longer present · Recover edits to {path}</summary>
+            <textarea readOnly value={draft.text} aria-label="Saved conflict edits" />
+            <button onClick={() => setConflictDrafts(previous => {
+              const next = new Map(previous); next.delete(key); return next;
+            })}>Dismiss draft</button></details>;
+        })}
+        <main className="workspace" onScrollCapture={event => rememberScroll(event.target as HTMLElement)}>
           <aside className="sidebar">
             <div className="view-tabs" aria-label="Repository views">
               <button aria-pressed={mode === 'changes'} onClick={() => switchMode('changes')}><Layers3 size={16} /> Changes <span>{counts}</span></button>
@@ -740,8 +878,8 @@ function App() {
                   onClick={() => ask('Stash changes', 'stash', [{ label: 'Message (optional)', optional: true }])}><Plus size={16} /></button></div>
               <form className="commit-form" onSubmit={saveCommit}>
                 <label htmlFor="commit-summary">Commit changes</label>
-                <input id="commit-summary" value={summary} onChange={event => setSummary(event.target.value)} placeholder="Summary" required={!amend} />
-                <textarea aria-label="Commit description" value={body} onChange={event => setBody(event.target.value)} placeholder="Description (optional)" rows={3} />
+                <input id="commit-summary" value={summary} onChange={event => updateDraft(event.target.value, body)} placeholder="Summary" required={!amend} />
+                <textarea aria-label="Commit description" value={body} onChange={event => updateDraft(summary, event.target.value)} placeholder="Description (optional)" rows={3} />
                 {active.head && <label className="check"><input type="checkbox" checked={amend} onChange={event => setAmend(event.target.checked)} /> Amend latest commit</label>}
                 <button className="primary" disabled={busy || conflicts || Boolean(active.operation) || (!amend && (!staged || !summary.trim()))}>
                   <GitCommitHorizontal size={17} /> {amend ? 'Amend commit' : staged ? 'Commit ' + staged + (staged === 1 ? ' file' : ' files') : 'Commit'}
@@ -749,7 +887,7 @@ function App() {
               </form>
             </> : <>
               <button className="compare-button" disabled={!active.refs.length} onClick={compare}><GitCompareArrows size={16} /> Compare revisions</button>
-              <HistoryList commits={history} selected={commitId} path={historyPath} busy={historyLoading} select={item => {
+              <HistoryList query={query} setQuery={setQuery} commits={history} selected={commitId} path={historyPath} busy={historyLoading} select={item => {
                 setCommit(item); setComparison(undefined); setParent(0); setSelected(undefined);
               }} clear={() => { setHistoryPath(undefined); setCommit(undefined); }} count={historyLimit}
                 more={() => setHistoryLimit(limit => Math.min(1000, limit + 150))} />
@@ -783,9 +921,9 @@ function App() {
             </div>}
             {!change ? <Empty title={mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
               detail={mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
-              : change.area === 'conflict' ? <ConflictPane key={selectionKey} change={change} conflict={conflict} operation={active.operation}
-                busy={busy} onAction={value => void run(value)} error={diffError} /> :
-                <ReviewPane change={change} diff={diff} busy={busy} error={diffError}
+              : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={conflict} operation={active.operation}
+                busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError} /> :
+                <ReviewPane key={imageKey} imageView={imageView} split={split} setSplit={setSplit} change={change} diff={diff} busy={busy} error={diffError}
                   fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
           </section>
         </main>

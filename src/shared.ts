@@ -1,7 +1,8 @@
 export type Theme = 'dark' | 'light' | 'system';
 export type Area = 'unstaged' | 'staged' | 'untracked' | 'conflict' | 'history';
 export interface Change { path: string; oldPath?: string; status: string; area: Area }
-export interface Repository { id: string; path: string; name: string }
+export interface Repository { id: string; path: string; name: string; common: string; identity?: string }
+export interface WorktreeEntry { path: string; branch: string; state?: 'missing' | 'untrusted' }
 export interface Remote { name: string; fetch: string; push: string }
 export interface Operation { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; canSkip: boolean }
 export interface Snapshot {
@@ -48,7 +49,7 @@ export interface Action {
   hunk?: number; branch?: string; resolution?: 'current' | 'incoming' | 'delete' | 'edit';
 }
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string }
-export interface Workspace { paths: string[]; activePath: string | null }
+export interface Workspace { paths: string[]; activePath: string | null; worktrees?: Record<string, string> }
 export interface Progress { repo?: string; message: string }
 export interface Credentials { id: string; prompt: string; secret: boolean }
 export interface Confirmation { id: string; title: string; detail: string; button: string; enterConfirms: boolean }
@@ -62,12 +63,15 @@ export interface Warden {
   directory(): Promise<string | undefined>;
   open(path: string, mode: 'open' | 'init' | 'clone', source?: string): Promise<Repository | undefined>;
   close(repo: string): Promise<void>;
+  worktrees(repo: string): Promise<WorktreeEntry[]>;
+  changeCount(repo: string, path: string): Promise<number>;
+  switchWorktree(repo: string, path: string): Promise<Repository | undefined>;
   snapshot(repo: string): Promise<Snapshot>;
   diff(repo: string, change: Change, comparison?: Comparison): Promise<Diff>;
   history(repo: string, path?: string, limit?: number): Promise<Commit[]>;
   review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;
   conflict(repo: string, change: Change): Promise<Conflict>;
-  action(repo: string, action: Action): Promise<void>;
+  action(repo: string, action: Action): Promise<void | false>;
   credential(id: string, answer?: string): Promise<void>;
   confirm(id: string, approved: boolean): Promise<void>;
   onRefresh(callback: (repo?: string) => void): () => void;

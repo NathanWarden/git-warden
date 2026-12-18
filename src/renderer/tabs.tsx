@@ -7,6 +7,7 @@ export interface RepositoryTab {
   path: string;
   name: string;
   repository?: Repository;
+  selectedPath?: string;
   error?: string;
 }
 

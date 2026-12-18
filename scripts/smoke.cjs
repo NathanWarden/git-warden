@@ -12,6 +12,7 @@ const repoName = 'David and His Mighty Men';
 const repo = join(root, repoName);
 const subfolder = join(repo, 'src');
 const activeName = 'Active repository';
+const linkedFolder = join(root, 'Linked folder');
 const missingName = 'Disconnected repository';
 const closedName = 'Closed repository';
 const missingRepo = join(root, missingName);
@@ -122,6 +123,8 @@ async function main() {
     await watch("!!document.querySelector('.repo-toolbar')", 'trusted repository restored');
     assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
     assert.equal(await run(activeTab), activeName);
+    assert.equal(await run("document.querySelector('.branch-context small').textContent"), linkedFolder);
+    assert.equal(await run("document.querySelector('#commit-summary').value"), 'Linked draft');
     assert.equal(await run(`!!${confirmation}`), false, 'startup should not ask for trust');
     await selectTab(repoName);
     await watch("document.querySelector('[aria-label=\"Repository unavailable\"]')?.textContent.includes('needs your approval')",
@@ -527,6 +530,98 @@ async function main() {
     return workspace.paths.join('|') === [missingRepo, repo, join(root, activeName)].join('|') &&
       workspace.activePath === join(root, activeName);
   }, 'tab order and active tab saved');
+
+  const activeFolder = join(root, activeName);
+  const inActive = (...args) => execFileSync('git', ['-C', activeFolder, ...args], { stdio: 'pipe' });
+  inActive('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'Base');
+  inActive('worktree', 'add', '-b', 'feature/test', linkedFolder);
+  const unavailable = join(root, 'Unavailable worktree');
+  inActive('worktree', 'add', '--detach', unavailable);
+  renameSync(unavailable, join(root, 'moved worktree'));
+  writeFileSync(join(activeFolder, 'edit.txt'), 'original edit');
+  writeFileSync(join(linkedFolder, 'edit.txt'), 'linked edit\n'.repeat(180));
+  const setDraft = value => run(`(() => {
+    const input = document.querySelector('#commit-summary');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const chooseTree = async (folder, status) => {
+    await run("document.querySelector('.branch-context').click()");
+    const button = `[...document.querySelectorAll('.worktrees button')].find(item => item.title === ${JSON.stringify(folder)})`;
+    await watch(`[...document.querySelectorAll('.worktrees button')].some(item =>
+      item.title === ${JSON.stringify(unavailable)} && item.disabled && item.textContent.includes('Unavailable'))`, 'missing worktree disabled');
+    await until(() => run(`(() => {
+      const row = (${button});
+      if (!row || row.disabled || !row.textContent.includes(${JSON.stringify(status)})) return false;
+      row.click();
+      return true;
+    })()`), 'choose worktree ' + folder);
+  };
+  const waitTree = (folder, draft) => watch(`document.querySelector('.branch-context small')?.textContent === ${JSON.stringify(folder)}
+    && document.querySelector('#commit-summary')?.value === ${JSON.stringify(draft)}
+    && !document.querySelector('.new-tab').disabled`, 'selected worktree ' + folder);
+  await setDraft('Main draft');
+  await chooseTree(linkedFolder, 'Trust required');
+  await waitForConfirmation('Trust this repository?');
+  pressKey('Escape');
+  await waitTree(activeFolder, 'Main draft');
+  await chooseTree(linkedFolder, 'Trust required');
+  await waitForConfirmation('Trust this repository?');
+  await acceptConfirmation();
+  await waitTree(linkedFolder, '');
+  await setDraft('Linked draft');
+  await watch("document.querySelector('.text-diff')?.textContent.includes('linked edit')", 'linked diff');
+  await run("document.querySelector('[aria-label=\"Side-by-side diff\"]').click()");
+  await watch("!!document.querySelector('.split-code')", 'split diff selected');
+  await run("document.querySelector('.text-diff').scrollTop = 300");
+  await chooseTree(activeFolder, '1 change');
+  await waitTree(activeFolder, 'Main draft');
+  await watch("document.querySelector('.text-diff')?.textContent.includes('original edit')", 'original diff');
+  await chooseTree(linkedFolder, '1 change');
+  await waitTree(linkedFolder, 'Linked draft');
+  await watch("!!document.querySelector('.split-code')", 'restored split diff');
+  assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
+  await watch("document.querySelector('.text-diff')?.scrollTop === 300", 'diff scroll restored');
+  inActive('config', 'user.name', 'Test');
+  inActive('config', 'user.email', 'test@example.org');
+  const conflictPath = join(activeFolder, 'collision.txt');
+  const commitCollision = value => {
+    writeFileSync(conflictPath, value + '\n');
+    inActive('add', 'collision.txt');
+    inActive('commit', '-m', value);
+  };
+  commitCollision('base');
+  inActive('switch', '-c', 'topic');
+  commitCollision('topic');
+  inActive('switch', 'main');
+  commitCollision('main');
+  assert.throws(() => inActive('merge', 'topic'));
+  await chooseTree(activeFolder, '2 changes');
+  await waitTree(activeFolder, 'Main draft');
+  await watch("document.querySelector('.file-row[aria-current=true]')?.textContent.includes('edit.txt')", 'prior file remains selected');
+  await run("[...document.querySelectorAll('.file-row')].find(row => row.textContent.includes('collision.txt')).click()");
+  await watch("!!document.querySelector('#working-result')", 'conflict editor');
+  await run(`(() => {
+    const input = document.querySelector('#working-result');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'unfinished resolution');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await chooseTree(linkedFolder, '1 change');
+  await waitTree(linkedFolder, 'Linked draft');
+  await chooseTree(activeFolder, '2 changes');
+  await waitTree(activeFolder, 'Main draft');
+  await watch("document.querySelector('#working-result')?.value === 'unfinished resolution'", 'conflict draft restored');
+  await chooseTree(linkedFolder, '1 change');
+  await waitTree(linkedFolder, 'Linked draft');
+  writeFileSync(conflictPath, 'external edit');
+  await chooseTree(activeFolder, '2 changes');
+  await waitTree(activeFolder, 'Main draft');
+  await watch("document.querySelector('.conflict-result[role=alert] textarea')?.value === 'unfinished resolution'", 'conflict recovery');
+  assert.equal(await run("document.querySelector('#working-result').value"), 'external edit');
+  assert.ok(inActive('ls-files', '--unmerged').length);
+  await chooseTree(linkedFolder, '1 change');
+  await waitTree(linkedFolder, 'Linked draft');
+  console.log('Worktree trust, counts, switching, scroll, conflict recovery and draft checks passed.');
 
   if (process.env.WARDEN_SMOKE_SCREENSHOT) {
     const image = await window.webContents.capturePage();

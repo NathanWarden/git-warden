@@ -359,3 +359,27 @@ test('reports a missing Git executable', async t => {
   const { root } = await fixture(t);
   await assert.rejects(new Git(join(root, 'missing-git')).open(root), /Choose an installed Git executable/);
 });
+
+test('lists worktrees and isolates staged changes for identical paths', async t => {
+  const { tree, write, command } = await fixture(t);
+  await write('shared.txt', 'base\n');
+  command('add', '.');
+  command('commit', '-m', 'Base');
+  const folder = await mkdtemp(join(tmpdir(), 'warden linked-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  command('worktree', 'add', '-b', 'feature/test', folder);
+  const linked = await new Git().open(folder);
+  assert.deepEqual(await linked.worktrees(), [
+    { path: tree.repo.path, branch: 'main' }, { path: linked.repo.path, branch: 'feature/test' },
+  ]);
+  await write('shared.txt', 'main edit\n');
+  await writeFile(join(folder, 'shared.txt'), 'linked edit\n');
+  await linked.action({ name: 'stage', change: (await linked.status()).changes[0] });
+  await writeFile(join(folder, 'shared.txt'), 'second edit\n');
+  assert.equal(await linked.changeCount(), 1);
+  assert.deepEqual((await linked.status()).changes.map(item => item.area), ['staged', 'unstaged']);
+  assert.equal(command('show', ':shared.txt'), 'base');
+  assert.equal(git(folder, 'show', ':shared.txt'), 'linked edit');
+  git(folder, 'switch', '--detach');
+  assert.match((await tree.worktrees())[1].branch, /^Detached HEAD [a-f0-9]{8}$/);
+});

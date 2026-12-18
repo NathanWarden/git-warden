@@ -82,7 +82,7 @@ export class Git {
     const root = await realpath(line(await this.run(path, ['rev-parse', '--show-toplevel'])));
     const gitPath = await realpath(line(await this.run(root, ['rev-parse', '--absolute-git-dir'])));
     const common = await realpath(line(await this.run(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])));
-    return new Worktree(this, { id: root, path: root, name: basename(root) }, gitPath, common);
+    return new Worktree(this, { id: root, path: root, name: basename(root), common }, gitPath, common);
   }
 }
 
@@ -180,6 +180,21 @@ export class Worktree {
 
   run(args: string[], options?: RunOptions) {
     return this.git.run(this.repo.path, ['--literal-pathspecs', '-c', 'color.ui=false', ...args], options);
+  }
+
+  async worktrees() {
+    const data = await this.run(['worktree', 'list', '--porcelain', '-z']);
+    return data.toString('utf8').split('\0\0').flatMap(record => {
+      const [folder, ...fields] = record.split('\0');
+      if (!folder.startsWith('worktree ') || fields.includes('bare')) return [];
+      const branch = fields.find(field => field.startsWith('branch '))?.slice('branch refs/heads/'.length);
+      const head = fields.find(field => field.startsWith('HEAD '))?.slice(5, 13);
+      return [{ path: resolve(folder.slice(9)), branch: branch ?? 'Detached HEAD ' + (head ?? '') }];
+    });
+  }
+
+  async changeCount() {
+    return new Set((await this.status()).changes.map(change => change.path)).size;
   }
 
   async status() {

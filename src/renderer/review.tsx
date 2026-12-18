@@ -81,13 +81,15 @@ interface ImageResult extends ImageRender {
   changed: number; animated: [boolean, boolean];
 }
 
-function ImageDiff({ diff }: { diff: Diff }) {
+export interface ImageView { zoom?: number; mode: ImageDiffMode; wipe: number; left?: number; top?: number }
+
+function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
   const [result, setResult] = useState<ImageResult>();
   const [error, setError] = useState('');
-  const [zoom, setZoom] = useState<number>();
+  const [zoom, setZoom] = useState(view.zoom);
   const [fit, setFit] = useState(1);
-  const [mode, setMode] = useState<ImageDiffMode>('inversion');
-  const [wipe, setWipe] = useState(50);
+  const [mode, setMode] = useState<ImageDiffMode>(view.mode);
+  const [wipe, setWipe] = useState(view.wipe);
   const [rendered, setRendered] = useState<ImageRender>();
   const selectedMode = useRef<ImageDiffMode>(mode);
   const drawnMode = useRef<ImageDiffMode>(undefined);
@@ -102,8 +104,7 @@ function ImageDiff({ diff }: { diff: Diff }) {
     setResult(undefined);
     setRendered(undefined);
     setError('');
-    setZoom(undefined);
-    setWipe(50);
+
     worker.onmessage = ({ data }: MessageEvent<ImageResult | (ImageRender & { bitmap: ImageBitmap }) | { error: string }>) => {
       if ('error' in data) {
         setError(data.error);
@@ -152,6 +153,13 @@ function ImageDiff({ diff }: { diff: Diff }) {
     observer.observe(node);
     return () => observer.disconnect();
   }, [result]);
+
+  useEffect(() => {
+    Object.assign(view, { zoom, wipe, mode });
+  }, [view, zoom, wipe, mode]);
+  useEffect(() => {
+    if (result) viewports.current.forEach(node => node?.scrollTo(view.left ?? 0, view.top ?? 0));
+  }, [result, view]);
 
   function changeMode(next: ImageDiffMode) {
     if (mode === next) return;
@@ -208,6 +216,8 @@ function ImageDiff({ diff }: { diff: Diff }) {
       {result.frames[index] ? <div ref={node => { viewports.current[index] = node; }} className="image-viewport" tabIndex={0}
         aria-label={title + ' image viewport'} onScroll={event => {
           const { scrollLeft, scrollTop } = event.currentTarget;
+          view.left = scrollLeft;
+          view.top = scrollTop;
           viewports.current.forEach(other => {
             if (other && other !== event.currentTarget && (other.scrollLeft !== scrollLeft || other.scrollTop !== scrollTop)) {
               other.scrollTo(scrollLeft, scrollTop);
@@ -313,11 +323,12 @@ function fileDetails(diff: Diff) {
   return 'Before: ' + description(diff.before) + ' · After: ' + description(diff.after);
 }
 
-export function ReviewPane({ change, diff, error, busy, onAction, fileHistory }: {
+export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, split, setSplit, imageView }: {
+  imageView: ImageView;
+  split: boolean; setSplit: (value: boolean) => void;
   change?: Change; diff?: Diff; error?: string; busy: boolean;
   onAction: (value: Action) => void; fileHistory?: (path: string) => void;
 }) {
-  const [split, setSplit] = useState(false);
   if (!change) return <Empty title="No file selected" detail="Select a changed file to review its diff." />;
   return <>
     <div className="file-header">
@@ -338,21 +349,23 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory }:
       </div>
     </div>
     {error ? <Empty title="Could not load the diff" detail={error} /> : !diff ? <Empty title="Loading diff…" /> :
-      diff.kind === 'image' ? <ImageDiff diff={diff} /> : diff.kind === 'audio' ? <AudioDiff diff={diff} /> : diff.kind === 'text'
+      diff.kind === 'image' ? <ImageDiff diff={diff} view={imageView} /> : diff.kind === 'audio' ? <AudioDiff diff={diff} /> : diff.kind === 'text'
         ? <TextDiff diff={diff} change={change} split={split} action={onAction} busy={busy} />
         : <Empty title={diff.note ?? 'Binary file'} detail={fileDetails(diff)} />}
   </>;
 }
 
-export function ConflictPane({ conflict, change, operation, onAction, busy, error }: {
+export function ConflictPane({ conflict, change, operation, onAction, busy, error, draft, update }: {
+  draft?: { original: Conflict; text: string }; update: (draft?: { original: Conflict; text: string }) => void;
   conflict?: Conflict; change: Change; operation?: Operation; onAction: (value: Action) => void; busy: boolean; error?: string;
 }) {
-  const [edited, setEdited] = useState<string>();
   if (!conflict) return <Empty title={error ? 'Could not load conflict' : 'Loading conflict…'} detail={error} />;
   const text = [conflict.base, conflict.current, conflict.incoming, conflict.result]
     .every(version => version.kind === 'text' || version.kind === 'missing');
   const rebase = operation?.kind === 'rebase';
-  const result = edited ?? conflict.result.text ?? '';
+  const stale = draft && (['base', 'current', 'incoming', 'result'] as const).some(key =>
+    draft.original[key].kind !== conflict[key].kind || draft.original[key].text !== conflict[key].text);
+  const result = (!stale ? draft?.text : undefined) ?? conflict.result.text ?? '';
   return <section className="conflict-pane">
     <div className="file-header">
       <div className="file-heading"><span className="file-symbol"><FileWarning size={19} /></span><div><h2>{filename(change.path)}</h2><p>{change.path}</p></div></div>
@@ -373,9 +386,16 @@ export function ConflictPane({ conflict, change, operation, onAction, busy, erro
         </section>;
       })}
     </div>
+    {stale && <div className="conflict-result" role="alert">
+      This conflict changed while you were editing. Review your saved edits before continuing.
+      <textarea readOnly aria-label="Saved conflict edits" value={draft.text} />
+      {text && <button onClick={() => update({ original: conflict, text: draft.text })}>Restore edits in editor</button>}
+      <button onClick={() => update()}>Discard saved edits</button>
+    </div>}
     {text && <div className="conflict-result"><label htmlFor="working-result">Working result</label>
-      <textarea id="working-result" spellCheck={false} value={result} onChange={event => setEdited(event.target.value)} />
-      <button className="primary" disabled={busy}
+      <textarea id="working-result" spellCheck={false} value={result} readOnly={stale || busy}
+        onChange={event => update({ original: conflict, text: event.target.value })} />
+      <button className="primary" disabled={busy || stale}
         onClick={() => onAction({ name: 'resolve', change, resolution: 'edit', value: result })}>Stage resolved file</button>
     </div>}
   </section>;
