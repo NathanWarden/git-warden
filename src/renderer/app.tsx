@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -14,6 +14,10 @@ import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RepositoryTabs } from './tabs';
+import { closedFind, FindBar, HighlightProvider, Marked } from './find';
+import type { FindState } from './find';
+import { conflictSegments, diffSegments, findMatches } from './search';
+import type { Segment } from './search';
 import type { RepositoryTab } from './tabs';
 import './style.css';
 
@@ -316,13 +320,18 @@ function App() {
   const [body, setBody] = useState('');
   const [amend, setAmend] = useState(false);
   const [query, setQuery] = useState('');
+  const [find, setFind] = useState<FindState>(closedFind);
+  const [findQuery, setFindQuery] = useState('');
+  const [findActive, setFindActive] = useState(0);
+  const findInput = useRef<HTMLInputElement>(null);
+  const findJump = useRef(false);
   const imageViews = useRef(new Map<string, ImageView>());
   const [split, setSplit] = useState(false);
   const identity = repo && JSON.stringify([repo, current?.repository?.identity]);
   const draftKey = identity && 'commit:' + identity;
   const [conflictDrafts, setConflictDrafts] = useState(new Map<string, { original: Conflict; text: string }>());
   const positions = useRef(new Map<string, [number, number]>());
-  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, split, amend, head: snapshot?.head };
+  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, find, split, amend, head: snapshot?.head };
   const views = useRef(new Map<string, typeof view>());
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
@@ -343,6 +352,8 @@ function App() {
     setParent(saved?.parent ?? 0);
     setComparison(saved?.comparison);
     setQuery(saved?.query ?? '');
+    setFind(saved?.find ?? closedFind);
+    setFindQuery(saved?.find?.query ?? '');
     setSplit(saved?.split ?? false);
     setAmend(false);
     setDiff(undefined);
@@ -548,6 +559,49 @@ function App() {
       return next;
     });
   }
+  const messageBody = !comparison && review?.message && review.message !== commit?.subject
+    ? review.message.split('\n').slice(1).join('\n').trim() : '';
+  const historyHeader = mode === 'history' && Boolean(commit || comparison);
+  const shownConflict = change?.area === 'conflict' ? conflict : undefined;
+  const shownDiff = change && change.area !== 'conflict' && !diffError ? diff : undefined;
+  const segments = useMemo(() => {
+    const values: Segment[] = [];
+    if (historyHeader && !comparison && commit) values.push({ id: 'subject', text: commit.subject || '(no subject)' });
+    if (historyHeader && messageBody) values.push({ id: 'message', text: messageBody });
+    if (shownConflict) values.push(...conflictSegments(shownConflict));
+    else if (shownDiff?.kind === 'text') values.push(...diffSegments(shownDiff.hunks));
+    return values;
+  }, [historyHeader, comparison, commit, messageBody, shownConflict, shownDiff]);
+  const findResult = useMemo(() => findMatches(find.open ? segments : [],
+    { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex }), [find.open, segments, findQuery, find.caseSensitive, find.regex]);
+  const findCurrent = findResult.total ? Math.min(findActive, findResult.total - 1) : 0;
+  useEffect(() => {
+    if (find.query === findQuery) return;
+    const timer = setTimeout(() => setFindQuery(find.query), find.query ? 120 : 0);
+    return () => clearTimeout(timer);
+  }, [find.query, findQuery]);
+  useEffect(() => {
+    setFindActive(0);
+    findJump.current = true;
+  }, [find.open, findQuery, find.caseSensitive, find.regex, identity, mode, selectionKey, comparisonKey, commitId]);
+  useEffect(() => {
+    if (!findJump.current || !find.open || !findResult.total) return;
+    const mark = document.querySelector('.review-panel mark.find-current');
+    if (!mark) return;
+    findJump.current = false;
+    mark.scrollIntoView({ block: 'center', inline: 'nearest' });
+  });
+  function stepFind(direction: 1 | -1) {
+    const total = findResult.total;
+    if (!total) return;
+    setFindActive((findCurrent + direction + total) % total);
+    findJump.current = true;
+  }
+  function openFind() {
+    setFind(state => ({ ...state, open: true }));
+    requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
+  }
+
   const scrollTargets = '.sidebar-scroll,.history-list,.text-diff,.conflict-pane,.audio-review,#working-result';
   const scrollKey = (name: string) => JSON.stringify([identity, mode, name,
     name === 'sidebar-scroll' || name === 'history-list' ? null : [selectionKey, comparisonKey]]);
@@ -714,8 +768,16 @@ function App() {
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
       const target = event.target;
-      if (!(event.ctrlKey || event.metaKey) || !(target instanceof HTMLElement)) return;
+      if (!(target instanceof HTMLElement)) return;
       const key = event.key.toLowerCase();
+      const command = event.ctrlKey || event.metaKey;
+      if (active && !creating && !removal && !event.altKey && !target.closest('dialog')) {
+        if (command && !event.shiftKey && key === 'f') { event.preventDefault(); openFind(); return; }
+        if (find.open && (event.key === 'F3' || (command && key === 'g'))) {
+          event.preventDefault(); stepFind(event.shiftKey ? -1 : 1); return;
+        }
+      }
+      if (!command) return;
       if (creating || removal) return;
       if (key === 'o') { event.preventDefault(); open('open'); }
       if (key === 'r') { event.preventDefault(); if (repo) void refresh(repo); }
@@ -964,9 +1026,12 @@ function App() {
                 more={() => setHistoryLimit(limit => Math.min(1000, limit + 150))} />
             </>}
           </aside>
-          <section className="review-panel" aria-label="Repository review">
+          <section className="review-panel" aria-label="Repository review"><HighlightProvider value={{ result: find.open ? findResult : undefined, active: findCurrent }}>
+            {find.open && <FindBar state={find} update={setFind} result={findResult} active={findCurrent} step={stepFind}
+              searchable={segments.length > 0} pending={find.query !== findQuery} input={findInput}
+              close={() => setFind(state => ({ ...state, open: false }))} />}
             {mode === 'history' && (commit || comparison) && <div className="history-header">
-              <div><h2>{comparison ? 'Revision comparison' : commit?.subject || '(no subject)'}</h2>
+              <div><h2>{comparison ? 'Revision comparison' : <Marked id="subject" text={commit?.subject || '(no subject)'} />}</h2>
                 <p>{comparison ? comparison.map(ref => choices([ref])[0].name).join(' → ') : [
                   commit?.id.slice(0, 12), commit?.author,
                   commit && new Date(commit.date).toLocaleString(undefined, {
@@ -984,7 +1049,7 @@ function App() {
                   <button disabled={busy} onClick={() => ask('Create tag', 'tag', [{ label: 'Tag name' }], { secondary: commit.id })}>Tag</button>
                 </>}
               </div>
-              {!comparison && review?.message && review.message !== commit?.subject && <pre className="commit-message">{review.message.split('\n').slice(1).join('\n').trim()}</pre>}
+              {messageBody && <pre className="commit-message"><Marked id="message" text={messageBody} /></pre>}
               {!!changes.length && <select className="history-files" aria-label="Commit changed file" value={selectionKey}
                 onChange={event => setSelected(event.target.value)}>
                 {changes.map(item => <option key={fileKey(item)} value={fileKey(item)}>{item.status} · {item.oldPath ? item.oldPath + ' → ' : ''}{item.path}</option>)}
@@ -996,7 +1061,7 @@ function App() {
                 busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError} /> :
                 <ReviewPane key={imageKey} imageView={imageView} split={split} setSplit={setSplit} change={change} diff={diff} busy={busy} error={diffError}
                   fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
-          </section>
+          </HighlightProvider></section>
         </main>
       </>}
     <footer className="statusbar">

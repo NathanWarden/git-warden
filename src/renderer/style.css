@@ -199,6 +199,13 @@ code, pre { font-family: var(--mono); }
 .commit-message, .history-files { grid-column: 1 / -1; }
 .commit-message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 130px; overflow: auto; color: var(--muted); }
 .segmented { display: flex; }
+.find-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 18px; background: var(--bar); border-bottom: 1px solid var(--line); }
+.find-bar .find-input { flex: 1 1 220px; max-width: 420px; margin: 0; }
+.find-bar input[aria-invalid="true"] { border-color: var(--bad); }
+.find-count { min-width: 92px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.find-error { flex-basis: 100%; color: var(--bad); font-size: 11px; }
+mark.find-match { background: color-mix(in srgb, var(--warn) 32%, transparent); color: inherit; border-radius: 2px; }
+mark.find-current { background: var(--warn); color: var(--primary-ink); outline: 1px solid var(--warn); }
 .segmented button { border-radius: 0; border-right-width: 0; }
 .segmented button:first-child { border-radius: 7px 0 0 7px; }
 .segmented button:last-child { border-radius: 0 7px 7px 0; border-right-width: 1px; }

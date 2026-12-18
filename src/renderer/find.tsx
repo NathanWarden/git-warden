@@ -1,0 +1,68 @@
+import { createContext, useContext } from 'react';
+import type { ReactNode, RefObject } from 'react';
+import { ArrowDown, ArrowUp, CaseSensitive, Regex, Search, X } from 'lucide-react';
+import type { FindOptions, FindResult } from './search';
+import { matchLimit } from './search';
+
+export interface FindState extends FindOptions { open: boolean }
+export const closedFind: FindState = { open: false, query: '', caseSensitive: false, regex: false };
+
+interface Highlights { result?: FindResult; active: number }
+const HighlightContext = createContext<Highlights>({ active: 0 });
+export const HighlightProvider = HighlightContext.Provider;
+
+/** Renders text with the find matches of one segment wrapped in <mark>. */
+export function Marked({ id, text }: { id: string; text: string }) {
+  const { result, active } = useContext(HighlightContext);
+  const matches = result?.segments.get(id);
+  if (!matches) return text;
+  const parts: ReactNode[] = [];
+  let offset = 0;
+  matches.ranges.forEach(([start, end], index) => {
+    if (start > offset) parts.push(text.slice(offset, start));
+    const current = matches.first + index === active;
+    parts.push(<mark key={index} className={current ? 'find-match find-current' : 'find-match'}>{text.slice(start, end)}</mark>);
+    offset = end;
+  });
+  if (offset < text.length) parts.push(text.slice(offset));
+  return parts;
+}
+
+function counter(result: FindResult, active: number, searchable: boolean) {
+  if (!searchable) return 'No searchable text';
+  if (result.error) return 'Invalid pattern';
+  if (!result.total) return 'No results';
+  return (active + 1).toLocaleString() + ' of ' + result.total.toLocaleString() + (result.capped ? '+' : '');
+}
+
+export function FindBar({ state, update, result, active, step, searchable, input, close, pending }: {
+  pending: boolean; state: FindState; update: (next: FindState) => void; result: FindResult; active: number;
+  step: (direction: 1 | -1) => void; searchable: boolean; input: RefObject<HTMLInputElement | null>; close: () => void;
+}) {
+  return <div className="find-bar" role="search" aria-label="Find in diff">
+    <label className="search-box find-input"><Search size={15} />
+      <input ref={input} aria-label="Find in diff" placeholder="Find in diff" value={state.query} spellCheck={false}
+        aria-invalid={result.error ? true : undefined} aria-describedby={result.error ? 'find-error' : undefined}
+        onChange={event => update({ ...state, query: event.target.value })}
+        onKeyDown={event => {
+          if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
+          else if (event.key === 'Escape') { event.preventDefault(); close(); }
+        }} />
+    </label>
+    <div className="segmented">
+      <button className="icon" aria-label="Match case" title="Match case" aria-pressed={state.caseSensitive}
+        onClick={() => update({ ...state, caseSensitive: !state.caseSensitive })}><CaseSensitive size={16} /></button>
+      <button className="icon" aria-label="Use regular expression" title="Use regular expression" aria-pressed={state.regex}
+        onClick={() => update({ ...state, regex: !state.regex })}><Regex size={16} /></button>
+    </div>
+    <span className="find-count" role="status" title={result.capped ? 'Showing the first ' + matchLimit.toLocaleString() + ' matches' : undefined}>
+      {state.query && !pending ? counter(result, active, searchable) : searchable ? '' : 'No searchable text'}
+    </span>
+    <div className="segmented">
+      <button className="icon" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={!result.total} onClick={() => step(-1)}><ArrowUp size={16} /></button>
+      <button className="icon" aria-label="Next match" title="Next match (Enter)" disabled={!result.total} onClick={() => step(1)}><ArrowDown size={16} /></button>
+    </div>
+    <button className="icon" aria-label="Close find" title="Close (Esc)" onClick={close}><X size={16} /></button>
+    {result.error && <p className="find-error" id="find-error" role="alert">{result.error}</p>}
+  </div>;
+}

@@ -3,6 +3,9 @@ import { ChevronsLeftRight, Columns2, File, FileAudio, FileCode2, FileImage, Fil
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 import type { PixelDiffMode } from './image-worker';
+import { Marked } from './find';
+import { conflictId, headerId, hunkRows, rowId } from './search';
+import type { TextRow } from './search';
 
 export function filename(path: string) { return path.split('/').at(-1) ?? path; }
 export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {
@@ -13,20 +16,6 @@ export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {
 }
 export function Empty({ title, detail }: { title: string; detail?: string }) {
   return <div className="empty"><span className="empty-icon"><FileCode2 size={24} /></span><h2>{title}</h2>{detail && <p>{detail}</p>}</div>;
-}
-
-interface TextRow { side: 'added' | 'removed' | 'context' | 'note'; before?: number; after?: number; text: string }
-function rows(hunk: Hunk): TextRow[] {
-  const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(hunk.header);
-  let before = Number(range?.[1]);
-  let after = Number(range?.[2]);
-  return hunk.lines.map(value => {
-    const text = value.slice(1);
-    if (value.startsWith('+')) return { side: 'added', after: after++, text };
-    if (value.startsWith('-')) return { side: 'removed', before: before++, text };
-    if (value.startsWith(' ')) return { side: 'context', before: before++, after: after++, text };
-    return { side: 'note', text: value };
-  });
 }
 
 function pairs(values: TextRow[]) {
@@ -53,20 +42,20 @@ function TextDiff({ diff, split, change, action, busy }: {
   diff: Diff; split: boolean; change: Change; action: (value: Action) => void; busy: boolean;
 }) {
   return diff.hunks.length ? <div className="text-diff">{diff.hunks.map((hunk, index) => {
-    const values = rows(hunk);
+    const values = hunkRows(hunk);
     return <section className="hunk" key={index} aria-label={'Hunk ' + (index + 1)}>
-      <div className="hunk-header"><code>{hunk.header}</code>{diff.token &&
+      <div className="hunk-header"><code><Marked id={headerId(index)} text={hunk.header} /></code>{diff.token &&
         <button className="small" disabled={busy} onClick={() => action({
           name: change.area === 'staged' ? 'unstageHunk' : 'stageHunk', change, token: diff.token, hunk: index,
         })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</div>
       <div className="code-scroll">{split ? <table aria-label="Side-by-side diff" className="split-code"><tbody>
         {pairs(values).map(([left, right], row) => <tr key={row}>{[left, right].map((item, side) =>
           <td className={item?.side ?? 'gap'} key={side}><span className="line-number">{side ? item?.after : item?.before}</span>
-            <span className="marker">{marker(item)}</span><code>{item?.text}</code></td>)}</tr>)}
+            <span className="marker">{marker(item)}</span><code>{item && <Marked id={rowId(index, item.index)} text={item.text} />}</code></td>)}</tr>)}
       </tbody></table> : <table aria-label="Unified diff" className="unified-code"><tbody>
-        {values.map((row, index) => <tr className={row.side} key={index}>
+        {values.map(row => <tr className={row.side} key={row.index}>
           <td className="line-number">{row.before}</td><td className="line-number">{row.after}</td>
-          <td className="marker">{marker(row)}</td><td><code>{row.text}</code></td>
+          <td className="marker">{marker(row)}</td><td><code><Marked id={rowId(index, row.index)} text={row.text} /></code></td>
         </tr>)}
       </tbody></table>}</div>
     </section>;
@@ -380,7 +369,7 @@ export function ConflictPane({ conflict, change, operation, onAction, busy, erro
         const version = conflict[key];
         return <section key={key}>
           <h3>{label}</h3>
-          <pre>{version.kind === 'text' ? version.text : version.kind === 'missing' ? 'File missing' : 'Binary file · ' + version.size.toLocaleString() + ' bytes'}</pre>
+          <pre>{version.kind === 'text' ? <Marked id={conflictId(key)} text={version.text ?? ''} /> : version.kind === 'missing' ? 'File missing' : 'Binary file · ' + version.size.toLocaleString() + ' bytes'}</pre>
           {key !== 'base' && <button disabled={busy} onClick={() => onAction({ name: 'resolve', change, resolution: key })}>
             {version.kind === 'missing' ? 'Use deletion' : 'Use this version'}</button>}
         </section>;

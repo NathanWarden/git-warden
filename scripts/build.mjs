@@ -8,6 +8,7 @@ await Promise.all([
       main: 'src/main/index.ts',
       preload: 'src/main/preload.ts',
       git: 'src/main/git.ts',
+      search: 'src/renderer/search.ts',
     },
     bundle: true,
     platform: 'node',

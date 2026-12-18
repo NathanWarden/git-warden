@@ -346,6 +346,17 @@ async function main() {
   await run(`${beforeAudio}.play()`, true);
   await selectFile('notes.txt');
   await watch("document.body.innerText.includes('Stage hunk')", 'unstaged text diff');
+  await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
+  await watch("document.activeElement === document.querySelector('.find-bar input')", 'find bar opened and focused');
+  await run(`(() => {
+    const input = document.querySelector('.find-bar input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'AFTER');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await watch("document.querySelector('.text-diff mark.find-current')?.textContent === 'after' && /^1 of \\d/.test(document.querySelector('.find-count').textContent)",
+    'find highlights a diff match');
+  await run("document.querySelector('.find-bar input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await watch("!document.querySelector('.find-bar') && !document.querySelector('mark.find-match')", 'find bar closed');
   await run("[...document.querySelectorAll('button')].find(button => button.textContent === 'Stage hunk').click()");
   await watch("document.body.innerText.includes('Commit 2 files')", 'partial staging over IPC');
   assert.match(command('diff', '--cached'), /\+after/);
