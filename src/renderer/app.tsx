@@ -759,7 +759,10 @@ function App() {
             {mode === 'history' && (commit || comparison) && <div className="history-header">
               <div><h2>{comparison ? 'Revision comparison' : commit?.subject || '(no subject)'}</h2>
                 <p>{comparison ? comparison.map(ref => choices([ref])[0].name).join(' → ') : [
-                  commit?.id.slice(0, 12), commit?.author, commit && new Date(commit.date).toLocaleDateString(),
+                  commit?.id.slice(0, 12), commit?.author,
+                  commit && new Date(commit.date).toLocaleString(undefined, {
+                    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
+                  }),
                 ].filter(Boolean).join(' · ')}</p></div>
               <div className="file-actions">
                 {commit && commit.parents.length > 1 && <select aria-label="Merge commit parent" value={parent}
