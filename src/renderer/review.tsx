@@ -145,7 +145,9 @@ function ImageDiff({ diff }: { diff: Diff }) {
     setRendered({ mode: result.mode, inverted: result.inverted });
     const node = viewports.current.find(Boolean);
     if (!node) return;
-    const observer = new ResizeObserver(() => setFit(Math.min(1, (node.clientWidth - 16) / result.width,
+    // Allow half a wipe handle on each side, plus 2px for grid rounding.
+    const handleWidth = parseFloat(getComputedStyle(node).getPropertyValue('--wipe-handle-size'));
+    const observer = new ResizeObserver(() => setFit(Math.min(1, (node.clientWidth - handleWidth - 2) / result.width,
       (node.clientHeight - 16) / result.height)));
     observer.observe(node);
     return () => observer.disconnect();

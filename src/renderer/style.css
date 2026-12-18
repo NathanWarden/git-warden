@@ -204,12 +204,12 @@ code, pre { font-family: var(--mono); }
 .image-panels > section, .audio-panels > section { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--surface); }
 .image-panels header, .audio-panels header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 10px; border-bottom: 1px solid var(--line); }
 .image-panels header span, .audio-panels header span { color: var(--muted); font-size: 11px; }
-.image-viewport { overflow: auto; flex: 1; min-height: 0; background: var(--bg); }
+.image-viewport { --wipe-handle-size: 32px; overflow: auto; flex: 1; min-height: 0; background: var(--bg); }
 .image-missing { flex: 1; display: grid; place-items: center; padding: 7px; background: var(--bg); color: var(--muted); font-size: 16px; }
-.image-stage { width: max-content; height: max-content; min-width: 100%; min-height: 100%; display: grid; justify-items: center; align-items: center; padding: 7px; }
+.image-stage { width: max-content; height: max-content; min-width: 100%; min-height: 100%; display: grid; justify-items: center; align-items: center; padding: 7px calc(var(--wipe-handle-size) / 2); }
 .image-stage canvas { display: block; image-rendering: pixelated; cursor: grab; background: repeating-conic-gradient(var(--raised) 0% 25%, var(--hover) 0% 50%) 0 0 / 16px 16px; }
 .image-stage canvas:active { cursor: grabbing; }
-.image-frame { position: relative; --wipe-handle-size: 32px; }
+.image-frame { position: relative; }
 .image-wipe-control {
   appearance: none; position: absolute; z-index: 1; top: 50%; transform: translateY(-50%);
   /* Extend by one thumb so its center reaches the image edges. */

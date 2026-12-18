@@ -286,6 +286,13 @@ async function main() {
     if (expected) assert.deepEqual(await run(diffPixel(0)), expected, mode);
     if (mode === 'wipe') {
       assert.deepEqual(await run(diffPixel(2)), [235, 215, 175, 255]);
+      // Constrain the viewports so even the four-pixel fixture needs to fit.
+      await run("document.querySelectorAll('.image-viewport').forEach(panel => panel.style.width = '37px')");
+      await watch(`[...document.querySelectorAll('.image-viewport')].every(panel =>
+        panel.querySelector('canvas').getBoundingClientRect().width < 4 && panel.scrollWidth === panel.clientWidth)`,
+        'wipe fits without horizontal scrolling');
+      await run("document.querySelectorAll('.image-viewport').forEach(panel => panel.style.removeProperty('width'))");
+      await watch(`document.querySelector('.image-frame canvas').getBoundingClientRect().width === 4`, 'restored image fit');
       for (let step = 0; step < 10; step++) await run(`document.querySelector('[aria-label="Zoom in"]').click()`);
       await watch(`document.querySelector('canvas[aria-label="Diff image"]').getBoundingClientRect().width === 32`, 'image zoomed for mouse input');
       const { x, y, right } = await run(`(() => {
