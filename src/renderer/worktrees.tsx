@@ -141,7 +141,7 @@ export function CreateWorktree({ active, entries, cancel, submit, busy, error }:
       {existing ? available.length ? <label>Local branch<select value={local} onChange={event => setLocal(event.target.value)}>
         {available.map(ref => <option key={ref}>{ref}</option>)}</select></label> :
         <p>No local branches are available. Create a new branch instead.</p> : <>
-        <label>Branch name<input autoFocus required placeholder="feature/login" value={name} onChange={event => setName(event.target.value)} /></label>
+        <label>Branch name<input autoFocus required placeholder="feature/new" value={name} onChange={event => setName(event.target.value)} /></label>
         <label>Start from<select value={start} onChange={event => setStart(event.target.value)}>
           <option value="HEAD">Current commit · {active.branch}</option>
           {active.refs.map(ref => <option value={ref} key={ref}>{ref.replace(/^refs\/(heads|remotes|tags)\//, '')}</option>)}
