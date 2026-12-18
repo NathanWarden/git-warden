@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, Comparison, Confirmation, Settings, Theme, Workspace, WorktreeEntry } from '../shared';
+import type { Action, Change, Comparison, Confirmation, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -272,6 +272,24 @@ async function listWorktrees(tree: Worktree): Promise<WorktreeEntry[]> {
   }));
 }
 
+async function withRepositoryLock<T>(tree: Worktree, operation: () => Promise<T>) {
+  const prior = locks.get(tree.common);
+  const task = (prior?.catch(() => {}) ?? Promise.resolve()).then(operation);
+  locks.set(tree.common, task);
+  try { return await task; }
+  finally {
+    if (locks.get(tree.common) === task) locks.delete(tree.common);
+    send('refresh', tree.repo.id);
+  }
+}
+
+async function trustedIdentity(path: string) {
+  if (!isAbsolute(path) || await realpath(path) !== path) throw new Error('The worktree folder changed.');
+  const trusted = await findTrustedRepository(path);
+  if (trusted?.path !== path) throw new Error('Open and trust this worktree before removing it.');
+  return trusted.identity;
+}
+
 function installRoutes() {
   route('settings', () => settings);
   route('workspace', () => settings.workspace);
@@ -305,6 +323,41 @@ function installRoutes() {
   route('open', (path: string, mode: 'open' | 'init' | 'clone', source?: string) => openRepository(path, mode, source));
   route('close', closeRepository);
   route('worktrees', (id: string) => listWorktrees(lookup(id)));
+  route('createWorktree', (id: string, input: NewWorktree) => {
+    const tree = lookup(id);
+    return withRepositoryLock(tree, async () => {
+      const path = await tree.createWorktree(input);
+      try {
+        const identity = await repositoryIdentity(path);
+        const created = await git().open(path);
+        if (!identity || created.repo.path !== path || created.common !== tree.common ||
+            !(await tree.worktrees()).some(item => item.path === path && item.branch === input.branch)) {
+          throw new Error('Could not verify the new worktree.');
+        }
+        writeSettings({ ...settings, trustedRepositories: { ...settings.trustedRepositories, [path]: identity } });
+      } catch (error) {
+        throw new Error('Worktree created at ' + path + '. Open it from the dropdown to verify trust. ' + (error as Error).message);
+      }
+      return path;
+    });
+  });
+  route('inspectRemoval', async (id: string, path: string) => {
+    const tree = lookup(id);
+    return tree.inspectRemoval(path, await trustedIdentity(path));
+  });
+  route('removeWorktree', (id: string, preview: Removal, deleteBranch: boolean) => {
+    const tree = lookup(id);
+    return withRepositoryLock(tree, async () => {
+      const identity = await trustedIdentity(preview.path);
+      if (identity !== preview.identity || repos.has(preview.path)) throw new Error('Switch away from the worktree and review it again.');
+      const warning = await tree.removeWorktree(preview, identity, deleteBranch === true);
+      const trustedRepositories = { ...settings.trustedRepositories };
+      delete trustedRepositories[preview.path];
+      try { writeSettings({ ...settings, trustedRepositories, recent: settings.recent.filter(path => path !== preview.path) }); }
+      catch { return [warning, 'Worktree removed, but its saved settings could not be cleared.'].filter(Boolean).join(' '); }
+      return warning;
+    });
+  });
   route('changeCount', async (id: string, path: string) => {
     const source = lookup(id);
     if (await realpath(path) !== path || (await findTrustedRepository(path))?.path !== path) {
@@ -358,15 +411,7 @@ function installRoutes() {
       'Git will attempt to restore the state from before the operation. Conflict edits may be lost.', 'Abort operation'))) return;
     if (action.name === 'stashDrop' && !(await confirm('Drop this stash?', action.value ?? '', 'Drop stash'))) return;
     if (action.name === 'amend' && !(await confirm('Amend the latest commit?', 'This replaces the current commit.', 'Amend commit'))) return false;
-    const prior = locks.get(tree.common);
-    const task = (prior?.catch(() => {}) ?? Promise.resolve()).then(() =>
-      tree.action(action, message => send('progress', { repo: id, message })));
-    locks.set(tree.common, task);
-    try { await task; }
-    finally {
-      if (locks.get(tree.common) === task) locks.delete(tree.common);
-      send('refresh', id);
-    }
+    await withRepositoryLock(tree, () => tree.action(action, message => send('progress', { repo: id, message })));
   });
 }
 

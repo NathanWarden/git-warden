@@ -369,7 +369,7 @@ test('lists worktrees and isolates staged changes for identical paths', async t 
   t.after(() => rm(folder, { recursive: true, force: true }));
   command('worktree', 'add', '-b', 'feature/test', folder);
   const linked = await new Git().open(folder);
-  assert.deepEqual(await linked.worktrees(), [
+  assert.deepEqual((await linked.worktrees()).map(({ path, branch }) => ({ path, branch })), [
     { path: tree.repo.path, branch: 'main' }, { path: linked.repo.path, branch: 'feature/test' },
   ]);
   await write('shared.txt', 'main edit\n');
@@ -382,4 +382,44 @@ test('lists worktrees and isolates staged changes for identical paths', async t 
   assert.equal(git(folder, 'show', ':shared.txt'), 'linked edit');
   git(folder, 'switch', '--detach');
   assert.match((await tree.worktrees())[1].branch, /^Detached HEAD [a-f0-9]{8}$/);
+});
+
+test('creates and removes worktrees safely and only deletes merged branches on request', async t => {
+  const { tree, command, write } = await fixture(t);
+  await write('.gitignore', '.env\n');
+  command('add', '.');
+  command('commit', '-m', 'Start');
+  const base = await mkdtemp(join(tmpdir(), 'warden worktrees-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const folder = join(base, 'new tree');
+  const path = await tree.createWorktree({ path: folder, branch: 'feature/new', start: 'HEAD' });
+  const inspect = () => tree.inspectRemoval(path, 'identity');
+  assert.equal((await inspect()).merged, true);
+  await assert.rejects(tree.inspectRemoval(tree.repo.path, 'identity'), /unlocked linked/);
+  await assert.rejects(tree.createWorktree({ path: join(base, 'duplicate'), branch: 'feature/new' }), /already open/);
+  const clean = await inspect();
+  command('worktree', 'lock', path);
+  await assert.rejects(tree.removeWorktree(clean, 'identity', false), /unlocked linked/);
+  command('worktree', 'unlock', path);
+  await writeFile(join(path, '.env'), 'local');
+  await assert.rejects(tree.removeWorktree(clean, 'identity', false), /changed/);
+  const ignored = await inspect();
+  assert.deepEqual(ignored.ignored, ['.env']);
+  await tree.removeWorktree(ignored, 'identity', false);
+  assert.equal(command('branch', '--list', 'feature/new'), 'feature/new');
+  await tree.createWorktree({ path, branch: 'feature/new' });
+  await tree.removeWorktree(await inspect(), 'identity', true);
+  assert.equal(command('branch', '--list', 'feature/new'), '');
+  await tree.createWorktree({ path, branch: 'other', start: 'refs/heads/main' });
+  const before = await inspect();
+  await writeFile(join(path, 'new.txt'), 'keep');
+  await assert.rejects(tree.removeWorktree(before, 'identity', false), /commit, stash/);
+  git(path, 'add', '.');
+  await assert.rejects(inspect(), /commit, stash/);
+  git(path, 'commit', '-m', 'Work');
+  const unmerged = await inspect();
+  assert.equal(unmerged.merged, false);
+  await assert.rejects(tree.removeWorktree(unmerged, 'identity', true), /changed/);
+  await tree.removeWorktree(unmerged, 'identity', false);
+  assert.equal(command('branch', '--list', 'other'), 'other');
 });

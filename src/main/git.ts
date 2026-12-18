@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
   Action, Change, Commit, Comparison, Conflict, Diff, Hunk, Operation, Remote, Repository,
-  Review, Snapshot, Version,
+  Review, Snapshot, Version, NewWorktree, Removal,
 } from '../shared';
 import { audioMime } from '../shared';
 
@@ -184,13 +184,89 @@ export class Worktree {
 
   async worktrees() {
     const data = await this.run(['worktree', 'list', '--porcelain', '-z']);
-    return data.toString('utf8').split('\0\0').flatMap(record => {
+    return data.toString('utf8').split('\0\0').flatMap((record, index) => {
       const [folder, ...fields] = record.split('\0');
       if (!folder.startsWith('worktree ') || fields.includes('bare')) return [];
       const branch = fields.find(field => field.startsWith('branch '))?.slice('branch refs/heads/'.length);
-      const head = fields.find(field => field.startsWith('HEAD '))?.slice(5, 13);
-      return [{ path: resolve(folder.slice(9)), branch: branch ?? 'Detached HEAD ' + (head ?? '') }];
+      const head = fields.find(field => field.startsWith('HEAD '))?.slice(5);
+      return [{ path: resolve(folder.slice(9)), branch: branch ?? 'Detached HEAD ' + (head?.slice(0, 8) ?? ''), head,
+        main: index === 0, locked: fields.some(field => field === 'locked' || field.startsWith('locked ')), detached: !branch }];
     });
+  }
+
+  async createWorktree({ path, branch, start }: NewWorktree) {
+    if (!isAbsolute(path) || path.includes('\0')) throw new Error('Choose an absolute worktree folder.');
+    const target = resolve(path);
+    const parent = await realpath(resolve(target, '..'));
+    const folder = join(parent, basename(target));
+    const entries = await this.worktrees();
+    if (entries.some(entry => entry.path === folder) || folder === this.common || folder.startsWith(this.common + sep)) {
+      throw new Error('Choose a different folder outside the Git directory and existing worktree roots.');
+    }
+    const stats = await lstat(folder).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (stats && (!stats.isDirectory() || (await readdir(folder)).length)) throw new Error('Choose a new or empty folder.');
+    const name = argument(branch);
+    if (line(await this.run(['check-ref-format', '--branch', name])) !== name) throw new Error('Enter a literal branch name.');
+    if (entries.some(entry => entry.branch === name)) throw new Error('This branch is already open in a worktree.');
+    if (start !== undefined) {
+      const commit = await this.resolveRef(argument(start));
+      await this.run(['worktree', 'add', '-b', name, '--', folder, commit]);
+    } else {
+      await this.run(['show-ref', '--verify', '--quiet', 'refs/heads/' + name]);
+      await this.run(['worktree', 'add', '--', folder, name]);
+    }
+    return realpath(folder);
+  }
+
+  private async mergedInto(branch: string, head: string, main?: string) {
+    if (!main) return false;
+    const ref = 'refs/heads/' + branch;
+    return (await this.resolveRef(ref)) === head &&
+      line(await this.run(['merge-base', head, main], { allowed: [1] })) === head;
+  }
+
+  async inspectRemoval(path: string, identity: string): Promise<Removal> {
+    const entries = await this.worktrees();
+    const entry = entries.find(item => item.path === path);
+    if (!entry || entry.main || entry.locked || entries.some(item => item.path.startsWith(path + sep))) {
+      throw new Error('Only unlocked linked worktrees without nested worktrees can be removed.');
+    }
+    const target = await this.git.open(path);
+    if (target.repo.path !== path || target.common !== this.common || target.gitPath === this.common) {
+      throw new Error('The worktree no longer belongs to this repository.');
+    }
+    const data = await target.run(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all',
+      '--ignored=matching', '--ignore-submodules=none'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+    const status = parseStatus(data);
+    if (status.changes.length || await target.operation()) {
+      throw new Error('Finish any Git operation and commit, stash or discard all changes before removing this worktree.');
+    }
+    const main = entries.find(item => item.main);
+    const mainPath = main?.path;
+    const mainHead = main?.head && !/^0+$/.test(main.head) ? main.head : undefined;
+    const merged = !!status.head && !entry.detached && await this.mergedInto(entry.branch, status.head, mainHead);
+    return { path, identity, branch: entry.branch, detached: entry.detached, mainPath, head: status.head, merged,
+      ignored: nul(data).filter(item => item.startsWith('! ')).map(item => item.slice(2)),
+      fingerprint: createHash('sha256').update(data).update(target.gitPath).digest('hex') };
+  }
+
+  async removeWorktree(preview: Removal, identity: string, deleteBranch: boolean) {
+    const current = await this.inspectRemoval(preview.path, identity);
+    if (current.path === this.repo.path || current.identity !== preview.identity || current.branch !== preview.branch ||
+        current.fingerprint !== preview.fingerprint || (deleteBranch && !current.merged)) {
+      throw new Error('The worktree or its branch changed. Review the removal again.');
+    }
+    await this.run(['worktree', 'remove', '--', current.path]);
+    if (deleteBranch) {
+      try {
+        if (await this.resolveRef('refs/heads/' + current.branch) !== current.head) throw new Error('The branch changed.');
+        await this.run(['branch', '-d', '--', current.branch]);
+      } catch (error) {
+        return 'Worktree removed. Branch ' + current.branch + ' was kept. ' + (error as Error).message;
+      }
+    }
   }
 
   async changeCount() {

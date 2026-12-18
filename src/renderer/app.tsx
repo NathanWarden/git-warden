@@ -8,11 +8,11 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden,
+  Action, ActionName, Change, Commit, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
-import { WorktreeMenu } from './worktrees';
+import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RepositoryTabs } from './tabs';
 import type { RepositoryTab } from './tabs';
 import './style.css';
@@ -304,6 +304,9 @@ function App() {
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const [form, setForm] = useState<Form>();
+  const [creating, setCreating] = useState<WorktreeEntry[]>();
+  const [creationError, setCreationError] = useState('');
+  const [removal, setRemoval] = useState<{ preview: Removal; drafts: string[] }>();
   const [showSettings, setShowSettings] = useState(false);
   const [showRemotes, setShowRemotes] = useState(false);
   const [showStashes, setShowStashes] = useState(false);
@@ -488,7 +491,7 @@ function App() {
   const changeSignature = JSON.stringify(change);
   const comparisonKey = JSON.stringify(review?.comparison);
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
-    !busy && !form && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
+    !busy && !creating && !removal && !form && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
   useEffect(() => {
     if (!repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
@@ -606,25 +609,89 @@ function App() {
       const selected = tab.repository?.path ?? tab.selectedPath;
       return selected && selected !== tab.path ? [[tab.path, selected]] : [];
     }));
-    void api.saveWorkspace({ paths: next.tabs.map(tab => tab.path), activePath: next.activePath, worktrees })
-      .catch(failure => setError(message(failure)));
+    return api.saveWorkspace({ paths: next.tabs.map(tab => tab.path), activePath: next.activePath, worktrees })
+      .then(() => true, failure => { setError(message(failure)); return false; });
   }
 
-  function switchWorktree(path: string) {
+  async function activateWorktree(path: string) {
     if (!repo || !current) return;
+    const opened = await api.switchWorktree(repo, path);
+    if (!opened) return;
+    try {
+      pendingSnapshot.current = await api.snapshot(opened.id);
+    } catch (failure) {
+      await api.close(opened.id);
+      throw failure;
+    }
+    const latest = sessionRef.current;
+    const tabs = latest.tabs.map(tab => tab.path === current.path ? { ...tab, repository: opened } : tab);
+    const saved = await saveSession({ ...latest, tabs });
+    await api.close(repo);
+    if (!saved) throw new Error('Switched folders but could not save the workspace.');
+    return opened;
+  }
+
+  function createWorktree(input: NewWorktree, switchAfter: boolean) {
+    if (!repo) return;
     void guarded(async () => {
-      const opened = await api.switchWorktree(repo, path);
-      if (!opened) return;
+      let path: string;
       try {
-        pendingSnapshot.current = await api.snapshot(opened.id);
+        path = await api.createWorktree(repo, input);
       } catch (failure) {
-        await api.close(opened.id);
-        throw failure;
+        setCreationError(message(failure));
+        return;
       }
-      const latest = sessionRef.current;
-      const tabs = latest.tabs.map(tab => tab.path === current.path ? { ...tab, repository: opened } : tab);
-      saveSession({ ...latest, tabs });
-      await api.close(repo);
+      setCreating(undefined);
+      if (switchAfter) {
+        try {
+          if (!await activateWorktree(path)) throw new Error('Opening was canceled.');
+        } catch (failure) {
+          throw new Error('Worktree created at ' + path + '. Open it from the dropdown. ' + message(failure));
+        }
+      } else await refresh(repo);
+    });
+  }
+
+  function inspectRemoval(path: string) {
+    if (!repo) return;
+    void guarded(async () => {
+      const preview = await api.inspectRemoval(repo, path);
+      if (path === repo && !preview.mainPath) throw new Error('Switch to another worktree first. No main worktree is available.');
+      const owner = JSON.stringify([path, preview.identity]);
+      const drafts = [];
+      if (localStorage.getItem('commit:' + owner)) drafts.push('an unfinished commit message');
+      if ([...conflictDrafts.keys()].some(key => JSON.parse(key)[0] === owner)) drafts.push('unfinished conflict edits');
+      setRemoval({ preview, drafts });
+    });
+  }
+
+  function removeWorktree(deleteBranch: boolean) {
+    if (!removal || !current?.repository) return;
+    const { preview } = removal;
+    const original = current.repository;
+    setRemoval(undefined);
+    void guarded(async () => {
+      const survivor = preview.path === original.path ? await activateWorktree(preview.mainPath!) : original;
+      if (!survivor) return;
+      // Restoring a tab begins at its original path, even after switching to a different folder.
+      if (current.path === preview.path) {
+        const latest = sessionRef.current;
+        const tabs = latest.tabs.map(tab => tab.path === preview.path
+          ? { repository: survivor, path: survivor.path, name: survivor.name } : tab);
+        if (!await saveSession({ tabs, activePath: survivor.path })) return;
+      }
+      const warning = await api.removeWorktree(survivor.id, preview, deleteBranch);
+      const owner = JSON.stringify([preview.path, preview.identity]);
+      views.current.delete(owner);
+      for (const cache of [positions.current, imageViews.current]) {
+        for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
+      }
+      setConflictDrafts(previous => new Map([...previous].filter(([key]) => JSON.parse(key)[0] !== owner)));
+      forgetCount(original.common, preview.path);
+      localStorage.removeItem('commit:' + owner);
+      setSettings(await api.settings());
+      await refresh(survivor.id);
+      if (warning) setError(warning);
     });
   }
 
@@ -649,6 +716,7 @@ function App() {
       const target = event.target;
       if (!(event.ctrlKey || event.metaKey) || !(target instanceof HTMLElement)) return;
       const key = event.key.toLowerCase();
+      if (creating || removal) return;
       if (key === 'o') { event.preventDefault(); open('open'); }
       if (key === 'r') { event.preventDefault(); if (repo) void refresh(repo); }
       if (!fileActionsAvailable || event.defaultPrevented || event.repeat || event.altKey || event.shiftKey ||
@@ -810,7 +878,10 @@ function App() {
       </section> :
       !active ? <Empty title="Loading repository…" detail={current.path} /> : <>
         <div className="repo-toolbar">
-          <WorktreeMenu key={repo} active={active} name={current.name} busy={busy} choose={switchWorktree} />
+          <WorktreeMenu key={repo} active={active} name={current.name} busy={busy}
+            choose={path => void guarded(async () => { await activateWorktree(path); })}
+            create={entries => { setCreationError(''); setCreating(entries); void refresh(active.repo.id); }}
+            remove={inspectRemoval} />
           <details className="menu">
             <summary><GitBranch size={16} />{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}<ChevronDown size={14} /></summary>
             <div className="popover" onClick={event => { if ((event.target as HTMLElement).closest('button')) event.currentTarget.parentElement?.removeAttribute('open'); }}>
@@ -933,6 +1004,14 @@ function App() {
       <span className="live-status" role="status">{busy ? progress || 'Running Git…' : active ? 'Ready' : ''}</span>
       {active && <button className="icon" aria-label="Refresh repository" title="Refresh repository" onClick={() => repo && void refresh(repo)}><RefreshCw size={14} /></button>}
     </footer>
+    {creating && active && <Modal title="Create worktree" onCancel={() => { if (!busy) setCreating(undefined); }}>
+      <CreateWorktree active={active} entries={creating} busy={busy} error={creationError}
+        submit={createWorktree} cancel={() => setCreating(undefined)} />
+    </Modal>}
+    {removal && repo && <Modal title="Remove worktree" onCancel={() => setRemoval(undefined)}>
+      <RemoveWorktree preview={removal.preview} drafts={removal.drafts} current={repo}
+        submit={removeWorktree} cancel={() => setRemoval(undefined)} />
+    </Modal>}
     {form && <FormModal form={form} close={() => setForm(undefined)} />}
     {showSettings && <Modal title="Settings" onCancel={() => setShowSettings(false)}>
       <label>Theme <select value={settings.theme} onChange={event => {

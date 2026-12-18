@@ -2,7 +2,14 @@ export type Theme = 'dark' | 'light' | 'system';
 export type Area = 'unstaged' | 'staged' | 'untracked' | 'conflict' | 'history';
 export interface Change { path: string; oldPath?: string; status: string; area: Area }
 export interface Repository { id: string; path: string; name: string; common: string; identity?: string }
-export interface WorktreeEntry { path: string; branch: string; state?: 'missing' | 'untrusted' }
+export interface WorktreeEntry {
+  path: string; branch: string; main: boolean; locked: boolean; detached: boolean; state?: 'missing' | 'untrusted';
+}
+export interface NewWorktree { path: string; branch: string; start?: string }
+export interface Removal {
+  path: string; identity: string; branch: string; mainPath?: string; head?: string;
+  ignored: string[]; fingerprint: string; merged: boolean; detached: boolean;
+}
 export interface Remote { name: string; fetch: string; push: string }
 export interface Operation { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; canSkip: boolean }
 export interface Snapshot {
@@ -64,6 +71,9 @@ export interface Warden {
   open(path: string, mode: 'open' | 'init' | 'clone', source?: string): Promise<Repository | undefined>;
   close(repo: string): Promise<void>;
   worktrees(repo: string): Promise<WorktreeEntry[]>;
+  createWorktree(repo: string, input: NewWorktree): Promise<string>;
+  inspectRemoval(repo: string, path: string): Promise<Removal>;
+  removeWorktree(repo: string, preview: Removal, deleteBranch: boolean): Promise<string | undefined>;
   changeCount(repo: string, path: string): Promise<number>;
   switchWorktree(repo: string, path: string): Promise<Repository | undefined>;
   snapshot(repo: string): Promise<Snapshot>;

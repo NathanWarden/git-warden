@@ -98,8 +98,8 @@ code, pre { font-family: var(--mono); }
 .worktrees summary small { text-align: left; }
 .worktrees[open] summary { background: var(--hover); }
 .worktrees .popover { width: min(440px, 84vw); max-height: 60vh; overflow: auto; }
-.worktrees .popover > strong, .worktrees .popover p { display: block; margin: 7px 10px; color: var(--muted); overflow-wrap: anywhere; }
-.worktrees .popover button { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 9px; text-align: left; padding: 9px; }
+.worktrees .popover header, .worktrees .popover p { display: block; margin: 7px 10px; color: var(--muted); overflow-wrap: anywhere; }
+.worktrees .popover .tree-choice { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 9px; text-align: left; padding: 9px; }
 .worktrees button[aria-current=true] { color: var(--accent); background: var(--accent-bg); }
 .worktrees button strong, .worktrees button small { display: block; overflow: hidden; text-overflow: ellipsis; }
 .worktrees button small { margin-top: 3px; color: var(--muted); text-align: left; }
@@ -114,6 +114,20 @@ code, pre { font-family: var(--mono); }
 .menu summary::-webkit-details-marker { display: none; }
 .popover { position: absolute; z-index: 4; top: calc(100% + 8px); min-width: 224px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 5px; box-shadow: 0 8px 30px var(--shadow); }
 .popover button { display: flex; width: 100%; justify-content: flex-start; border: 0; background: transparent; }
+.worktrees .popover header { display: flex; justify-content: space-between; align-items: center; }
+.worktrees header button { width: auto; color: var(--accent); }
+.tree-item { display: grid; grid-template-columns: minmax(0, 1fr) 34px; gap: 3px; align-items: center; }
+.tree-actions { grid-column: 1 / -1; padding: 4px 8px; background: var(--bar); border-radius: 6px; }
+.tree-actions small { display: block; margin: 4px 10px; color: var(--muted); }
+.tree-form { padding: 0; margin: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
+.tree-folder { display: flex; gap: 8px; margin-bottom: 6px; }
+.tree-folder input { flex: 1; min-width: 0; }
+.tree-form [role=alert] { color: var(--warn); white-space: pre-wrap; }
+.tree-form p { margin: 10px 0; }
+.tree-form code { display: block; padding: 10px; border-radius: 6px; background: var(--bg); }
+.tree-form .check { color: var(--text); }
+.tree-form pre { max-height: 110px; overflow: auto; }
+.tree-form small { color: var(--muted); }
 .popover hr { border: 0; border-top: 1px solid var(--line); margin: 3px; }
 .error-bar, .operation-bar { background: color-mix(in srgb, var(--warn) 8%, var(--bar)); color: var(--warn); }
 .error-bar { padding: 6px 18px; display: flex; align-items: center; gap: 10px; flex: none; border-bottom: 1px solid var(--line); }

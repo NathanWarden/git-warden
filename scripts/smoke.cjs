@@ -560,6 +560,74 @@ async function main() {
   const waitTree = (folder, draft) => watch(`document.querySelector('.branch-context small')?.textContent === ${JSON.stringify(folder)}
     && document.querySelector('#commit-summary')?.value === ${JSON.stringify(draft)}
     && !document.querySelector('.new-tab').disabled`, 'selected worktree ' + folder);
+  const generated = activeFolder + '-feature-generated';
+  const createDialog = "document.querySelector('dialog[aria-label=\"Create worktree\"]')";
+  const removeDialog = "document.querySelector('dialog[aria-label=\"Remove worktree\"]')";
+  const openCreate = async () => {
+    await run("document.querySelector('.branch-context').click()");
+    await watch("!!document.querySelector('.worktrees header button:enabled')", 'create available');
+    await run("document.querySelector('.worktrees header button').click()");
+    await watch(`!!${createDialog}?.open`, 'create dialog');
+  };
+  const openRemoval = async () => {
+    await run("document.querySelector('.branch-context').click()");
+    const actions = "document.querySelector('.tree-more[aria-label=\"Actions for feature/generated\"]')";
+    await watch(`!!${actions}`, 'linked worktree actions');
+    await run(`${actions}.click()`);
+    await watch("!!document.querySelector('.tree-actions button:enabled')", 'remove enabled');
+    await run("document.querySelector('.tree-actions button').click()");
+    await watch(`!!${removeDialog}?.open`, 'removal dialog');
+  };
+  await watch("!!document.querySelector('.repo-toolbar') && document.querySelector('.statusbar').textContent.includes('Ready')", 'ready');
+  await openCreate();
+  await run(`(() => {
+    const field = ${createDialog}.querySelector('input[placeholder]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'feature/generated');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await watch(`document.querySelector('#tree-folder').value === ${JSON.stringify(generated)}`, 'suggested sibling folder');
+  await run(`${createDialog}.querySelector('.primary').click()`);
+  await waitTree(generated, '');
+  // Reopen from the linked folder so removing it must also repair the saved tab path.
+  await run(`${tabButton(activeName)}.closest('.repo-tab').querySelector('.close-tab').click()`);
+  selectedDirectory = generated;
+  await run("document.querySelector('.new-tab').click()");
+  await waitTree(generated, '');
+  assert.equal((await run('window.warden.workspace()')).activePath, generated);
+  await setDraft('Draft to remove');
+  writeFileSync(join(generated, '.gitignore'), '.env\n');
+  inActive('config', 'user.name', 'Test');
+  inActive('config', 'user.email', 'test@example.org');
+  execFileSync('git', ['-C', generated, 'add', '.gitignore']);
+  execFileSync('git', ['-C', generated, 'commit', '-m', 'Ignore local files'], { stdio: 'pipe' });
+  writeFileSync(join(generated, '.env'), 'local');
+  await openRemoval();
+  assert.ok(await run(`${removeDialog}.textContent.includes('unfinished commit') && ${removeDialog}.textContent.includes('.env')`));
+  assert.ok(await run(`${removeDialog}.querySelector('.danger').disabled`));
+  await run(`${removeDialog}.querySelector('.modal-actions button').click()`);
+  await waitTree(generated, 'Draft to remove');
+  await openRemoval();
+  await run(`${removeDialog}.querySelector('input[type=checkbox]').click()`);
+  await run(`${removeDialog}.querySelector('.danger').click()`);
+  await waitTree(activeFolder, '');
+  assert.equal((await run('window.warden.workspace()')).activePath, activeFolder);
+  assert.equal(inActive('branch', '--list', 'feature/generated').toString().trim(), 'feature/generated');
+  assert.equal(await run("JSON.stringify(localStorage).includes('Draft to remove')"), false);
+  inActive('merge', '--ff-only', 'feature/generated');
+  await watch("!!document.querySelector('.repo-toolbar')", 'main after merge');
+  await openCreate();
+  await run(`${createDialog}.querySelector('.segmented button:last-child').click()`);
+  await watch(`${createDialog}.querySelector('select')?.value === 'feature/generated'`, 'available branch');
+  await run(`${createDialog}.querySelector('input[type=checkbox]').click()`);
+  await run(`${createDialog}.querySelector('.primary').click()`);
+  await watch(`!${createDialog}`, 'created without switching');
+  await waitTree(activeFolder, '');
+  await openRemoval();
+  await run(`${removeDialog}.querySelector('input[type=checkbox]').click()`);
+  await run(`${removeDialog}.querySelector('.danger').click()`);
+  await waitTree(activeFolder, '');
+  assert.equal(inActive('branch', '--list', 'feature/generated').toString().trim(), '');
+  console.log('Worktree creation, cancellation, ignored files, draft cleanup and branch deletion passed.');
   await setDraft('Main draft');
   await chooseTree(linkedFolder, 'Trust required');
   await waitForConfirmation('Trust this repository?');
