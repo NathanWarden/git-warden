@@ -73,3 +73,19 @@ test('conflict segments include text sides only', () => {
   const values = conflictSegments({ base: text('base'), current: { kind: 'missing', size: 0 }, incoming: text('theirs'), result: text('result') });
   assert.deepEqual(values, [{ id: 'conflict:base', text: 'base' }, { id: 'conflict:incoming', text: 'theirs' }]);
 });
+
+test('multi-file patches split by file with quoted, renamed and deleted paths', () => {
+  const { patchFiles, unquotePath } = require('../dist/git.cjs');
+  assert.equal(unquotePath('"new \\303\\274 \\"q\\"\\ttab.txt"'), 'new ü "q"\ttab.txt');
+  assert.equal(unquotePath('plain.txt'), 'plain.txt');
+  const patch = [
+    'diff --git a/a.txt b/a.txt', 'index 1..2 100644', '--- a/a.txt', '+++ b/a.txt', '@@ -1 +1 @@', '-old', '+--- new', '+++ odd',
+    'diff --git a/gone.txt b/gone.txt', 'deleted file mode 100644', '--- a/gone.txt', '+++ /dev/null', '@@ -1 +0,0 @@', '-bye',
+    'diff --git a/with space.txt b/with space.txt', '--- a/with space.txt\t', '+++ b/with space.txt\t', '@@ -1 +1 @@', ' same',
+    'diff --git a/pic.png b/pic.png', 'Binary files a/pic.png and b/pic.png differ',
+    'diff --git "a/\\303\\274.txt" "b/\\303\\274.txt"', '--- "a/\\303\\274.txt"', '+++ "b/\\303\\274.txt"', '@@ -1 +1 @@', '+x', '',
+  ].join('\n');
+  const files = patchFiles(patch);
+  assert.deepEqual(files.map(file => file.path), ['a.txt', 'gone.txt', 'with space.txt', 'ü.txt']);
+  assert.deepEqual(files[0].hunks[0].lines, ['-old', '+--- new', '+++ odd']);
+});

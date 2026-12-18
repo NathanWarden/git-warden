@@ -27,6 +27,7 @@ const api: Warden = {
   diff: (...args) => ipcRenderer.invoke('diff', ...args),
   history: (...args) => ipcRenderer.invoke('history', ...args),
   review: (...args) => ipcRenderer.invoke('review', ...args),
+  searchChanges: (...args) => ipcRenderer.invoke('searchChanges', ...args),
   conflict: (...args) => ipcRenderer.invoke('conflict', ...args),
   action: (...args) => ipcRenderer.invoke('action', ...args),
   credential: (...args) => ipcRenderer.invoke('credential', ...args),

@@ -25,6 +25,8 @@ export interface Commit {
 export interface Comparison { base?: string; target: string }
 export interface Review { comparison: Comparison; changes: Change[]; message?: string }
 export interface Hunk { header: string; lines: string[] }
+export interface FindOptions { query: string; caseSensitive: boolean; regex: boolean }
+export interface FileMatch { area: Area; path: string }
 export interface AudioVersion { kind: 'audio'; size: number; bytes: Uint8Array<ArrayBuffer>; mime: string; hash: string; text?: undefined }
 export type Version = AudioVersion | {
   kind: 'missing' | 'text' | 'image' | 'binary' | 'lfs' | 'large'; size: number; text?: string; bytes?: Uint8Array;
@@ -80,6 +82,7 @@ export interface Warden {
   diff(repo: string, change: Change, comparison?: Comparison): Promise<Diff>;
   history(repo: string, path?: string, limit?: number): Promise<Commit[]>;
   review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;
+  searchChanges(repo: string, options: FindOptions, comparison?: Comparison): Promise<FileMatch[]>;
   conflict(repo: string, change: Change): Promise<Conflict>;
   action(repo: string, action: Action): Promise<void | false>;
   credential(id: string, answer?: string): Promise<void>;

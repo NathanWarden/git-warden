@@ -1,6 +1,6 @@
-import type { Conflict, Hunk } from '../shared';
+import type { Conflict, FindOptions, Hunk } from './shared';
 
-export interface FindOptions { query: string; caseSensitive: boolean; regex: boolean }
+export type { FindOptions };
 export interface Segment { id: string; text: string }
 export type Range = [start: number, end: number];
 export interface SegmentMatches { first: number; ranges: Range[] }

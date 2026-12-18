@@ -423,3 +423,39 @@ test('creates and removes worktrees safely and only deletes merged branches on r
   await tree.removeWorktree(unmerged, 'identity', false);
   assert.equal(command('branch', '--list', 'other'), 'other');
 });
+
+test('finds files whose shown diff matches, across staged, unstaged, untracked and history', async t => {
+  const { tree, write, command } = await fixture(t);
+  const options = (query, extra = {}) => ({ query, caseSensitive: false, regex: false, ...extra });
+  const keys = matches => matches.map(match => match.area + ':' + match.path).sort();
+  await write('kept.txt', 'alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\n');
+  await write('gone.txt', 'needle removed\n');
+  await write('old name.txt', 'renamed body\nline two\nline three\n');
+  command('add', '.');
+  command('commit', '-m', 'Initial');
+  await write('kept.txt', 'alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\nNEEDLE\n');
+  command('rm', '-q', 'gone.txt');
+  command('mv', 'old name.txt', 'new ü name.txt');
+  await write('fresh.txt', 'no trailing needle');
+  await write('other.txt', 'nothing here\n');
+
+  assert.deepEqual(keys(await tree.searchChanges(options('needle'))),
+    ['staged:gone.txt', 'unstaged:kept.txt', 'untracked:fresh.txt']);
+  assert.deepEqual(keys(await tree.searchChanges(options('needle', { caseSensitive: true }))),
+    ['staged:gone.txt', 'untracked:fresh.txt']);
+  // Context lines shown in the review pane count, but lines outside the three lines of context do not.
+  assert.deepEqual(keys(await tree.searchChanges(options('epsilon'))), ['unstaged:kept.txt']);
+  assert.deepEqual(keys(await tree.searchChanges(options('alpha'))), []);
+  assert.deepEqual(keys(await tree.searchChanges(options('No newline'))), ['untracked:fresh.txt']);
+  assert.deepEqual(keys(await tree.searchChanges(options('^ne+dle$', { regex: true }))), ['unstaged:kept.txt']);
+  assert.deepEqual(await tree.searchChanges(options('')), []);
+  await assert.rejects(tree.searchChanges(options('(', { regex: true })), /Invalid pattern/);
+
+  command('add', '.');
+  command('commit', '-m', 'Second');
+  const head = command('rev-parse', 'HEAD');
+  const parent = command('rev-parse', 'HEAD~1');
+  assert.deepEqual(keys(await tree.searchChanges(options('needle'), { base: parent, target: head })),
+    ['history:fresh.txt', 'history:gone.txt', 'history:kept.txt']);
+  assert.deepEqual(keys(await tree.searchChanges(options('renamed body'), { target: parent })), ['history:old name.txt']);
+});

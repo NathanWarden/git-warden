@@ -4,8 +4,8 @@ import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 import type { PixelDiffMode } from './image-worker';
 import { Marked } from './find';
-import { conflictId, headerId, hunkRows, rowId } from './search';
-import type { TextRow } from './search';
+import { conflictId, headerId, hunkRows, rowId } from '../search';
+import type { TextRow } from '../search';
 
 export function filename(path: string) { return path.split('/').at(-1) ?? path; }
 export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {

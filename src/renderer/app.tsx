@@ -16,8 +16,8 @@ import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './wor
 import { RepositoryTabs } from './tabs';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
-import { conflictSegments, diffSegments, findMatches } from './search';
-import type { Segment } from './search';
+import { compile, conflictSegments, diffSegments, findMatches } from '../search';
+import type { Segment } from '../search';
 import type { RepositoryTab } from './tabs';
 import './style.css';
 
@@ -25,7 +25,7 @@ declare global { interface Window { warden: Warden } }
 const api = window.warden;
 const initialSettings: Settings = { recent: [], theme: 'dark' };
 const areaNames = { conflict: 'Conflicts', staged: 'Staged', unstaged: 'Unstaged', untracked: 'Untracked', history: 'Changed files' } as const;
-const fileKey = (change: Change) => JSON.stringify([change.area, change.path]);
+const fileKey = (change: Pick<Change, 'area' | 'path'>) => JSON.stringify([change.area, change.path]);
 const message = (error: unknown) => error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : String(error);
 type Mode = 'changes' | 'history';
 type OpenMode = 'open' | 'init' | 'clone';
@@ -494,7 +494,29 @@ function App() {
   }, []);
 
   const active = snapshot?.repo.id === repo ? snapshot : undefined;
-  const changes = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
+  const allChanges = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
+  const findOptions = { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex };
+  const fileFilter = find.open && find.filterFiles && Boolean(findQuery) && !compile(findOptions).error;
+  const searchComparison = mode === 'history' ? review?.comparison : undefined;
+  const fileSearchContext = JSON.stringify([repo, mode, searchComparison ?? null]);
+  const fileSearchKey = JSON.stringify([fileSearchContext, revision, findQuery, find.caseSensitive, find.regex]);
+  const [fileSearch, setFileSearch] = useState<{ context: string; key: string; keys?: Set<string>; error?: string }>();
+  useEffect(() => {
+    if (!fileFilter || !repo || !active || (mode === 'history' && !searchComparison)) return;
+    let canceled = false;
+    const done = (value: { keys?: Set<string>; error?: string }) => {
+      if (!canceled) setFileSearch({ context: fileSearchContext, key: fileSearchKey, ...value });
+    };
+    void api.searchChanges(repo, findOptions, searchComparison).then(
+      matches => done({ keys: new Set(matches.map(fileKey)) }), failure => done({ error: message(failure) }));
+    return () => { canceled = true; };
+  }, [fileFilter, fileSearchKey, Boolean(active)]);
+  const fileResult = fileFilter && fileSearch?.context === fileSearchContext ? fileSearch : undefined;
+  const fileKeys = fileResult?.keys;
+  const changes = fileKeys ? allChanges.filter(item => item.area === 'conflict' || fileKeys.has(fileKey(item)) ||
+    findMatches([{ id: 'path', text: item.path }, { id: 'old', text: item.oldPath ?? '' }], findOptions, 1).total > 0) : allChanges;
+  const fileStatus = fileFilter ? { shown: changes.length, total: allChanges.length,
+    searching: fileResult?.key !== fileSearchKey && !fileResult?.error, error: fileResult?.error } : undefined;
   const selectedFiles = changes.filter(item => fileSelection.keys.has(fileKey(item)));
   const currentKey = mode === 'history' ? selected : fileSelection.current;
   const change = changes.find(item => fileKey(item) === currentKey) ?? selectedFiles[0] ?? changes[0];
@@ -1005,6 +1027,7 @@ function App() {
                 {counts ? <FileList key={repo} changes={changes} current={selectionKey} selection={fileSelection.keys}
                   actionsAvailable={fileActionsAvailable} onSelect={selectFile} onAction={runFileAction} />
                   : <p className="sidebar-empty"><Check size={15} /> Working tree clean</p>}
+                {counts > 0 && !changes.length && <p className="sidebar-empty">No files match “{findQuery}”</p>}
               </div>
               <div className="stash-bar"><button onClick={() => setShowStashes(true)}><Archive size={15} /> Stashes <span>{active.stashes.length}</span></button>
                 <button className="icon" title="Stash changes" aria-label="Stash changes" disabled={busy || !counts || conflicts}
@@ -1028,7 +1051,7 @@ function App() {
           </aside>
           <section className="review-panel" aria-label="Repository review"><HighlightProvider value={{ result: find.open ? findResult : undefined, active: findCurrent }}>
             {find.open && <FindBar state={find} update={setFind} result={findResult} active={findCurrent} step={stepFind}
-              searchable={segments.length > 0} pending={find.query !== findQuery} input={findInput}
+              searchable={segments.length > 0} pending={find.query !== findQuery} input={findInput} files={fileStatus}
               close={() => setFind(state => ({ ...state, open: false }))} />}
             {mode === 'history' && (commit || comparison) && <div className="history-header">
               <div><h2>{comparison ? 'Revision comparison' : <Marked id="subject" text={commit?.subject || '(no subject)'} />}</h2>
@@ -1055,8 +1078,8 @@ function App() {
                 {changes.map(item => <option key={fileKey(item)} value={fileKey(item)}>{item.status} · {item.oldPath ? item.oldPath + ' → ' : ''}{item.path}</option>)}
               </select>}
             </div>}
-            {!change ? <Empty title={mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
-              detail={mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
+            {!change ? <Empty title={allChanges.length ? 'No matching files' : mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
+              detail={allChanges.length ? 'No file name or change matches the search. Turn off file filtering to see every file.' : mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
               : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={conflict} operation={active.operation}
                 busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError} /> :
                 <ReviewPane key={imageKey} imageView={imageView} split={split} setSplit={setSplit} change={change} diff={diff} busy={busy} error={diffError}

@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, Comparison, Confirmation, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
+import type { Action, Change, Comparison, Confirmation, FindOptions, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -373,6 +373,7 @@ function installRoutes() {
   route('history', (id: string, path?: string, limit?: number) => lookup(id).history(path, limit));
   route('review', (id: string, target: string, base?: string, parent?: number) => lookup(id).review(target, base, parent));
   route('conflict', (id: string, change: Change) => lookup(id).conflict(change));
+  route('searchChanges', (id: string, options: FindOptions, comparison?: Comparison) => lookup(id).searchChanges(options, comparison));
   route('credential', (id: string, answer?: string) => {
     if (answer !== undefined && (typeof answer !== 'string' || /[\r\n\0]/.test(answer))) throw new Error('Enter a single line.');
     pending.get(id)?.(answer);

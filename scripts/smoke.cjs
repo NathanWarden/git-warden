@@ -355,6 +355,11 @@ async function main() {
   })()`);
   await watch("document.querySelector('.text-diff mark.find-current')?.textContent === 'after' && /^1 of \\d/.test(document.querySelector('.find-count').textContent)",
     'find highlights a diff match');
+  await run("document.querySelector('[aria-label=\"Only show files with matches\"]').click()");
+  await watch("document.querySelectorAll('.file-row').length === 1 && document.querySelector('.file-row strong').textContent === 'notes.txt' && /^1 of \\d+ files$/.test(document.querySelector('.find-files')?.textContent)",
+    'find filters the file list to files with matching changes');
+  await run("document.querySelector('[aria-label=\"Only show files with matches\"]').click()");
+  await watch("document.querySelectorAll('.file-row').length > 1 && !document.querySelector('.find-files')", 'file filter turned off');
   await run("document.querySelector('.find-bar input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
   await watch("!document.querySelector('.find-bar') && !document.querySelector('mark.find-match')", 'find bar closed');
   await run("[...document.querySelectorAll('button')].find(button => button.textContent === 'Stage hunk').click()");

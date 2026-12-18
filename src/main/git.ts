@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
-  Action, Change, Commit, Comparison, Conflict, Diff, Hunk, Operation, Remote, Repository,
+  Action, Change, Commit, Comparison, Conflict, Diff, FileMatch, FindOptions, Hunk, Operation, Remote, Repository,
   Review, Snapshot, Version, NewWorktree, Removal,
 } from '../shared';
 import { audioMime } from '../shared';
+import { compile, diffSegments, findMatches } from '../search';
 
 const previewLimit = 24 * 1024 * 1024;
 const imagePath = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
@@ -14,6 +15,9 @@ const missing: Version = { kind: 'missing', size: 0 };
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const nul = (data: Buffer) => data.toString('utf8').split('\0').filter(Boolean);
 const line = (data: Buffer) => data.toString('utf8').replace(/\r?\n$/, '');
+const patchArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-indent-heuristic',
+  '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--unified=3', '--inter-hunk-context=0', '--patch'];
+const searchLimit = 256 * 1024 * 1024;
 
 export class GitError extends Error {
   constructor(readonly code: number, message: string) { super(message); }
@@ -125,6 +129,45 @@ function parseChanges(data: Buffer): Change[] {
     changes.push({ status, path: renamed ? fields[index++] : first, oldPath: renamed ? first : undefined, area: 'history' });
   }
   return changes;
+}
+
+/** Decodes a path that Git quoted C-style because it holds special or non-ASCII characters. */
+export function unquotePath(value: string): string {
+  if (!value.startsWith('"') || !value.endsWith('"') || value.length < 2) return value;
+  const bytes: number[] = [];
+  const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+  for (let index = 1; index < value.length - 1; index++) {
+    const character = value[index];
+    if (character !== '\\') { bytes.push(...Buffer.from(character)); continue; }
+    const next = value[++index];
+    if (/[0-7]/.test(next)) { bytes.push(parseInt(value.slice(index, index + 3), 8)); index += 2; }
+    else bytes.push(escapes[next] ?? next.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function patchPath(value: string, prefix: string): string | undefined {
+  const path = unquotePath(value.replace(/\t$/, ''));
+  if (path === '/dev/null') return undefined;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
+/** Splits a multi-file patch into the hunks of each file, keyed by its new path (old path for deletions). */
+export function patchFiles(patch: string): { path: string; hunks: Hunk[] }[] {
+  const files: { from?: string; to?: string; hunks: Hunk[] }[] = [];
+  for (const value of patch.replace(/\n$/, '').split('\n')) {
+    if (/^diff --(?:git|cc|combined) /.test(value)) { files.push({ hunks: [] }); continue; }
+    const current = files.at(-1);
+    if (!current) continue;
+    if (!current.hunks.length && value.startsWith('--- ')) current.from = patchPath(value.slice(4), 'a/');
+    else if (!current.hunks.length && value.startsWith('+++ ')) current.to = patchPath(value.slice(4), 'b/');
+    else if (value.startsWith('@@')) current.hunks.push({ header: value, lines: [] });
+    else current.hunks.at(-1)?.lines.push(value);
+  }
+  return files.flatMap(({ from, to, hunks }) => {
+    const path = to ?? from;
+    return path !== undefined && hunks.length ? [{ path, hunks }] : [];
+  });
 }
 
 export function splitPatch(patch: string): { prefix: string; hunks: Hunk[] } {
@@ -431,8 +474,7 @@ export class Worktree {
 
   private async patch(change: Change, comparison?: Comparison): Promise<string> {
     const paths = [change.oldPath, change.path].filter((path): path is string => path !== undefined);
-    const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-indent-heuristic',
-      '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--unified=3', '--inter-hunk-context=0', '--patch'];
+    const args = [...patchArgs];
     if (change.area === 'untracked') {
       return (await this.run([...args, '--no-index', '--', '/dev/null', change.path], { allowed: [1] })).toString();
     }
@@ -441,6 +483,46 @@ export class Worktree {
       args.push(base, comparison.target);
     } else if (change.area === 'staged') args.push('--cached');
     return (await this.run([...args, '--', ...paths])).toString();
+  }
+
+  /** Files whose diff, as the review pane shows it, contains a match. File names are matched in the renderer. */
+  async searchChanges(options: FindOptions, input?: Comparison): Promise<FileMatch[]> {
+    const { pattern, error } = compile(options);
+    if (error) throw new Error('Invalid pattern: ' + error);
+    if (!pattern) return [];
+    const matching = (hunks: Hunk[]) => findMatches(diffSegments(hunks), options, 1).total > 0;
+    const fromPatch = (data: Buffer, area: FileMatch['area']) =>
+      patchFiles(data.toString('utf8')).filter(file => matching(file.hunks)).map(file => ({ area, path: file.path }));
+    const tooLarge = (failure: unknown) => {
+      throw failure instanceof Error && failure.message === 'Git output is too large to preview.'
+        ? new Error('These changes are too large to search.') : failure;
+    };
+    if (input) {
+      const comparison = await this.comparison(input);
+      const base = comparison.base ?? line(await this.run(['hash-object', '-t', 'tree', '--stdin'], { input: '' }));
+      return fromPatch(await this.run([...patchArgs, base, comparison.target], { limit: searchLimit }).catch(tooLarge), 'history');
+    }
+    const [status, unstaged, staged] = await Promise.all([
+      this.status(),
+      this.run(patchArgs, { limit: searchLimit }).catch(tooLarge),
+      this.run([...patchArgs, '--cached'], { limit: searchLimit }).catch(tooLarge),
+    ]);
+    const matches = [...fromPatch(staged, 'staged'), ...fromPatch(unstaged, 'unstaged')];
+    const untracked = status.changes.filter(change => change.area === 'untracked').map(change => change.path);
+    for (let index = 0; index < untracked.length; index += 8) {
+      const batch = untracked.slice(index, index + 8);
+      const versions = await Promise.all(batch.map(path => this.working(path).catch(() => missing)));
+      versions.forEach((value, offset) => {
+        if (value.kind !== 'text' || !value.text) return;
+        const lines = value.text.split('\n');
+        const complete = value.text.endsWith('\n');
+        if (complete) lines.pop();
+        const header = '@@ -0,0 +1' + (lines.length === 1 ? '' : ',' + lines.length) + ' @@';
+        const hunk = { header, lines: [...lines.map(text => '+' + text), ...(complete ? [] : ['\\ No newline at end of file'])] };
+        if (matching([hunk])) matches.push({ area: 'untracked', path: batch[offset] });
+      });
+    }
+    return matches;
   }
 
   private async comparison(value: Comparison): Promise<Comparison> {
