@@ -969,6 +969,7 @@ function App() {
   const conflicts = active?.changes.some(item => item.area === 'conflict');
   const branchChoices = choices(active?.branches ?? []);
   const refs = choices(active?.refs.filter(ref => ref !== 'refs/heads/' + active.branch) ?? []);
+  const tags = refs.filter(ref => ref.value.startsWith('refs/tags/'));
   const remotes = choices(active?.remotes.map(remote => remote.name) ?? []);
   const destination = active?.pushTarget;
 
@@ -1012,6 +1013,10 @@ function App() {
               <button disabled={busy || !refs.length} onClick={() => ask('Merge into current branch', 'merge', [{ label: 'Branch or tag', options: refs }])}>Merge into current branch</button>
               <button disabled={busy || !refs.length} onClick={() => ask('Rebase current branch', 'rebase', [{ label: 'Rebase onto', options: refs }])}>Rebase current branch</button>
               <button disabled={busy || !active.head} onClick={() => ask('Create tag', 'tag', [{ label: 'Tag name' }])}>Tag current commit</button>
+              <button disabled={busy || !tags.length || !remotes.length} onClick={() => ask('Push tag', 'pushTag', [
+                { label: 'Local tag', options: tags },
+                { label: 'Remote', options: remotes, value: destination?.remote },
+              ])}>Push tag</button>
             </div>
           </details>
           <div className="tracking">{active.upstream && <><span title={active.upstream}>{active.upstream}</span><span title="Commits ahead"><ArrowUp size={13} />{active.ahead}</span><span title="Commits behind"><ArrowDown size={13} />{active.behind}</span></>}</div>

@@ -54,7 +54,7 @@ export type ActionName =
   | 'createBranch' | 'switch' | 'renameBranch' | 'deleteBranch' | 'merge' | 'rebase'
   | 'cherryPick' | 'revert' | 'tag' | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
   | 'addRemote' | 'editRemote' | 'editPushRemote' | 'removeRemote' | 'fetch' | 'pull' | 'pullMerge' | 'pullRebase'
-  | 'publish' | 'push' | 'continue' | 'skip' | 'abort' | 'resolve';
+  | 'publish' | 'push' | 'pushTag' | 'continue' | 'skip' | 'abort' | 'resolve';
 export interface Action {
   name: ActionName; change?: Change; changes?: Change[]; value?: string; secondary?: string; token?: string;
   hunk?: number; branch?: string; resolution?: 'current' | 'incoming' | 'delete' | 'edit';

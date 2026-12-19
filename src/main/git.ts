@@ -360,7 +360,7 @@ export class Worktree {
       this.status(), this.run(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']),
       this.remotes(), this.run(['stash', 'list', '--format=%gd%x00%gs%x00']), this.operation(),
     ]);
-    const refNames = line(refs).split('\n').filter(ref => ref && !ref.endsWith('/HEAD'));
+    const refNames = line(refs).split('\n').filter(ref => ref && !(ref.startsWith('refs/remotes/') && ref.endsWith('/HEAD')));
     const fields = nul(stashes).map((field, index) => index % 2 === 0 ? field.trim() : field);
     return {
       repo: this.repo, ...status, operation,
@@ -714,6 +714,15 @@ export class Worktree {
         await run([...args, ...(secondary ? ['-m', secondary] : []), '--', id]); return;
       }
       case 'tag': await run(['tag', '--', argument(value), ...(secondary ? [await this.resolveRef(secondary)] : [])]); return;
+      case 'pushTag': {
+        const ref = argument(value);
+        const remote = argument(secondary);
+        if (!ref.startsWith('refs/tags/')) throw new Error('Choose a local tag.');
+        if (!(await this.remotes()).some(item => item.name === remote)) throw new Error('Choose a configured remote.');
+        await run(['show-ref', '--verify', '--quiet', ref]);
+        await run(['push', '--progress', '--no-follow-tags', '--', remote, ref + ':' + ref]);
+        return;
+      }
       case 'stash': await run(['stash', 'push', '--include-untracked', ...(value?.trim() ? ['-m', value] : [])]); return;
       case 'stashApply': case 'stashPop': case 'stashDrop':
         if (!/^stash@\{\d+\}$/.test(value ?? '')) throw new Error('Select a stash.');

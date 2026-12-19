@@ -266,6 +266,28 @@ test('detects and resolves an externally started merge and a rebase after reopen
   assert.equal(command('show', 'HEAD:shared.txt'), 'other');
 });
 
+test('pushes only the selected tag and refuses to replace a remote tag', async t => {
+  const { root, tree, command } = await fixture(t);
+  const remote = join(root, 'release.git');
+  command('init', '--bare', remote);
+  command('remote', 'add', 'release', remote);
+  command('config', 'push.followTags', 'true');
+  command('commit', '--allow-empty', '-m', 'Base');
+  command('tag', '-a', 'other', '-m', 'Other tag');
+  command('branch', 'v1');
+  await tree.action({ name: 'tag', value: 'v1' });
+  const action = { name: 'pushTag', value: 'refs/tags/v1', secondary: 'release' };
+  await assert.rejects(tree.action({ ...action, secondary: remote }), /configured remote/);
+  await assert.rejects(tree.action({ ...action, value: 'refs/heads/v1' }), /local tag/);
+  await tree.action(action);
+  const original = command('rev-parse', action.value);
+  assert.equal(git(remote, 'show-ref'), original + ' ' + action.value);
+  command('commit', '--allow-empty', '-m', 'Next');
+  command('tag', '-f', 'v1');
+  await assert.rejects(tree.action(action), /rejected/);
+  assert.equal(git(remote, 'rev-parse', action.value), original);
+});
+
 test('publishes and syncs through a local remote and recognizes a linked worktree', async t => {
   const { root, tree, write, command } = await fixture(t);
   const directory = await mkdtemp(join(tmpdir(), 'warden-remote-'));
