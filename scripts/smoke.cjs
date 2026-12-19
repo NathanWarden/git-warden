@@ -8,7 +8,8 @@ const { join } = require('node:path');
 const root = process.env.WARDEN_SMOKE_ROOT;
 assert.ok(root, 'Run the smoke test with npm run smoke');
 const restart = process.env.WARDEN_SMOKE_RESTART === '1';
-const repoName = 'David and His Mighty Men';
+const screenshots = process.env.WARDEN_SCREENSHOTS === '1';
+const repoName = screenshots ? 'Alpine Atlas' : 'David and His Mighty Men';
 const repo = join(root, repoName);
 const subfolder = join(repo, 'src');
 const activeName = 'Active repository';
@@ -122,6 +123,9 @@ async function main() {
     if (details.level === 'error') process.stderr.write(details.message + '\n');
   });
   await watch("!!window.warden && !!document.querySelector('.navbar')", 'workspace UI and isolated preload');
+  if (screenshots) {
+    return require('./screenshots.cjs')({ window, run, watch, repo, root, command, wav, acceptConfirmation, waitForConfirmation });
+  }
 
   if (restart) {
     if (process.platform === 'win32') {

@@ -2,7 +2,7 @@ module.exports = {
   packagerConfig: {
     asar: true,
     executableName: 'git-warden',
-    ignore: [/^\/(src|tests|scripts|\.github)(\/|$)/],
+    ignore: [/^\/(src|tests|scripts|docs|\.github)(\/|$)/],
   },
   makers: [
     { name: '@electron-forge/maker-squirrel', config: { name: 'git_warden' } },

@@ -1,5 +1,9 @@
 # Repository instructions
 
+For every user-facing change, review `README.md` and its screenshots in the same change. Add new features, correct changed behavior, remove obsolete entries and refresh affected images. Include screenshots wherever possible. Follow [the screenshot guide](docs/screenshots/README.md) for automated capture and manual fallback. Preview the rendered README and check its links before handing off.
+
+List the least common features first. Use GitKraken, Fork, Sourcetree, GitHub Desktop and Tower as internal references when ranking features. Compare specific capabilities and treat missing documentation as uncertain. Keep competitor names, comparisons and exclusivity claims out of the README.
+
 After every change to the repository, run `npm run package` to rebuild the runnable desktop app in `out` before handing off. Run `npm run make` when an installer or other distributable is needed.
 
 After every change to the repository, ask the user in the final response to commit and push the changes. Ask even when the change only updates documentation or repository instructions.

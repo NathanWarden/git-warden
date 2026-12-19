@@ -1,6 +1,100 @@
 # Git Warden
 
-Git Warden is a dark-first desktop Git client for reviewing changes, staging individual text hunks, resolving conflicts, and comparing raster images side by side. It uses your installed Git, credential helpers, SSH agent, and signing setup.
+Git Warden is a desktop Git client for reviewing code, artwork and audio in the same commit. It uses your installed Git, credential helpers, SSH agent and signing setup.
+
+[Run locally](#run-locally) · [Keyboard shortcuts](#keyboard-shortcuts) · [Verify and package](#verify-and-package)
+
+## See what changed after a color inversion
+
+The trail badge below switched from light to dark. An exact comparison marks every pixel as changed. **Inversion-adjusted** compensates for the palette flip so you can spot the trees added along the slopes.
+
+![The two North Pass badges and a diff highlighting the new trees in yellow](docs/screenshots/generated/images.png)
+
+- Zoom or scroll the synchronized **Before**, **After** and **Diff** panels in Changes or History.
+- Choose **Exact pixel mask** to see every changed pixel or **Change magnitude** to see how much each pixel changed. The default view uses the exact mask when it detects no inversion.
+- Choose **Before / after wipe** and drag the divider across the diff to compare the same area.
+
+PNG, JPEG, WebP, GIF and BMP previews support up to 24 MiB per file and 16 megapixels per comparison. Animated images show the first frame. SVG opens as text. Git LFS pointers show the file type.
+
+## Listen to two revisions
+
+Select an audio file in Changes or History. Play **Before**, then start **After**. The first player pauses and keeps its place so you can switch back without finding the same passage again.
+
+![Before and After players for a chime extended from four seconds to six](docs/screenshots/generated/audio.png)
+
+Git Warden previews WAV, MP3, Ogg Vorbis, Ogg Opus, FLAC and M4A up to 24 MiB per version. Playback depends on Electron’s codec support. If one side is a Git LFS pointer, its panel explains why the audio is unavailable.
+
+## Switch worktrees without losing your place
+
+Open the repository menu to see branches, folders and change counts for trusted worktrees. Create a worktree with a new or existing branch, choose whether to switch immediately, or review a linked worktree before removing it.
+
+![Worktree menu with three changes on main and a second worktree awaiting trust](docs/screenshots/generated/worktrees.png)
+
+Each worktree keeps its own commit draft. When you switch back during a session, Git Warden restores your selected file, diff layout and scroll position. It also keeps unfinished conflict edits available for recovery if the file changes elsewhere.
+
+## Find the commit that changed a line
+
+In **History**, choose **Added or removed text** to find the commit that introduced or deleted a string. You can also filter loaded commits, search Git by message or author, or choose **File history** from a file review.
+
+![History graph showing a merged artwork branch and the route file added by the selected commit](docs/screenshots/generated/history.png)
+
+- Select a commit to inspect its files. For a merge, choose which parent to compare against.
+- Use **Compare revisions** to review two revisions directly.
+- Cherry-pick a commit onto the current branch or revert it.
+
+## Manage tags across remotes
+
+Open **Edit Tags** from the branch menu for the current commit or from History for an earlier one. Select a remote to check which tags are published, missing or different there.
+
+![Tag editor showing v1.0 on the selected commit and its push status on origin](docs/screenshots/generated/tags.png)
+
+Create, rename or delete a local tag, or move an unsigned tag to the selected commit. Renaming a local tag leaves published names unchanged. Push, update or delete a remote tag separately.
+
+## Resolve conflicts
+
+Compare the common base, current branch and incoming change. Pick a side, resolve as deleted, or edit the **Working result** and stage the resolved file. During a rebase, the current side is the upstream or already rebased history.
+
+![A merge conflict with three versions of the trail guide above the editable result](docs/screenshots/generated/conflicts.png)
+
+Use the operation bar to continue after resolving conflicts, abort the operation or skip a commit when Git allows it.
+
+## Review and stage changes
+
+**Changes** groups staged, unstaged, untracked and conflicted files. Switch between unified and side-by-side text diffs. Use **Stage hunk** or **Unstage hunk** to split a file’s changes across commits.
+
+![Side-by-side route edits with both matches for ridge highlighted and the Stage hunk action visible](docs/screenshots/generated/hunks.png)
+
+- Search a diff with **Ctrl+F**. Match case, use a regular expression or limit the file list to matches in names or changes.
+- Shift-click a range or Ctrl-click individual files. Right-click to stage, unstage or discard the selection. Check the confirmation carefully when it includes untracked files to delete.
+- Enter a commit summary and optional description, or amend the latest commit.
+
+### Save work for later
+
+Use the **+** beside **Stashes** to save changes, including untracked files, with an optional message. **Apply** keeps the stash, **Pop** removes it after a successful application and **Drop** deletes it.
+
+![A saved winter detour with Apply, Pop and Drop actions](docs/screenshots/generated/stashes.png)
+
+## Repositories, branches and remotes
+
+- **Repositories.** Open recent projects in tabs, drag tabs to reorder them and retry disconnected repositories when they become available. Git Warden restores open tabs on restart.
+- **Branches.** Create, switch, rename or delete merged branches. Merge into the current branch or rebase it onto another revision.
+- **Remotes.** Add or remove remotes, edit fetch and push URLs separately, publish a branch, fetch and push. Ahead and behind counts show how the branch compares with its upstream.
+- **Pull.** A normal pull only fast-forwards. If the histories diverge, choose **Pull with merge** or **Pull with rebase**.
+
+## Keyboard shortcuts
+
+Use Command in place of Ctrl on macOS for the actions below.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+O / Ctrl+R | Open a repository / refresh the current repository |
+| Ctrl+Shift+Left / Right | Move the focused repository tab |
+| Ctrl+F | Find in the diff |
+| Enter / Shift+Enter | Next / previous match in the find box |
+| Ctrl+T | Stage or unstage selected files |
+| Ctrl+U | Unstage selected staged files |
+| Ctrl+J | Review a discard or deletion before confirming |
+| Shift+F10 | Open the focused file’s menu |
 
 ## Run locally
 
@@ -11,13 +105,7 @@ npm ci
 npm start
 ```
 
-Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to change the theme or select a Git executable. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app.
-
-**Changes** shows staged, unstaged, untracked, and conflicted files. Select a file to review, stage, or unstage it. **History** shows the commit graph and provides revision comparisons. PNG, JPEG, WebP, GIF, and BMP have three synchronized image panels. The **Diff mode** dropdown offers an inversion-adjusted diff, an exact pixel mask, change magnitude, and a before/after wipe. Drag the divider on the diff image to reveal either version. The default mode shows the exact mask when it detects no color inversion. Animated files use a first-frame preview. The image limit is 24 MiB per file and 16 megapixels per comparison. SVG uses the text view, and Git LFS pointers display their file type.
-
-Review WAV, MP3, Ogg Vorbis, Ogg Opus, FLAC, and M4A files in the **Before** and **After** audio players in Changes and History. Starting either player pauses the other at its current position. Each version has a 24 MiB preview limit. Playback depends on codec support in Electron, and Git LFS pointers show a message in the affected panel.
-
-Pull uses fast-forward only. For a diverged upstream, select **Pull with merge** or **Pull with rebase**. The conflict view shows the base, current, and incoming versions alongside the editable result. During rebase, the current side is the upstream or rebased history.
+Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to choose a dark, light or system theme or select a Git executable. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app.
 
 ## Verify and package
 
@@ -25,9 +113,12 @@ Pull uses fast-forward only. For a diverged upstream, select **Pull with merge**
 npm run check
 npm test
 npm run smoke
+npm run package
 npm run make
 ```
 
 The Git tests use disposable local repositories. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npm run smoke -- --ozone-platform=headless`.
 
-Run packaging on each target OS. Electron Forge writes a Windows Squirrel installer, a macOS DMG, or a Debian package under `out/make/`. Linux packaging requires `fakeroot` and `dpkg-deb`. The desktop workflow builds and checks all three platforms. Signing and notarization credentials can be configured for public distribution.
+`npm run package` builds the runnable app in `out/`. Run `npm run make` on each target OS for distribution. Electron Forge writes a Windows Squirrel installer, a macOS DMG, or a Debian package under `out/make/`. Linux packaging requires `fakeroot` and `dpkg-deb`. The desktop workflow builds and checks all three platforms. Signing and notarization credentials can be configured for public distribution.
+
+See [Updating the README screenshots](docs/screenshots/README.md) to regenerate the examples with a disposable repository.

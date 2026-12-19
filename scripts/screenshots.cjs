@@ -1,0 +1,177 @@
+const { mkdirSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const assert = require('node:assert/strict');
+const { setTimeout: delay } = require('node:timers/promises');
+
+// A trail badge with an inverted palette and a new stand of trees.
+function badge(after) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 360;
+  canvas.height = 420;
+  const ctx = canvas.getContext('2d');
+  const ink = '#14243c';
+  const paper = '#ffdfac';
+  const polygon = (color, ...points) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (const [x, y] of points) ctx.lineTo(x, y);
+    ctx.fill();
+  };
+  ctx.fillStyle = paper;
+  ctx.fillRect(0, 0, 360, 420);
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(18, 18, 324, 384);
+  ctx.fillStyle = '#ed713f';
+  ctx.beginPath();
+  ctx.arc(247, 114, 47, 0, Math.PI * 2);
+  ctx.fill();
+  polygon('#65868e', [36,250], [116,146], [188,219], [267,155], [324,232], [324,285], [36,285]);
+  polygon(ink, [36,285], [173,86], [324,285]);
+  polygon(paper, [128,162], [173,102], [219,166], [180,142], [164,158], [159,144]);
+  if (after) {
+    for (const [x, h] of [[62,90], [96,126], [286,105]]) {
+      for (let y = 0; y <= 40; y += 20) {
+        polygon(ink, [x-25,245+y], [x,285-h+y], [x+25,245+y]);
+      }
+    }
+  }
+  ctx.fillStyle = ink;
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 38px sans-serif';
+  ctx.fillText('NORTH PASS', 180, 341);
+  ctx.font = '20px monospace';
+  ctx.fillText('A L P I N E   A T L A S', 180, 375);
+  if (after) {
+    ctx.globalCompositeOperation = 'difference';
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, 360, 420);
+  }
+  return canvas.toDataURL().split(',')[1];
+}
+
+module.exports = async ({ window, run, watch, repo, root, command: git, wav, acceptConfirmation, waitForConfirmation }) => {
+  const output = join(__dirname, '..', 'docs', 'screenshots', 'generated');
+  mkdirSync(output, { recursive: true });
+  window.setContentSize(1360, 820);
+  const click = selector => run(`document.querySelector('${selector}').click()`);
+  const capture = async (name, selector, top = false) => {
+    await watch("document.querySelector('.live-status').textContent === 'Ready'", 'idle repository');
+    // Substitute a stable demo path before capture so no local username appears.
+    await run(`(async () => {
+      document.activeElement.blur();
+      for (const label of document.querySelectorAll('bdi')) {
+        label.textContent = label.textContent.replace(${JSON.stringify(root)}, 'Projects');
+      }
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    })()`);
+    const body = await run('document.body.innerText');
+    assert.ok(!body.includes(root) && !await run("!!document.querySelector('.error-bar')"), body);
+    const rect = selector && await run(`(() => {
+      const box = document.querySelector('${selector}').getBoundingClientRect();
+      const x = Math.max(0, Math.floor(box.left) - 12);
+      const y = ${top} ? 0 : Math.max(0, Math.floor(box.top) - 12);
+      return { x, y, width: Math.min(innerWidth, Math.ceil(box.right) + 12) - x,
+        height: Math.min(innerHeight, Math.ceil(box.bottom) + 12) - y };
+    })()`);
+    // Chromium can still be painting native controls after the DOM is ready.
+    let previous;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await delay(150);
+      const png = (await window.webContents.capturePage(rect)).toPNG();
+      if (previous?.equals(png)) {
+        writeFileSync(join(output, name + '.png'), png);
+        console.log('Captured', name);
+        return;
+      }
+      previous = png;
+    }
+    throw new Error('View did not settle: ' + name);
+  };
+  const write = (file, data) => writeFileSync(join(repo, file), data);
+  const draw = async after => write('north-pass.png', Buffer.from(await run(`(${badge})(${after})`), 'base64'));
+  const commit = message => {
+    git('add', '.');
+    git('commit', '-m', message);
+  };
+  process.env.GIT_AUTHOR_DATE = process.env.GIT_COMMITTER_DATE = '2026-04-15T12:00:00Z';
+  git('config', 'user.name', 'Alex Rivera');
+  git('config', 'user.email', 'alex@example.test');
+  write('guide.md', '# North Pass\n\nStart at the lake.\n');
+  commit('Start the trail guide');
+  git('switch', '-c', 'art');
+  await draw(false);
+  commit('Draw the North Pass badge');
+  git('switch', 'main');
+  write('arrival.wav', wav(4));
+  commit('Add the arrival chime');
+  git('merge', '--no-ff', 'art', '-m', 'Merge trail artwork');
+  git('branch', 'ridge');
+  write('guide.md', '# North Pass\n\nFollow the lake trail.\n');
+  commit('Clarify the starting point');
+  const route = "export const northPass = {\n  name: 'North Pass',\n  distance: 8.4,\n  climb: 610,\n  start: 'Lake parking',\n  end: 'Summit hut',\n  season: 'summer',\n  markers: ['lake', 'ridge'],\n  sound: 'arrival.wav',\n};\n";
+  write('src/routes.js', route);
+  commit('Map the North Pass route');
+  git('tag', 'v1.0');
+  write('guide.md', '# North Pass\n\nTake the winter detour.\n');
+  git('stash', 'push', '-m', 'Winter detour notes');
+  git('worktree', 'add', join(root, 'Winter routes'), '-b', 'winter');
+  await draw(true);
+  git('add', 'north-pass.png');
+  write('arrival.wav', wav(6));
+  write('src/routes.js', route.replace('8.4', '9.2').replace('610', '675').replace("'ridge'", "'ridge', 'summit'"));
+  await click('.welcome-actions button');
+  await waitForConfirmation('Trust this repository?');
+  await acceptConfirmation();
+  const select = async file => {
+    const row = `[...document.querySelectorAll('.file-row')].find(b => b.textContent.includes('${file}'))`;
+    await watch(`!!${row}`, file);
+    await run(`if (${row}.getAttribute('aria-current') !== 'true') ${row}.click()`);
+  };
+  await select('north-pass.png');
+  await watch("document.querySelector('.image-legend')?.textContent.includes('Color inversion compensated')", 'badge diff');
+  await capture('images');
+  await select('arrival.wav');
+  await watch("document.querySelectorAll('audio').length === 2 && [...document.querySelectorAll('audio')].every(a => a.readyState >= 2)", 'audio players');
+  await capture('audio', '.audio-panels');
+  await select('routes.js');
+  await watch("document.body.innerText.includes('Stage hunk')", 'routes');
+  await click('[aria-label="Side-by-side diff"]');
+  await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
+  await watch("!!document.querySelector('.find-bar input')", 'find');
+  await run(`(() => {
+    const input = document.querySelector('.find-bar input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'ridge');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await watch("!!document.querySelector('mark.find-current')", 'matches');
+  await capture('hunks');
+  await click('[aria-label="Close find"]');
+  await click('.branch-context');
+  await watch("document.querySelectorAll('.tree-choice').length === 2", 'worktrees');
+  await capture('worktrees', '.worktrees .popover', true);
+  await click('.branch-context');
+  await click('.stash-bar button');
+  await watch("document.querySelector('dialog[open]')?.textContent.includes('Winter detour notes')", 'stash');
+  await capture('stashes', 'dialog[open]');
+  await click('dialog[open] .modal-actions button');
+  await click('.view-tabs button:last-child');
+  await watch("document.querySelectorAll('.commit-row').length >= 6 && document.querySelector('.text-diff')?.textContent.includes('northPass')", 'graph');
+  await capture('history');
+  await run("[...document.querySelectorAll('.file-actions button')].find(b => b.textContent === 'Edit Tags').click()");
+  await watch("document.querySelector('.tag-status')?.textContent === 'Not pushed'", 'tag status');
+  await capture('tags', 'dialog[open]');
+  await click('.tag-editor .modal-actions button');
+  await click('.view-tabs button:first-child');
+  commit('Update trail markers and audio');
+  git('switch', 'ridge');
+  write('guide.md', '# North Pass\n\nClimb the eastern ridge.\n');
+  commit('Suggest a ridge approach');
+  git('switch', 'main');
+  assert.throws(() => git('merge', 'ridge'), error => error.status === 1);
+  await click('[aria-label="Refresh repository"]');
+  await select('guide.md');
+  await watch("!!document.getElementById('working-result')", 'conflict');
+  await capture('conflicts');
+};

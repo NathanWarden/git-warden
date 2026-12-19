@@ -6,11 +6,13 @@ const electron = require('electron');
 
 const root = mkdtempSync(join(tmpdir(), 'warden-desktop-'));
 try {
-  const args = [...process.argv.slice(2), join(__dirname, 'smoke.cjs')];
+  const screenshots = process.argv[2] === '--screenshots';
+  const args = [...process.argv.slice(screenshots ? 3 : 2), join(__dirname, 'smoke.cjs')];
   const options = {
     env: {
       ...process.env,
       WARDEN_SMOKE_ROOT: root,
+      WARDEN_SCREENSHOTS: screenshots ? '1' : '0',
       WARDEN_SMOKE_RESTART: '0',
       GIT_CONFIG_GLOBAL: join(root, 'gitconfig'),
       GIT_CONFIG_NOSYSTEM: '1',
@@ -18,7 +20,7 @@ try {
     },
     stdio: 'inherit',
   };
-  for (const restart of ['0', '1']) {
+  for (const restart of screenshots ? ['0'] : ['0', '1']) {
     options.env.WARDEN_SMOKE_RESTART = restart;
     const result = spawnSync(electron, args, options);
     if (result.error) throw result.error;
