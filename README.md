@@ -38,7 +38,7 @@ In **History**, choose **Added or removed text** to find the commit that introdu
 
 ![History graph showing a merged artwork branch and the route file added by the selected commit](docs/screenshots/generated/history.png)
 
-- Select a commit to inspect its files. For a merge, choose which parent to compare against.
+- Each row shows the short hash, date and author. Select a commit to inspect its files. For a merge, choose which parent to compare against.
 - Use **Compare revisions** to review two revisions directly.
 - Cherry-pick a commit onto the current branch or revert it.
 

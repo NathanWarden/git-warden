@@ -385,6 +385,7 @@ function Graph({ commit }: { commit: Commit }) {
 }
 
 type SearchMode = 'loaded' | HistorySearch['kind'];
+const historyDate = new Intl.DateTimeFormat();
 const searchModes: Record<SearchMode, [label: string, placeholder: string]> = {
   loaded: ['Loaded commits', 'Search loaded commits'],
   message: ['Messages', 'Search commit messages in Git'],
@@ -414,7 +415,7 @@ function HistoryList({ commits, selected, select, path, clear, count, more, busy
         onClick={() => select(commit)}>
         {!query && <Graph commit={commit} />}<span className="commit-item">
           <strong>{commit.subject || '(no subject)'}</strong>
-          <small>{commit.id.slice(0, 7)} · {commit.author}</small>
+          <small>{commit.id.slice(0, 7)} · {historyDate.format(new Date(commit.date))} · {commit.author}</small>
           {commit.refs && <span className="commit-refs" title={commit.refs}>{commit.refs}</span>}
         </span>
       </button>)}
