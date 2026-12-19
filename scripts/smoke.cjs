@@ -124,6 +124,12 @@ async function main() {
   await watch("!!window.warden && !!document.querySelector('.navbar')", 'workspace UI and isolated preload');
 
   if (restart) {
+    if (process.platform === 'win32') {
+      assert.ok(window.isMaximized(), 'restored maximized window');
+      window.unmaximize();
+      await until(() => !window.isMaximized(), 'restore normal size');
+      assert.deepEqual(window.getSize(), [1000, 700]);
+    }
     await watch("!!document.querySelector('.repo-toolbar')", 'trusted repository restored');
     assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
     assert.equal(await run(activeTab), activeName);
@@ -800,6 +806,15 @@ async function main() {
     writeFileSync(process.env.WARDEN_SMOKE_SCREENSHOT, image.toPNG());
   }
   console.log('Electron smoke passed: image and audio comparisons, text hunk, batch file actions, history, and Git askpass cancellation.');
+  if (process.platform === 'win32') {
+    window.setSize(1000, 700);
+    window.maximize();
+    await until(() => window.isMaximized(), 'maximize before restart');
+    window.focus();
+    window.webContents.focus();
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Q', modifiers: ['control'] });
+    await until(() => window.isDestroyed(), 'Ctrl+Q');
+  }
 }
 
 void main().then(() => {

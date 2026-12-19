@@ -17,7 +17,8 @@ const locks = new Map<string, Promise<unknown>>();
 const pending = new Map<string, (answer?: string) => void>();
 const confirmations = new Map<string, (approved: boolean) => void>();
 const themeValues: Theme[] = ['dark', 'light', 'system'];
-type StoredSettings = Settings & { trustedRepositories: Record<string, string>; workspace: Workspace };
+type WindowState = { width: number; height: number; maximized: boolean };
+type StoredSettings = Settings & { trustedRepositories: Record<string, string>; workspace: Workspace; windowState?: WindowState };
 let settings: StoredSettings = { recent: [], theme: 'dark', trustedRepositories: {}, workspace: { paths: [], activePath: null } };
 let environment: NodeJS.ProcessEnv = {};
 let window: BrowserWindow | undefined;
@@ -426,13 +427,37 @@ function installRoutes() {
   });
 }
 
+function readWindowState(value?: WindowState): WindowState | undefined {
+  if (!value || ![value.width, value.height].every(n => Number.isInteger(n) && n > 0 && n <= 32767)) return;
+  return { width: value.width, height: value.height, maximized: value.maximized === true };
+}
+
 function createWindow() {
-  window = new BrowserWindow({
-    width: 1440, height: 920, minWidth: 850, minHeight: 570, backgroundColor: '#11151d',
+  const { width = 1440, height = 920, maximized } = settings.windowState ?? {};
+  const owner = new BrowserWindow({
+    width, height, show: false, minWidth: 850, minHeight: 570, backgroundColor: '#11151d',
     title: 'Git Warden', autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
     },
+  });
+  window = owner;
+  if (maximized) owner.maximize();
+  owner.show();
+  // The native macOS app menu already provides Command+Q.
+  if (process.platform !== 'darwin') {
+    owner.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.control && !input.alt && !input.shift && !input.meta && input.key.toLowerCase() === 'q') {
+        event.preventDefault();
+        app.quit();
+      }
+    });
+  }
+  owner.on('close', () => {
+    const { width, height } = owner.getNormalBounds();
+    try {
+      writeSettings({ ...settings, windowState: { width, height, maximized: owner.isMaximized() } });
+    } catch (error) { console.warn('Could not save window size', error); }
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
@@ -459,6 +484,7 @@ else void app.whenReady().then(async () => {
     settings = {
       recent: Array.isArray(data.recent) ? data.recent.filter((item: unknown) => typeof item === 'string') : [],
       workspace: readWorkspace(data.workspace),
+      windowState: readWindowState(data.windowState),
       trustedRepositories: data.trustedRepositories && typeof data.trustedRepositories === 'object'
         ? Object.fromEntries(Object.entries(data.trustedRepositories).filter(
           (entry): entry is [string, string] => isAbsolute(entry[0]) && typeof entry[1] === 'string'))
