@@ -8,7 +8,7 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, Change, Commit, CommitTags, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
@@ -70,6 +70,74 @@ function ConfirmationModal({ prompt, finish }: { prompt: Confirmation; finish: (
     <div className="modal-actions">
       <button ref={prompt.enterConfirms ? undefined : defaultButton} onClick={() => finish(false)}>Cancel</button>
       <button className="primary" ref={prompt.enterConfirms ? defaultButton : undefined} onClick={() => finish(true)}>{prompt.button}</button>
+    </div>
+  </Modal>;
+}
+
+function TagEditor({ active, commit, busy, error, run, close }: {
+  active: Snapshot; commit: string; busy: boolean; error: string;
+  run: (action: Action, after?: () => void) => Promise<void>; close: () => void;
+}) {
+  const [data, setData] = useState<CommitTags>();
+  const [loadError, setLoadError] = useState('');
+  const [name, setName] = useState('');
+  const [remote, setRemote] = useState(active.pushTarget?.remote ?? active.remotes[0]?.name ?? '');
+  const [notice, setNotice] = useState('');
+  const destination = active.remotes.some(item => item.name === remote) ? remote : '';
+  useEffect(() => {
+    let cancelled = false;
+    void api.commitTags(active.repo.id, commit).then(result => {
+      if (!cancelled) { setData(result); setLoadError(''); }
+    }, failure => {
+      if (!cancelled) { setData(undefined); setLoadError(message(failure)); }
+    });
+    return () => { cancelled = true; };
+  }, [active, commit]);
+
+  function create(event: FormEvent) {
+    event.preventDefault();
+    setNotice('');
+    void run({ name: 'tag', value: name, secondary: commit }, () => {
+      setName('');
+      setNotice('Created ' + name + ' locally.');
+    });
+  }
+
+  return <Modal title="Edit Tags" onCancel={close}>
+    <div className="tag-editor">
+      <p><code>{commit.slice(0, 12)}</code> {data?.subject}</p>
+      <form onSubmit={create}>
+        <label>New tag<input autoFocus placeholder="Enter tag name" value={name} disabled={busy}
+          onChange={event => setName(event.target.value)} /></label>
+        <button className="primary" disabled={busy || !data || !name.trim()}>Create</button>
+      </form>
+      <label>Push to<select disabled={busy || !active.remotes.length} value={destination}
+        onChange={event => setRemote(event.target.value)}>
+        {!destination && <option value="">{active.remotes.length ? 'Choose a remote' : 'No remotes configured'}</option>}
+        {active.remotes.map(item => <option key={item.name}>{item.name}</option>)}
+      </select></label>
+      <h3>Tags on this commit</h3>
+      {!data && !loadError && <p className="muted">Loading tags…</p>}
+      {data && !data.tags.length && <p className="muted">No local tags on this commit.</p>}
+      <div className="manage-list">{data?.tags.map(({ ref, object }) => {
+        const label = ref.slice('refs/tags/'.length);
+        const expectedTag = { commit, object };
+        return <div key={ref}>
+          <span>{label}</span>
+          <button disabled={busy || !destination} onClick={() => {
+            setNotice('');
+            void run({ name: 'pushTag', value: ref, secondary: destination, expectedTag },
+              () => setNotice('Pushed ' + label + ' to ' + destination + '.'));
+          }}>Push tag</button>
+          <button className="danger" disabled={busy} onClick={() => {
+            setNotice('');
+            void run({ name: 'deleteTag', value: ref, expectedTag }, () => setNotice('Deleted ' + label + ' locally.'));
+          }}>Delete locally</button>
+        </div>;
+      })}</div>
+      {error || loadError ? <p role="alert">{error || loadError}</p> :
+        <p role="status" className="muted">{busy ? 'Running Git…' : notice}</p>}
+      <div className="modal-actions"><button onClick={close}>Close</button></div>
     </div>
   </Modal>;
 }
@@ -328,6 +396,7 @@ function App() {
   const [removal, setRemoval] = useState<{ preview: Removal; drafts: string[] }>();
   const [showSettings, setShowSettings] = useState(false);
   const [showRemotes, setShowRemotes] = useState(false);
+  const [tagCommit, setTagCommit] = useState<string>();
   const [showStashes, setShowStashes] = useState(false);
   const [prompts, setPrompts] = useState<Credentials[]>([]);
   const [confirmations, setConfirmations] = useState<Confirmation[]>([]);
@@ -543,7 +612,7 @@ function App() {
   const changeSignature = JSON.stringify(change);
   const comparisonKey = JSON.stringify(review?.comparison);
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
-    !busy && !creating && !removal && !form && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
+    !busy && !creating && !removal && !form && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
   useEffect(() => {
     if (!repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
@@ -831,7 +900,7 @@ function App() {
         }
       }
       if (!command) return;
-      if (creating || removal) return;
+      if (creating || removal || tagCommit) return;
       if (key === 'o') { event.preventDefault(); open('open'); }
       if (key === 'r') { event.preventDefault(); if (repo) void refresh(repo); }
       if (!fileActionsAvailable || event.defaultPrevented || event.repeat || event.altKey || event.shiftKey ||
@@ -1012,7 +1081,7 @@ function App() {
               <hr />
               <button disabled={busy || !refs.length} onClick={() => ask('Merge into current branch', 'merge', [{ label: 'Branch or tag', options: refs }])}>Merge into current branch</button>
               <button disabled={busy || !refs.length} onClick={() => ask('Rebase current branch', 'rebase', [{ label: 'Rebase onto', options: refs }])}>Rebase current branch</button>
-              <button disabled={busy || !active.head} onClick={() => ask('Create tag', 'tag', [{ label: 'Tag name' }])}>Tag current commit</button>
+              <button disabled={busy || !active.head} onClick={() => { setError(''); setTagCommit(active.head); }}>Edit Tags</button>
               <button disabled={busy || !tags.length || !remotes.length} onClick={() => ask('Push tag', 'pushTag', [
                 { label: 'Local tag', options: tags },
                 { label: 'Remote', options: remotes, value: destination?.remote },
@@ -1105,7 +1174,7 @@ function App() {
                 {commit && <>
                   <button disabled={busy} onClick={() => commitAction('cherryPick', commit)}>Cherry-pick</button>
                   <button disabled={busy} onClick={() => commitAction('revert', commit)}>Revert</button>
-                  <button disabled={busy} onClick={() => ask('Create tag', 'tag', [{ label: 'Tag name' }], { secondary: commit.id })}>Tag</button>
+                  <button disabled={busy} onClick={() => { setError(''); setTagCommit(commit.id); }}>Edit Tags</button>
                 </>}
               </div>
               {messageBody && <pre className="commit-message"><Marked id="message" text={messageBody} /></pre>}
@@ -1146,6 +1215,8 @@ function App() {
       <div className="modal-actions"><button onClick={() => void guarded(async () => setSettings(await api.chooseGit()))}>Choose Git executable</button>
         <button className="primary" onClick={() => setShowSettings(false)}>Done</button></div>
     </Modal>}
+    {tagCommit && active && <TagEditor active={active} commit={tagCommit} busy={busy} error={error}
+      run={run} close={() => setTagCommit(undefined)} />}
     {showRemotes && active && <Modal title="Remotes" onCancel={() => setShowRemotes(false)}>
       <div className="manage-list">{active.remotes.map(remote => <div key={remote.name}>
         <span><strong>{remote.name}</strong><small>Fetch · {remote.fetch}</small><small>Push · {remote.push}</small></span>

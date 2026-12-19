@@ -322,6 +322,13 @@ dialog label { display: grid; gap: 6px; margin: 10px 0; overflow-wrap: anywhere;
 .manage-list > div { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 8px 0; }
 .manage-list span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .manage-list small { display: block; margin-top: 3px; }
+.tag-editor { overflow-wrap: anywhere; }
+.tag-editor code { color: var(--muted); margin-right: 6px; }
+.tag-editor form { display: flex; align-items: end; gap: 8px; margin-top: 16px; }
+.tag-editor form label { flex: 1; min-width: 0; margin: 0; }
+.tag-editor h3 { font-size: 14px; margin: 20px 0 6px; }
+.tag-editor .manage-list { max-height: 32vh; overflow: auto; }
+.tag-editor [role=alert] { color: var(--bad); white-space: pre-wrap; max-height: 100px; overflow: auto; }
 .git-version { margin: 7px 0 0 22px; }
 .setting-path { display: flex; gap: 6px; align-items: center; color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 1020px) {

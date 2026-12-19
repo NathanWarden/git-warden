@@ -266,6 +266,34 @@ test('detects and resolves an externally started merge and a rebase after reopen
   assert.equal(command('show', 'HEAD:shared.txt'), 'other');
 });
 
+test('edits tags on an older commit and keeps remote tags when deleting locally', async t => {
+  const { root, tree, command } = await fixture(t);
+  const remote = join(root, 'origin.git');
+  command('init', '--bare', remote);
+  command('remote', 'add', 'origin', remote);
+  command('commit', '--allow-empty', '-m', 'First release');
+  const commit = command('rev-parse', 'HEAD');
+  assert.deepEqual(await tree.commitTags(commit), { subject: 'First release', tags: [] });
+  command('tag', '-a', 'release/v1', '-m', 'Release');
+  command('commit', '--allow-empty', '-m', 'Next');
+  command('tag', 'later');
+  await tree.action({ name: 'tag', value: 'beta', secondary: commit });
+  const value = 'refs/tags/release/v1';
+  const object = command('rev-parse', value);
+  assert.deepEqual((await tree.commitTags(commit)).tags, [
+    { ref: 'refs/tags/beta', object: commit }, { ref: value, object },
+  ]);
+  const expectedTag = { commit, object };
+  await tree.action({ name: 'pushTag', value, secondary: 'origin', expectedTag });
+  await tree.action({ name: 'deleteTag', value, expectedTag });
+  assert.equal(git(remote, 'show-ref'), object + ' ' + value);
+  assert.deepEqual((await tree.commitTags(commit)).tags, [{ ref: 'refs/tags/beta', object: commit }]);
+  command('tag', 'release/v1');
+  await assert.rejects(tree.action({ name: 'deleteTag', value, expectedTag }), /changed/);
+  await assert.rejects(tree.action({ name: 'pushTag', value, expectedTag, secondary: 'origin' }), /changed/);
+  assert.equal(command('rev-parse', value), command('rev-parse', 'HEAD'));
+});
+
 test('pushes only the selected tag and refuses to replace a remote tag', async t => {
   const { root, tree, command } = await fixture(t);
   const remote = join(root, 'release.git');

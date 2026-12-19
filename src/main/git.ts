@@ -430,6 +430,19 @@ export class Worktree {
     return value;
   }
 
+  async commitTags(commit: string) {
+    if (!oid.test(commit)) throw new Error('Choose a commit.');
+    const [subject, refs] = await Promise.all([
+      this.run(['show', '-s', '--no-show-signature', '--format=%s', commit, '--']),
+      this.run(['tag', '--list', '--points-at', commit, '--format=%(objectname) %(refname)', '--sort=refname']),
+    ]);
+    const tags = line(refs).split('\n').filter(Boolean).map(row => {
+      const [object, ref] = row.split(' ');
+      return { ref, object };
+    });
+    return { subject: line(subject), tags };
+  }
+
   private async resolveRef(name: string): Promise<string> {
     const resolved = line(await this.run(['rev-parse', '--verify', '--end-of-options', name + '^{commit}']));
     if (!oid.test(resolved)) throw new Error('Could not resolve the selected revision.');
@@ -714,13 +727,26 @@ export class Worktree {
         await run([...args, ...(secondary ? ['-m', secondary] : []), '--', id]); return;
       }
       case 'tag': await run(['tag', '--', argument(value), ...(secondary ? [await this.resolveRef(secondary)] : [])]); return;
-      case 'pushTag': {
+      case 'deleteTag': case 'pushTag': {
         const ref = argument(value);
-        const remote = argument(secondary);
         if (!ref.startsWith('refs/tags/')) throw new Error('Choose a local tag.');
+        const expected = action.expectedTag;
+        if (expected || name === 'deleteTag') {
+          if (!expected || !oid.test(expected.object) || !oid.test(expected.commit) ||
+              line(await run(['show-ref', '--verify', '--hash', ref])) !== expected.object ||
+              await this.resolveRef(expected.object) !== expected.commit) {
+            throw new Error('The tag changed. Review the tag list and try again.');
+          }
+          if (name === 'deleteTag') {
+            await run(['update-ref', '--no-deref', '-d', ref, expected.object]);
+            return;
+          }
+        } else {
+          await run(['show-ref', '--verify', '--quiet', ref]);
+        }
+        const remote = argument(secondary);
         if (!(await this.remotes()).some(item => item.name === remote)) throw new Error('Choose a configured remote.');
-        await run(['show-ref', '--verify', '--quiet', ref]);
-        await run(['push', '--progress', '--no-follow-tags', '--', remote, ref + ':' + ref]);
+        await run(['push', '--progress', '--no-follow-tags', '--', remote, (expected?.object ?? ref) + ':' + ref]);
         return;
       }
       case 'stash': await run(['stash', 'push', '--include-untracked', ...(value?.trim() ? ['-m', value] : [])]); return;

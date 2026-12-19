@@ -31,6 +31,8 @@ if (!restart) {
   command('init', '-b', 'main');
   command('config', 'user.name', 'Smoke Test');
   command('config', 'user.email', 'smoke@example.test');
+  command('init', '--bare', join(root, 'origin.git'));
+  command('remote', 'add', 'origin', join(root, 'origin.git'));
 } else {
   renameSync(join(repo, '.git'), join(root, 'old-git-dir'));
   command('init', '-b', 'main');
@@ -479,6 +481,31 @@ async function main() {
     Object.getOwnPropertyDescriptor(prototype, 'value').set.call(control, ${JSON.stringify(value)});
     control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
   })()`);
+  const tagButton = selector => `[...document.querySelectorAll('${selector} button')].find(b => b.textContent === 'Edit Tags')`;
+  const editor = "document.querySelector('.tag-editor')";
+  await run(`${tagButton('.file-actions')}.click()`);
+  await watch(`${editor}?.textContent.includes('No local tags')`, 'empty tag editor');
+  await setControl('.tag-editor input', 'smoke-v1');
+  await run(`${editor}.querySelector('form button').click()`);
+  await watch(`${editor}.querySelector('.manage-list span')?.textContent === 'smoke-v1'`, 'created local tag');
+  await run(`${editor}.querySelector('.manage-list button').click()`);
+  await watch(`${editor}.textContent.includes('Pushed smoke-v1 to origin') && ${ready}`, 'push tag from History');
+  await run(`${editor}.querySelector('.modal-actions button').click()`);
+  await run("document.querySelector('.repo-toolbar details.menu:not(.worktrees) summary').click()");
+  await run(`${tagButton('.repo-toolbar')}.click()`);
+  await watch(`${editor}?.querySelector('.manage-list span')?.textContent === 'smoke-v1'`, 'current commit tags');
+  const deleteTag = () => run(`${editor}.querySelector('.danger').click()`);
+  await deleteTag();
+  await waitForConfirmation('Delete local tag?');
+  await run(`${confirmation}.querySelector('.modal-actions button').click()`);
+  await watch(`${ready} && !${confirmation}`, 'cancel tag deletion');
+  assert.equal(command('tag', '--list').trim(), 'smoke-v1');
+  await deleteTag();
+  await waitForConfirmation('Delete local tag?');
+  await acceptConfirmation();
+  await watch(`${editor}.textContent.includes('No local tags')`, 'delete local tag');
+  assert.equal(command('--git-dir', join(root, 'origin.git'), 'tag', '--list').trim(), 'smoke-v1');
+  await run(`${editor}.querySelector('.modal-actions button').click()`);
   await setControl('.history-search select', 'message');
   await setControl('.history-search input', 'no such commit');
   await watch("!document.querySelector('.commit-row') && document.querySelector('.history-list').textContent.includes('No commits found')",

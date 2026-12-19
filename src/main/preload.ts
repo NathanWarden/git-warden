@@ -24,6 +24,7 @@ const api: Warden = {
   changeCount: (id, path) => ipcRenderer.invoke('changeCount', id, path),
   switchWorktree: (id, path) => ipcRenderer.invoke('switchWorktree', id, path),
   snapshot: id => ipcRenderer.invoke('snapshot', id),
+  commitTags: (id, commit) => ipcRenderer.invoke('commitTags', id, commit),
   diff: (...args) => ipcRenderer.invoke('diff', ...args),
   history: (...args) => ipcRenderer.invoke('history', ...args),
   review: (...args) => ipcRenderer.invoke('review', ...args),

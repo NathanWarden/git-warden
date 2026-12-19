@@ -52,10 +52,15 @@ export interface Conflict { base: Version; current: Version; incoming: Version; 
 export type ActionName =
   | 'stage' | 'unstage' | 'discard' | 'stageHunk' | 'unstageHunk' | 'commit' | 'amend'
   | 'createBranch' | 'switch' | 'renameBranch' | 'deleteBranch' | 'merge' | 'rebase'
-  | 'cherryPick' | 'revert' | 'tag' | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
+  | 'cherryPick' | 'revert' | 'tag' | 'deleteTag' | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
   | 'addRemote' | 'editRemote' | 'editPushRemote' | 'removeRemote' | 'fetch' | 'pull' | 'pullMerge' | 'pullRebase'
   | 'publish' | 'push' | 'pushTag' | 'continue' | 'skip' | 'abort' | 'resolve';
+export interface CommitTags {
+  subject: string;
+  tags: { ref: string; object: string }[];
+}
 export interface Action {
+  expectedTag?: { commit: string; object: string };
   name: ActionName; change?: Change; changes?: Change[]; value?: string; secondary?: string; token?: string;
   hunk?: number; branch?: string; resolution?: 'current' | 'incoming' | 'delete' | 'edit';
 }
@@ -81,6 +86,7 @@ export interface Warden {
   changeCount(repo: string, path: string): Promise<number>;
   switchWorktree(repo: string, path: string): Promise<Repository | undefined>;
   snapshot(repo: string): Promise<Snapshot>;
+  commitTags(repo: string, commit: string): Promise<CommitTags>;
   diff(repo: string, change: Change, comparison?: Comparison): Promise<Diff>;
   history(repo: string, path?: string, limit?: number, search?: HistorySearch): Promise<Commit[]>;
   review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;

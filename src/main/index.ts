@@ -369,6 +369,7 @@ function installRoutes() {
   });
   route('switchWorktree', (id: string, path: string) => openRepository(path, 'open', undefined, undefined, lookup(id)));
   route('snapshot', (id: string) => lookup(id).snapshot());
+  route('commitTags', (id: string, commit: string) => lookup(id).commitTags(commit));
   route('diff', (id: string, change: Change, comparison?: Comparison) => lookup(id).diff(change, comparison));
   route('history', (id: string, path?: string, limit?: number, search?: HistorySearch) => lookup(id).history(path, limit, search));
   route('review', (id: string, target: string, base?: string, parent?: number) => lookup(id).review(target, base, parent));
@@ -385,6 +386,8 @@ function installRoutes() {
   });
   route('action', async (id: string, action: Action) => {
     const tree = lookup(id);
+    if (action.name === 'deleteTag' && !(await confirm('Delete local tag?',
+      `Delete ${action.value?.replace(/^refs\/tags\//, '')} from this repository? Remote copies will be kept.`, 'Delete locally'))) return false;
     if (action.name === 'discard') {
       const files = action.changes ?? (action.change ? [action.change] : []);
       if (!Array.isArray(files) || !files.length) throw new Error('Select a file first.');
