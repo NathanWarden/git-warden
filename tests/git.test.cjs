@@ -345,6 +345,45 @@ test('confirms each push destination and protects remote tags changed after revi
   assert.deepEqual(paths.map(path => git(path, 'rev-parse', value)), [object, commit, object, object]);
 });
 
+test('deletes only reviewed remote tags and keeps local, unrelated and concurrently changed refs', async t => {
+  const { root, tree, command } = await fixture(t);
+  command('commit', '--allow-empty', '-m', 'First');
+  const first = command('rev-parse', 'HEAD');
+  command('tag', '-a', 'release', '-m', 'Release');
+  command('commit', '--allow-empty', '-m', 'Next');
+  const next = command('rev-parse', 'HEAD');
+  const value = 'refs/tags/release';
+  const object = command('rev-parse', value);
+  const paths = ['fetch', 'published', 'changed', 'empty'].map(name => join(root, name + '.git'));
+  command('remote', 'add', 'origin', paths[0]);
+  for (const path of paths) {
+    command('init', '--bare', path);
+    command('push', path, 'main:refs/heads/release');
+    if (path !== paths[0]) command('remote', 'set-url', '--add', '--push', 'origin', path);
+    if (path !== paths[3]) command('push', path, value);
+  }
+  git(paths[2], 'update-ref', value, first);
+  const action = { name: 'deleteRemoteTag', value, secondary: 'origin', expectedTag: { object, commit: first } };
+  assert.equal(await tree.updateRemoteTag(action, async () => false), false);
+  assert.equal(git(paths[1], 'rev-parse', value), object);
+  const report = await tree.updateRemoteTag(action, async detail => {
+    assert.match(detail, /Delete release from origin/);
+    assert.match(detail, /different from local/);
+    assert.match(detail, /Already absent/);
+    assert.ok(!detail.includes(paths[0]));
+    git(paths[2], 'update-ref', value, next);
+    return true;
+  });
+  assert.match(report, /published.git: Deleted/);
+  assert.match(report, /changed.git: Failed/);
+  assert.match(report, /empty.git: Already absent/);
+  assert.equal(command('rev-parse', value), object);
+  assert.equal(git(paths[0], 'rev-parse', value), object);
+  assert.equal(git(paths[1], 'tag', '--list'), '');
+  assert.equal(git(paths[1], 'rev-parse', 'refs/heads/release'), next);
+  assert.equal(git(paths[2], 'rev-parse', value), next);
+});
+
 test('checks tag objects against the selected push URLs without fetching', async t => {
   const { root, tree, command } = await fixture(t);
   const first = join(root, 'first.git');

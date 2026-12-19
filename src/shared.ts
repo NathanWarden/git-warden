@@ -52,7 +52,8 @@ export interface Conflict { base: Version; current: Version; incoming: Version; 
 export type ActionName =
   | 'stage' | 'unstage' | 'discard' | 'stageHunk' | 'unstageHunk' | 'commit' | 'amend'
   | 'createBranch' | 'switch' | 'renameBranch' | 'deleteBranch' | 'merge' | 'rebase'
-  | 'cherryPick' | 'revert' | 'tag' | 'moveTag' | 'updateRemoteTag' | 'deleteTag' | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
+  | 'cherryPick' | 'revert' | 'tag' | 'moveTag' | 'updateRemoteTag' | 'deleteRemoteTag' | 'deleteTag'
+  | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
   | 'addRemote' | 'editRemote' | 'editPushRemote' | 'removeRemote' | 'fetch' | 'pull' | 'pullMerge' | 'pullRebase'
   | 'publish' | 'push' | 'pushTag' | 'continue' | 'skip' | 'abort' | 'resolve';
 export type TagStatus = 'Pushed' | 'Not pushed' | 'Different on remote' | 'Partially pushed';

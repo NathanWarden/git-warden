@@ -152,7 +152,7 @@ function TagEditor({ active, commit, busy, error, run, close }: {
         </select></label>
         <button disabled={busy || !source}>Move here</button>
       </form>
-      <label>Push to<select className="tag-remote" disabled={busy || !active.remotes.length} value={destination}
+      <label>Remote<select className="tag-remote" disabled={busy || !active.remotes.length} value={destination}
         onChange={event => { setRemote(event.target.value); setNotice(''); setStatuses(undefined); }}>
         {!destination && <option value="">{active.remotes.length ? 'Choose a remote' : 'No remotes configured'}</option>}
         {active.remotes.map(item => <option key={item.name}>{item.name}</option>)}
@@ -184,6 +184,12 @@ function TagEditor({ active, commit, busy, error, run, close }: {
             setNotice('');
             void run({ name: 'deleteTag', value: ref, expectedTag }, () => setNotice('Deleted ' + label + ' locally.'));
           }}>Delete locally</button>
+          <button className="danger" disabled={busy || !destination || status === 'Checking…' || status === 'Not pushed'}
+            onClick={() => {
+              setNotice('');
+              void run({ name: 'deleteRemoteTag', value: ref, secondary: destination, expectedTag },
+                result => setNotice(result || '')).then(refreshStatus);
+            }}>Delete from remote</button>
         </div>;
       })}</div>
       {error || loadError ? <p role="alert">{error || loadError}</p> :

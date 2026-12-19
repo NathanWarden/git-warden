@@ -534,6 +534,20 @@ async function main() {
   await acceptConfirmation();
   await tagState('Pushed');
   assert.equal(command('--git-dir', join(root, 'origin.git'), 'rev-parse', 'move-me'), command('rev-parse', 'HEAD'));
+  const deleteRemote = async () => {
+    await run(`[...${editor}.querySelectorAll('button')].find(button => button.textContent === 'Delete from remote').click()`);
+    await waitForConfirmation('Delete remote tag?');
+    assert.ok(await run(`${confirmation}.textContent.includes('Delete move-me from origin')`));
+  };
+  await deleteRemote();
+  pressKey('Escape');
+  await watch(`${ready} && !${confirmation}`, 'cancel remote deletion');
+  await tagState('Pushed');
+  await deleteRemote();
+  await acceptConfirmation();
+  await tagState('Not pushed');
+  assert.equal(command('rev-parse', 'move-me'), command('rev-parse', 'HEAD'));
+  assert.equal(command('--git-dir', join(root, 'origin.git'), 'tag', '--list').trim(), 'smoke-v1');
   await run(`${editor}.querySelector('.modal-actions button').click()`);
   await setControl('.history-search select', 'message');
   await setControl('.history-search input', 'no such commit');

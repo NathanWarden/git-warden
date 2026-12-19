@@ -387,9 +387,11 @@ function installRoutes() {
   });
   route('action', async (id: string, action: Action) => {
     const tree = lookup(id);
-    if (action.name === 'updateRemoteTag') {
+    if (action.name === 'updateRemoteTag' || action.name === 'deleteRemoteTag') {
+      const deleting = action.name === 'deleteRemoteTag';
       return withRepositoryLock(tree, () => tree.updateRemoteTag(action, detail =>
-        confirm('Update remote tag?', detail, 'Update remote tag')));
+        deleting ? confirm('Delete remote tag?', detail, 'Delete from remote')
+          : confirm('Update remote tag?', detail, 'Update remote tag')));
     }
     if (action.name === 'deleteTag' && !(await confirm('Delete local tag?',
       `Delete ${action.value?.replace(/^refs\/tags\//, '')} from this repository? Remote copies will be kept.`, 'Delete locally'))) return false;

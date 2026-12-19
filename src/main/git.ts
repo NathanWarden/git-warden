@@ -520,7 +520,9 @@ export class Worktree {
 
   async updateRemoteTag(action: Action, confirm: (detail: string) => Promise<boolean>) {
     const { ref, object, commit } = await this.checkedTag(action);
-    await this.annotation(object, commit);
+    const deleting = action.name === 'deleteRemoteTag';
+    if (!deleting) await this.annotation(object, commit);
+    const next = deleting ? '' : object;
     const remote = argument(action.secondary);
     const urls = await this.pushUrls(remote);
     // Keep URLs with credentials out of the renderer and target exactly one push URL per lease.
@@ -537,7 +539,7 @@ export class Worktree {
       const old = refs.get(ref) ?? '';
       const prior = refs.get(ref + '^{}') ?? old;
       if (old && (!oid.test(old) || !oid.test(prior))) throw new Error('Invalid remote tag.');
-      if (old && old !== prior && old !== object) {
+      if (!deleting && old && old !== prior && old !== object) {
         // Inspect an unfamiliar annotation without creating local tags or updating FETCH_HEAD.
         if (!(await this.run(['cat-file', '-t', old], { allowed: [128] })).length) {
           await this.run(['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--', alias, ref], { env });
@@ -547,10 +549,15 @@ export class Worktree {
       const label = redact(url);
       const change = old === object ? 'Already current' : !old ? 'Create' : 'Replace';
       const describe = (id: string, tag: string) => id === tag ? id.slice(0, 12) : `${id.slice(0, 12)} (tag ${tag.slice(0, 12)})`;
-      const detail = `${label}\n${change}: ${describe(prior, old) || 'absent'} → ${describe(commit, object)}`;
+      const detail = deleting
+        ? `${label}\n${old ? 'Delete ' + describe(prior, old) + (old !== object ? ' (different from local)' : '') : 'Already absent'}`
+        : `${label}\n${change}: ${describe(prior, old) || 'absent'} → ${describe(commit, object)}`;
       plans.push({ alias, env, old, label, detail });
     }
-    const summary = `Tag ${ref.slice('refs/tags/'.length)} on ${remote}\n\n` + plans.map(plan => plan.detail).join('\n\n');
+    const name = ref.slice('refs/tags/'.length);
+    if (deleting && plans.every(plan => !plan.old)) return `${name} is already absent from ${remote}.`;
+    const heading = deleting ? `Delete ${name} from ${remote}? Your local tag will be kept.` : `Tag ${name} on ${remote}`;
+    const summary = heading + '\n\n' + plans.map(plan => plan.detail).join('\n\n');
     if (!await confirm(summary)) return false;
     await this.checkedTag(action);
     if (JSON.stringify(await this.pushUrls(remote)) !== JSON.stringify(urls)) {
@@ -558,11 +565,14 @@ export class Worktree {
     }
     const results = [];
     for (const { alias, env, old, label } of plans) {
-      if (old === object) { results.push(label + ': Already current'); continue; }
+      if (old === next) {
+        results.push(label + (deleting ? ': Already absent' : ': Already current'));
+        continue;
+      }
       try {
         await this.run(['push', '--no-follow-tags', '--recurse-submodules=no', '--force-with-lease=' + ref + ':' + old,
-          '--', alias, object + ':' + ref], { env });
-        results.push(label + ': Updated');
+          '--', alias, next + ':' + ref], { env });
+        results.push(label + (deleting ? ': Deleted' : ': Updated'));
       } catch (failure) {
         results.push(label + ': Failed. ' + (failure instanceof Error ? failure.message : 'Check the remote.'));
       }
