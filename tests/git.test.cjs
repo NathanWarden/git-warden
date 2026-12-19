@@ -360,6 +360,21 @@ test('reports a missing Git executable', async t => {
   await assert.rejects(new Git(join(root, 'missing-git')).open(root), /Choose an installed Git executable/);
 });
 
+test('history and searches follow the selected worktree HEAD', async t => {
+  const { tree, command } = await fixture(t);
+  assert.deepEqual(await tree.history(), []);
+  command('commit', '--allow-empty', '-m', 'Base');
+  const folder = await mkdtemp(join(tmpdir(), 'warden-history-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  command('worktree', 'add', '-b', 'release/1.0', folder);
+  const linked = await new Git().open(folder);
+  git(folder, 'commit', '--allow-empty', '-m', 'Release only');
+  command('commit', '--allow-empty', '-m', 'Main only');
+  assert.deepEqual((await linked.history()).map(item => item.subject), ['Release only', 'Base']);
+  assert.deepEqual((await tree.history()).map(item => item.subject), ['Main only', 'Base']);
+  assert.deepEqual(await linked.history(undefined, 150, { kind: 'message', query: 'Main only' }), []);
+});
+
 test('lists worktrees and isolates staged changes for identical paths', async t => {
   const { tree, write, command } = await fixture(t);
   await write('shared.txt', 'base\n');

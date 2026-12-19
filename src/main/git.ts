@@ -463,9 +463,10 @@ export class Worktree {
       else throw new Error('Unknown history search.');
     }
     const status = await this.status();
-    if (path) args.push('--follow', '--', path);
-    else args.push('--all', ...(status.head ? ['HEAD'] : []));
-    if (path && !status.head) return [];
+    if (!status.head) return [];
+    if (path) args.push('--follow');
+    args.push('HEAD', '--');
+    if (path) args.push(path);
     const records = (await this.run(args)).toString('utf8').split('\0');
     const commits: Commit[] = [];
     let lanes: string[] = [];
