@@ -554,6 +554,19 @@ async function main() {
   await tagState('Not pushed');
   assert.equal(command('rev-parse', 'move-me'), command('rev-parse', 'HEAD'));
   assert.equal(command('--git-dir', join(root, 'origin.git'), 'tag', '--list').trim(), 'smoke-v1');
+  const startRename = async () => {
+    await run(`[...${editor}.querySelectorAll('.manage-list button')].find(button => button.textContent === 'Rename').click()`);
+    await watch("document.querySelector('.rename-tag input')?.value === 'move-me'", 'rename prefilled');
+  };
+  await startRename();
+  await run("document.querySelector('.rename-tag button[type=button]').click()");
+  await watch("!document.querySelector('.rename-tag')", 'rename canceled');
+  await startRename();
+  await setControl('.rename-tag input', 'smoke-v1');
+  await watch("document.querySelector('.rename-tag button.primary')?.disabled === false", 'rename available');
+  await run("document.querySelector('.rename-tag button.primary').click()");
+  await tagState('Pushed');
+  assert.equal(command('tag', '--list').trim(), 'smoke-v1');
   await run(`${editor}.querySelector('.modal-actions button').click()`);
   await setControl('.history-search select', 'message');
   await setControl('.history-search input', 'no such commit');

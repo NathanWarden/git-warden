@@ -81,6 +81,7 @@ function TagEditor({ active, commit, busy, error, run, close }: {
   const [data, setData] = useState<CommitTags>();
   const [loadError, setLoadError] = useState('');
   const [name, setName] = useState('');
+  const [rename, setRename] = useState<{ ref: string; object: string; name: string }>();
   const [selection, setSelection] = useState('');
   const source = data?.sources.find(tag => tag.ref + ':' + tag.object === selection && !tag.signed);
   const [remote, setRemote] = useState(active.pushTarget?.remote ?? active.remotes[0]?.name ?? '');
@@ -169,6 +170,28 @@ function TagEditor({ active, commit, busy, error, run, close }: {
         const label = ref.slice('refs/tags/'.length);
         const expectedTag = { commit, object };
         const status = !destination ? 'No remote selected' : statuses === null ? 'Unknown' : statuses?.[ref] ?? 'Checking…';
+        if (rename?.ref === ref && rename.object === object) {
+          const taken = active.refs.includes('refs/tags/' + rename.name) && rename.name !== label;
+          return <form className="rename-tag" key={ref} onSubmit={event => {
+            event.preventDefault();
+            setNotice('');
+            void run({ name: 'renameTag', value: ref, secondary: rename.name, expectedTag }, () => {
+              setRename(undefined);
+              setNotice(`Renamed ${label} to ${rename.name} locally. Remote tags are unchanged.`);
+            });
+          }}>
+            <label>Rename {label} locally
+              <input autoFocus value={rename.name} disabled={busy} onFocus={event => event.target.select()}
+                onChange={event => setRename({ ...rename, name: event.target.value })}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') { event.preventDefault(); setRename(undefined); }
+                }} />
+            </label>
+            <button className="primary" disabled={busy || taken || !rename.name.trim() || rename.name === label}>Rename</button>
+            <button type="button" disabled={busy} onClick={() => setRename(undefined)}>Cancel</button>
+            <small>{taken ? 'A local tag already uses this name.' : 'Published tags keep their current names.'}</small>
+          </form>;
+        }
         return <div key={ref}>
           <span>{label}<small className="tag-status" data-status={status}>{status}</small></span>
           {status === 'Different on remote' ? <button disabled={busy} onClick={() => {
@@ -180,6 +203,10 @@ function TagEditor({ active, commit, busy, error, run, close }: {
             void run({ name: 'pushTag', value: ref, secondary: destination, expectedTag },
               () => setNotice('Pushed ' + label + ' to ' + destination + '.')).then(refreshStatus);
           }}>Push tag</button>}
+          <button disabled={busy} onClick={() => {
+            setNotice('');
+            setRename({ ref, object, name: label });
+          }}>Rename</button>
           <button className="danger" disabled={busy} onClick={() => {
             setNotice('');
             void run({ name: 'deleteTag', value: ref, expectedTag }, () => setNotice('Deleted ' + label + ' locally.'));

@@ -266,6 +266,45 @@ test('detects and resolves an externally started merge and a rebase after reopen
   assert.equal(command('show', 'HEAD:shared.txt'), 'other');
 });
 
+test('renames local tags atomically while keeping tag objects and published names intact', async t => {
+  const { root, tree, command } = await fixture(t);
+  const remote = join(root, 'origin.git');
+  command('init', '--bare', remote);
+  command('remote', 'add', 'origin', remote);
+  command('commit', '--allow-empty', '-m', 'Release');
+  const commit = command('rev-parse', 'HEAD');
+  command('tag', 'plain');
+  command('tag', '-a', 'annotated', '-m', 'Original message');
+  command('tag', '-a', 'signed', '-m', 'Release\n\n-----BEGIN SSH SIGNATURE-----\ntest\n-----END SSH SIGNATURE-----');
+  command('push', 'origin', 'refs/tags/plain');
+  const { tags } = await tree.commitTags(commit);
+  for (const { ref, object } of tags) {
+    const secondary = 'release/' + ref.slice('refs/tags/'.length);
+    await tree.action({ name: 'renameTag', value: ref, secondary, expectedTag: { object, commit } });
+    assert.equal(command('rev-parse', 'refs/tags/' + secondary), object);
+  }
+  assert.equal(command('tag', '--list'), 'release/annotated\nrelease/plain\nrelease/signed');
+  assert.equal(git(remote, 'tag', '--list'), 'plain');
+});
+
+test('rejects invalid, duplicate and stale renames without losing either tag', async t => {
+  const { tree, command } = await fixture(t);
+  command('commit', '--allow-empty', '-m', 'First');
+  const commit = command('rev-parse', 'HEAD');
+  command('tag', 'old');
+  command('tag', 'taken');
+  const rename = secondary => tree.action({ name: 'renameTag', value: 'refs/tags/old', secondary,
+    expectedTag: { object: commit, commit } });
+  for (const name of ['old', 'taken', 'bad name', '-invalid', 'bad\nname']) await assert.rejects(rename(name));
+  assert.equal(command('rev-parse', 'refs/tags/old'), commit);
+  assert.equal(command('rev-parse', 'refs/tags/taken'), commit);
+  command('commit', '--allow-empty', '-m', 'Next');
+  command('tag', '-f', 'old');
+  await assert.rejects(rename('new'), /changed/);
+  assert.equal(command('rev-parse', 'refs/tags/old'), command('rev-parse', 'HEAD'));
+  assert.equal(command('tag', '--list', 'new'), '');
+});
+
 test('moves lightweight and annotated tags, preserving messages and blocking stale or signed tags', async t => {
   const { tree, command } = await fixture(t);
   command('commit', '--allow-empty', '-m', 'First');

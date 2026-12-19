@@ -865,6 +865,20 @@ export class Worktree {
       }
       case 'tag': await run(['tag', '--', argument(value), ...(secondary ? [await this.resolveRef(secondary)] : [])]); return;
       case 'moveTag': return this.moveTag(action);
+      case 'renameTag': {
+        const { ref, object } = await this.checkedTag(action);
+        const next = 'refs/tags/' + argument(secondary);
+        if (next === ref) throw new Error('Choose a different tag name.');
+        await run(['check-ref-format', next]).catch((error) => {
+          if (error instanceof GitError && error.code === 1) throw new Error('Enter a valid Git tag name.');
+          throw error;
+        });
+        // Keep the exact tag object, including any signature. Both ref changes must succeed together.
+        await run(['update-ref', '--no-deref', '--stdin', '-z'], {
+          input: `create ${next}\0${object}\0delete ${ref}\0${object}\0`,
+        });
+        return;
+      }
       case 'deleteTag': case 'pushTag': {
         const ref = argument(value);
         if (!ref.startsWith('refs/tags/')) throw new Error('Choose a local tag.');

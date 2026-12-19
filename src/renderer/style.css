@@ -334,6 +334,8 @@ dialog:has(.tag-editor) { width: min(680px, calc(100vw - 32px)); }
 .tag-status[data-status="Pushed"] { color: var(--good); }
 .tag-status[data-status="Different on remote"], .tag-status[data-status="Partially pushed"] { color: var(--warn); }
 .tag-editor .manage-list { max-height: 32vh; overflow: auto; }
+.tag-editor form.rename-tag { flex-wrap: wrap; margin: 0; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.rename-tag small { flex-basis: 100%; }
 .tag-editor [role=alert] { color: var(--bad); white-space: pre-wrap; max-height: 100px; overflow: auto; }
 .git-version { margin: 7px 0 0 22px; }
 .setting-path { display: flex; gap: 6px; align-items: center; color: var(--muted); overflow-wrap: anywhere; }
