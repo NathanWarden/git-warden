@@ -55,6 +55,7 @@ export type ActionName =
   | 'cherryPick' | 'revert' | 'tag' | 'deleteTag' | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
   | 'addRemote' | 'editRemote' | 'editPushRemote' | 'removeRemote' | 'fetch' | 'pull' | 'pullMerge' | 'pullRebase'
   | 'publish' | 'push' | 'pushTag' | 'continue' | 'skip' | 'abort' | 'resolve';
+export type TagStatus = 'Pushed' | 'Not pushed' | 'Different on remote' | 'Partially pushed';
 export interface CommitTags {
   subject: string;
   tags: { ref: string; object: string }[];
@@ -87,6 +88,7 @@ export interface Warden {
   switchWorktree(repo: string, path: string): Promise<Repository | undefined>;
   snapshot(repo: string): Promise<Snapshot>;
   commitTags(repo: string, commit: string): Promise<CommitTags>;
+  tagStatus(repo: string, remote: string, tags: CommitTags['tags']): Promise<Record<string, TagStatus>>;
   diff(repo: string, change: Change, comparison?: Comparison): Promise<Diff>;
   history(repo: string, path?: string, limit?: number, search?: HistorySearch): Promise<Commit[]>;
   review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;

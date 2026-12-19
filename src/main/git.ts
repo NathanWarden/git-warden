@@ -4,7 +4,7 @@ import { lstat, readdir, readFile, readlink, realpath, unlink, writeFile } from 
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
   Action, Change, Commit, Comparison, Conflict, Diff, FileMatch, FindOptions, HistorySearch, Hunk, Operation, Remote, Repository,
-  Review, Snapshot, Version, NewWorktree, Removal,
+  Review, Snapshot, Version, NewWorktree, Removal, CommitTags, TagStatus,
 } from '../shared';
 import { audioMime } from '../shared';
 import { compile, diffSegments, findMatches } from '../search';
@@ -441,6 +441,29 @@ export class Worktree {
       return { ref, object };
     });
     return { subject: line(subject), tags };
+  }
+
+  async tagStatus(remote: string, tags: CommitTags['tags']): Promise<Record<string, TagStatus>> {
+    const urls = line(await this.run(['remote', 'get-url', '--push', '--all', '--', argument(remote)])).split('\n');
+    const targets = await Promise.all(urls.map(async url => {
+      // Background checks can use saved credentials but should never open a sign-in dialog.
+      const output = await this.run(['ls-remote', '--tags', '--refs', '--', url], {
+        env: { GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'never' },
+      });
+      const refs = new Map<string, string>();
+      for (const row of line(output).split('\n')) {
+        const [object, ref] = row.split('\t');
+        if (ref) refs.set(ref, object);
+      }
+      return refs;
+    }));
+    const statuses: Record<string, TagStatus> = {};
+    for (const { ref, object } of tags) {
+      const found = targets.map(target => target.get(ref)).filter(Boolean);
+      statuses[ref] = found.some(id => id !== object) ? 'Different on remote'
+        : !found.length ? 'Not pushed' : found.length === targets.length ? 'Pushed' : 'Partially pushed';
+    }
+    return statuses;
   }
 
   private async resolveRef(name: string): Promise<string> {

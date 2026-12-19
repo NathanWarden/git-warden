@@ -266,6 +266,32 @@ test('detects and resolves an externally started merge and a rebase after reopen
   assert.equal(command('show', 'HEAD:shared.txt'), 'other');
 });
 
+test('checks tag objects against the selected push URLs without fetching', async t => {
+  const { root, tree, command } = await fixture(t);
+  const first = join(root, 'first.git');
+  const second = join(root, 'second.git');
+  for (const path of [first, second]) command('init', '--bare', path);
+  command('remote', 'add', 'origin', first);
+  command('remote', 'add', 'other', second);
+  command('commit', '--allow-empty', '-m', 'Base');
+  command('tag', '-a', 'v1', '-m', 'Release');
+  command('tag', 'local');
+  const { tags } = await tree.commitTags(command('rev-parse', 'HEAD'));
+  const ref = 'refs/tags/v1';
+  await tree.action({ name: 'pushTag', value: ref, secondary: 'origin' });
+  assert.deepEqual(await tree.tagStatus('origin', tags), { [ref]: 'Pushed', 'refs/tags/local': 'Not pushed' });
+  assert.equal((await tree.tagStatus('other', tags))[ref], 'Not pushed');
+  command('remote', 'set-url', '--push', 'other', first);
+  assert.equal((await tree.tagStatus('other', tags))[ref], 'Pushed');
+  command('remote', 'set-url', '--add', '--push', 'other', second);
+  assert.equal((await tree.tagStatus('other', tags))[ref], 'Partially pushed');
+  git(first, 'update-ref', ref, command('rev-parse', 'HEAD'));
+  assert.equal((await tree.tagStatus('origin', tags))[ref], 'Different on remote');
+  command('remote', 'add', 'offline', join(root, 'missing.git'));
+  await assert.rejects(tree.tagStatus('offline', tags));
+  await assert.rejects(tree.tagStatus(first, tags));
+});
+
 test('edits tags on an older commit and keeps remote tags when deleting locally', async t => {
   const { root, tree, command } = await fixture(t);
   const remote = join(root, 'origin.git');

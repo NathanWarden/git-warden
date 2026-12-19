@@ -8,7 +8,7 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, CommitTags, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, Change, Commit, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
@@ -83,16 +83,34 @@ function TagEditor({ active, commit, busy, error, run, close }: {
   const [name, setName] = useState('');
   const [remote, setRemote] = useState(active.pushTarget?.remote ?? active.remotes[0]?.name ?? '');
   const [notice, setNotice] = useState('');
-  const destination = active.remotes.some(item => item.name === remote) ? remote : '';
+  const target = active.remotes.find(item => item.name === remote);
+  const destination = target?.name ?? '';
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [statuses, setStatuses] = useState<Record<string, TagStatus> | null>();
+  const refreshStatus = () => setRefreshCount(count => count + 1);
   useEffect(() => {
     let cancelled = false;
     void api.commitTags(active.repo.id, commit).then(result => {
-      if (!cancelled) { setData(result); setLoadError(''); }
+      if (cancelled) return;
+      // File watchers refresh the snapshot even when the tags haven't changed.
+      setData(previous => JSON.stringify(previous) === JSON.stringify(result) ? previous : result);
+      setLoadError('');
     }, failure => {
       if (!cancelled) { setData(undefined); setLoadError(message(failure)); }
     });
     return () => { cancelled = true; };
   }, [active, commit]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setStatuses(undefined);
+    if (destination && data?.tags.length) {
+      void api.tagStatus(active.repo.id, destination, data.tags).then(result => {
+        if (!cancelled) setStatuses(result);
+      }, () => { if (!cancelled) setStatuses(null); });
+    }
+    return () => { cancelled = true; };
+  }, [active.repo.id, destination, target?.push, data, refreshCount]);
 
   function create(event: FormEvent) {
     event.preventDefault();
@@ -112,22 +130,28 @@ function TagEditor({ active, commit, busy, error, run, close }: {
         <button className="primary" disabled={busy || !data || !name.trim()}>Create</button>
       </form>
       <label>Push to<select disabled={busy || !active.remotes.length} value={destination}
-        onChange={event => setRemote(event.target.value)}>
+        onChange={event => { setRemote(event.target.value); setNotice(''); setStatuses(undefined); }}>
         {!destination && <option value="">{active.remotes.length ? 'Choose a remote' : 'No remotes configured'}</option>}
         {active.remotes.map(item => <option key={item.name}>{item.name}</option>)}
       </select></label>
-      <h3>Tags on this commit</h3>
+      <div className="tag-heading">
+        <h3>Tags on this commit</h3>
+        {destination && !!data?.tags.length && <button className="icon" aria-label="Refresh tag status"
+          title="Refresh tag status" disabled={busy} onClick={refreshStatus}><RefreshCw size={15} /></button>}
+      </div>
+      {destination && statuses === null && <p className="muted">Could not check {destination}. Check your connection or access and refresh.</p>}
       {!data && !loadError && <p className="muted">Loading tags…</p>}
       {data && !data.tags.length && <p className="muted">No local tags on this commit.</p>}
       <div className="manage-list">{data?.tags.map(({ ref, object }) => {
         const label = ref.slice('refs/tags/'.length);
         const expectedTag = { commit, object };
+        const status = !destination ? 'No remote selected' : statuses === null ? 'Unknown' : statuses?.[ref] ?? 'Checking…';
         return <div key={ref}>
-          <span>{label}</span>
+          <span>{label}<small className="tag-status" data-status={status}>{status}</small></span>
           <button disabled={busy || !destination} onClick={() => {
             setNotice('');
             void run({ name: 'pushTag', value: ref, secondary: destination, expectedTag },
-              () => setNotice('Pushed ' + label + ' to ' + destination + '.'));
+              () => setNotice('Pushed ' + label + ' to ' + destination + '.')).then(refreshStatus);
           }}>Push tag</button>
           <button className="danger" disabled={busy} onClick={() => {
             setNotice('');

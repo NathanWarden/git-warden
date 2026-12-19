@@ -33,6 +33,8 @@ if (!restart) {
   command('config', 'user.email', 'smoke@example.test');
   command('init', '--bare', join(root, 'origin.git'));
   command('remote', 'add', 'origin', join(root, 'origin.git'));
+  command('init', '--bare', join(root, 'secondary.git'));
+  command('remote', 'add', 'secondary', join(root, 'secondary.git'));
 } else {
   renameSync(join(repo, '.git'), join(root, 'old-git-dir'));
   command('init', '-b', 'main');
@@ -487,13 +489,17 @@ async function main() {
   await watch(`${editor}?.textContent.includes('No local tags')`, 'empty tag editor');
   await setControl('.tag-editor input', 'smoke-v1');
   await run(`${editor}.querySelector('form button').click()`);
-  await watch(`${editor}.querySelector('.manage-list span')?.textContent === 'smoke-v1'`, 'created local tag');
+  const tagState = state => watch(`${editor}?.querySelector('.tag-status')?.textContent === ${JSON.stringify(state)}`, state);
+  await tagState('Not pushed');
   await run(`${editor}.querySelector('.manage-list button').click()`);
   await watch(`${editor}.textContent.includes('Pushed smoke-v1 to origin') && ${ready}`, 'push tag from History');
+  await tagState('Pushed');
+  await setControl('.tag-editor select', 'secondary');
+  await tagState('Not pushed');
   await run(`${editor}.querySelector('.modal-actions button').click()`);
   await run("document.querySelector('.repo-toolbar details.menu:not(.worktrees) summary').click()");
   await run(`${tagButton('.repo-toolbar')}.click()`);
-  await watch(`${editor}?.querySelector('.manage-list span')?.textContent === 'smoke-v1'`, 'current commit tags');
+  await tagState('Pushed');
   const deleteTag = () => run(`${editor}.querySelector('.danger').click()`);
   await deleteTag();
   await waitForConfirmation('Delete local tag?');
