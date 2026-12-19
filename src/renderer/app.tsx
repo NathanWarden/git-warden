@@ -76,11 +76,13 @@ function ConfirmationModal({ prompt, finish }: { prompt: Confirmation; finish: (
 
 function TagEditor({ active, commit, busy, error, run, close }: {
   active: Snapshot; commit: string; busy: boolean; error: string;
-  run: (action: Action, after?: () => void) => Promise<void>; close: () => void;
+  run: (action: Action, after?: (result: string | void) => void) => Promise<void>; close: () => void;
 }) {
   const [data, setData] = useState<CommitTags>();
   const [loadError, setLoadError] = useState('');
   const [name, setName] = useState('');
+  const [selection, setSelection] = useState('');
+  const source = data?.sources.find(tag => tag.ref + ':' + tag.object === selection && !tag.signed);
   const [remote, setRemote] = useState(active.pushTarget?.remote ?? active.remotes[0]?.name ?? '');
   const [notice, setNotice] = useState('');
   const target = active.remotes.find(item => item.name === remote);
@@ -121,6 +123,17 @@ function TagEditor({ active, commit, busy, error, run, close }: {
     });
   }
 
+  function move(event: FormEvent) {
+    event.preventDefault();
+    if (!source) return;
+    setNotice('');
+    void run({ name: 'moveTag', value: source.ref, secondary: commit,
+      expectedTag: { object: source.object, commit: source.commit } }, () => {
+      setSelection('');
+      setNotice('Moved ' + source.ref.slice(10) + ' here locally.');
+    });
+  }
+
   return <Modal title="Edit Tags" onCancel={close}>
     <div className="tag-editor">
       <p><code>{commit.slice(0, 12)}</code> {data?.subject}</p>
@@ -129,7 +142,17 @@ function TagEditor({ active, commit, busy, error, run, close }: {
           onChange={event => setName(event.target.value)} /></label>
         <button className="primary" disabled={busy || !data || !name.trim()}>Create</button>
       </form>
-      <label>Push to<select disabled={busy || !active.remotes.length} value={destination}
+      <form onSubmit={move} className="move-tag">
+        <label>Move existing tag<select disabled={busy || !data?.sources.length} value={source ? selection : ''}
+          onChange={event => setSelection(event.target.value)}>
+          <option value="">{data?.sources.length ? 'Choose a tag' : 'No tags on other commits'}</option>
+          {data?.sources.map(tag => <option key={tag.ref} value={tag.ref + ':' + tag.object} disabled={tag.signed}>
+            {tag.ref.slice(10)} · {tag.commit.slice(0, 12)}{tag.signed ? ' (signed, cannot move)' : ''}
+          </option>)}
+        </select></label>
+        <button disabled={busy || !source}>Move here</button>
+      </form>
+      <label>Push to<select className="tag-remote" disabled={busy || !active.remotes.length} value={destination}
         onChange={event => { setRemote(event.target.value); setNotice(''); setStatuses(undefined); }}>
         {!destination && <option value="">{active.remotes.length ? 'Choose a remote' : 'No remotes configured'}</option>}
         {active.remotes.map(item => <option key={item.name}>{item.name}</option>)}
@@ -148,11 +171,15 @@ function TagEditor({ active, commit, busy, error, run, close }: {
         const status = !destination ? 'No remote selected' : statuses === null ? 'Unknown' : statuses?.[ref] ?? 'Checking…';
         return <div key={ref}>
           <span>{label}<small className="tag-status" data-status={status}>{status}</small></span>
-          <button disabled={busy || !destination} onClick={() => {
+          {status === 'Different on remote' ? <button disabled={busy} onClick={() => {
+            setNotice('');
+            void run({ name: 'updateRemoteTag', value: ref, secondary: destination, expectedTag },
+              result => setNotice(result || '')).then(refreshStatus);
+          }}>Update remote tag</button> : <button disabled={busy || !destination} onClick={() => {
             setNotice('');
             void run({ name: 'pushTag', value: ref, secondary: destination, expectedTag },
               () => setNotice('Pushed ' + label + ' to ' + destination + '.')).then(refreshStatus);
-          }}>Push tag</button>
+          }}>Push tag</button>}
           <button className="danger" disabled={busy} onClick={() => {
             setNotice('');
             void run({ name: 'deleteTag', value: ref, expectedTag }, () => setNotice('Deleted ' + label + ' locally.'));
@@ -992,11 +1019,14 @@ function App() {
     void api.close(tab.repository?.id ?? path).catch(failure => setError(message(failure)));
   }
 
-  function run(action: Action, after?: () => void) {
+  function run(action: Action, after?: (result: string | void) => void) {
     if (!repo) return Promise.resolve();
     const id = repo;
     return guarded(async () => {
-      try { if (await api.action(id, action) !== false) after?.(); }
+      try {
+        const result = await api.action(id, action);
+        if (result !== false) after?.(result);
+      }
       finally { if (latestRepo.current === id) await refresh(id); }
     });
   }

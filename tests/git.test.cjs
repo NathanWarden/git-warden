@@ -266,6 +266,85 @@ test('detects and resolves an externally started merge and a rebase after reopen
   assert.equal(command('show', 'HEAD:shared.txt'), 'other');
 });
 
+test('moves lightweight and annotated tags, preserving messages and blocking stale or signed tags', async t => {
+  const { tree, command } = await fixture(t);
+  command('commit', '--allow-empty', '-m', 'First');
+  const first = command('rev-parse', 'HEAD');
+  command('tag', 'plain');
+  command('tag', '-a', 'release/v1', '-m', 'Release 🌍\n\nDetails');
+  const original = command('cat-file', 'tag', 'release/v1');
+  command('tag', '-a', 'signed', '-m', 'Release\n\n-----BEGIN SSH SIGNATURE-----\ntest\n-----END SSH SIGNATURE-----');
+  command('commit', '--allow-empty', '-m', 'Second');
+  const second = command('rev-parse', 'HEAD');
+  const { sources } = await tree.commitTags(second);
+  assert.deepEqual(sources.map(tag => tag.signed), [false, false, true]);
+  const move = tag => tree.action({ name: 'moveTag', value: tag.ref, expectedTag: tag, secondary: second });
+  await move(sources[0]);
+  await assert.rejects(move(sources[0]), /changed/);
+  await move(sources[1]);
+  await assert.rejects(move(sources[2]), /Signed/);
+  assert.equal(command('rev-parse', 'plain'), second);
+  assert.equal(command('rev-parse', 'release/v1^{}'), second);
+  assert.equal(command('cat-file', 'tag', 'release/v1').split('\n\n').slice(1).join('\n\n'),
+    original.split('\n\n').slice(1).join('\n\n'));
+  assert.equal(command('rev-parse', 'signed^{}'), first);
+  assert.deepEqual((await tree.commitTags(first)).tags.map(tag => tag.ref), ['refs/tags/signed']);
+});
+
+test('refuses to replace a signed remote annotation absent from the local repository', async t => {
+  const { root, tree, command } = await fixture(t);
+  const remote = join(root, 'published.git');
+  command('init', '--bare', remote);
+  command('remote', 'add', 'origin', remote);
+  command('commit', '--allow-empty', '-m', 'Base');
+  command('push', 'origin', 'main');
+  git(remote, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'tag', '-a', 'v1', 'main',
+    '-m', 'Release\n\n-----BEGIN PGP SIGNATURE-----\ntest\n-----END PGP SIGNATURE-----');
+  const published = git(remote, 'rev-parse', 'refs/tags/v1');
+  command('commit', '--allow-empty', '-m', 'Next');
+  command('tag', 'v1');
+  const commit = command('rev-parse', 'HEAD');
+  await assert.rejects(tree.updateRemoteTag({ name: 'updateRemoteTag', value: 'refs/tags/v1', secondary: 'origin',
+    expectedTag: { commit, object: commit } }, async () => assert.fail('Must block before confirmation')), /Signed tags/);
+  assert.equal(git(remote, 'rev-parse', 'refs/tags/v1'), published);
+  assert.equal(command('rev-parse', 'refs/tags/v1'), commit);
+});
+
+test('confirms each push destination and protects remote tags changed after review', async t => {
+  const { root, tree, command } = await fixture(t);
+  const paths = ['conflict', 'changed', 'current', 'empty'].map(name => join(root, name + '.git'));
+  command('commit', '--allow-empty', '-m', 'One');
+  const first = command('rev-parse', 'HEAD');
+  command('tag', '-a', 'v1', '-m', 'Original');
+  const old = command('rev-parse', 'v1');
+  command('commit', '--allow-empty', '-m', 'Two');
+  const commit = command('rev-parse', 'HEAD');
+  command('remote', 'add', 'origin', paths[0]);
+  for (const path of paths) {
+    command('init', '--bare', path);
+    command('remote', 'set-url', '--add', '--push', 'origin', path);
+    command('push', path, 'main');
+  }
+  const value = 'refs/tags/v1';
+  command('push', paths[0], value);
+  git(paths[1], 'update-ref', value, first);
+  await tree.action({ name: 'moveTag', value, secondary: commit, expectedTag: { object: old, commit: first } });
+  const object = command('rev-parse', value);
+  command('push', paths[2], value);
+  const action = { name: 'updateRemoteTag', value, secondary: 'origin', expectedTag: { object, commit } };
+  assert.equal(await tree.updateRemoteTag(action, async () => false), false);
+  assert.equal(git(paths[0], 'rev-parse', value), old);
+  const report = await tree.updateRemoteTag(action, async detail => {
+    for (const path of paths) assert.ok(detail.includes(path));
+    assert.ok(detail.includes(first.slice(0, 12)) && detail.includes(commit.slice(0, 12)));
+    git(paths[1], 'update-ref', value, commit);
+    return true;
+  });
+  assert.match(report, /changed.git: Failed/);
+  assert.match(report, /current.git: Already current/);
+  assert.deepEqual(paths.map(path => git(path, 'rev-parse', value)), [object, commit, object, object]);
+});
+
 test('checks tag objects against the selected push URLs without fetching', async t => {
   const { root, tree, command } = await fixture(t);
   const first = join(root, 'first.git');
@@ -299,7 +378,7 @@ test('edits tags on an older commit and keeps remote tags when deleting locally'
   command('remote', 'add', 'origin', remote);
   command('commit', '--allow-empty', '-m', 'First release');
   const commit = command('rev-parse', 'HEAD');
-  assert.deepEqual(await tree.commitTags(commit), { subject: 'First release', tags: [] });
+  assert.deepEqual(await tree.commitTags(commit), { subject: 'First release', tags: [], sources: [] });
   command('tag', '-a', 'release/v1', '-m', 'Release');
   command('commit', '--allow-empty', '-m', 'Next');
   command('tag', 'later');

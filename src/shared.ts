@@ -52,13 +52,14 @@ export interface Conflict { base: Version; current: Version; incoming: Version; 
 export type ActionName =
   | 'stage' | 'unstage' | 'discard' | 'stageHunk' | 'unstageHunk' | 'commit' | 'amend'
   | 'createBranch' | 'switch' | 'renameBranch' | 'deleteBranch' | 'merge' | 'rebase'
-  | 'cherryPick' | 'revert' | 'tag' | 'deleteTag' | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
+  | 'cherryPick' | 'revert' | 'tag' | 'moveTag' | 'updateRemoteTag' | 'deleteTag' | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
   | 'addRemote' | 'editRemote' | 'editPushRemote' | 'removeRemote' | 'fetch' | 'pull' | 'pullMerge' | 'pullRebase'
   | 'publish' | 'push' | 'pushTag' | 'continue' | 'skip' | 'abort' | 'resolve';
 export type TagStatus = 'Pushed' | 'Not pushed' | 'Different on remote' | 'Partially pushed';
 export interface CommitTags {
   subject: string;
   tags: { ref: string; object: string }[];
+  sources: { ref: string; object: string; commit: string; signed: boolean }[];
 }
 export interface Action {
   expectedTag?: { commit: string; object: string };
@@ -94,7 +95,7 @@ export interface Warden {
   review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;
   searchChanges(repo: string, options: FindOptions, comparison?: Comparison): Promise<FileMatch[]>;
   conflict(repo: string, change: Change): Promise<Conflict>;
-  action(repo: string, action: Action): Promise<void | false>;
+  action(repo: string, action: Action): Promise<void | false | string>;
   credential(id: string, answer?: string): Promise<void>;
   confirm(id: string, approved: boolean): Promise<void>;
   onRefresh(callback: (repo?: string) => void): () => void;

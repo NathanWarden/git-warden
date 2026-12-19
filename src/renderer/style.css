@@ -326,6 +326,8 @@ dialog label { display: grid; gap: 6px; margin: 10px 0; overflow-wrap: anywhere;
 .tag-editor code { color: var(--muted); margin-right: 6px; }
 .tag-editor form { display: flex; align-items: end; gap: 8px; margin-top: 16px; }
 .tag-editor form label { flex: 1; min-width: 0; margin: 0; }
+.tag-editor form select { min-width: 0; width: 100%; }
+.tag-editor [role=status] { white-space: pre-wrap; max-height: 140px; overflow: auto; }
 .tag-heading { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
 .tag-editor h3 { font-size: 14px; margin: 6px 0; }
 .tag-status[data-status="Pushed"] { color: var(--good); }

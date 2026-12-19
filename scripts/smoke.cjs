@@ -494,7 +494,7 @@ async function main() {
   await run(`${editor}.querySelector('.manage-list button').click()`);
   await watch(`${editor}.textContent.includes('Pushed smoke-v1 to origin') && ${ready}`, 'push tag from History');
   await tagState('Pushed');
-  await setControl('.tag-editor select', 'secondary');
+  await setControl('.tag-remote', 'secondary');
   await tagState('Not pushed');
   await run(`${editor}.querySelector('.modal-actions button').click()`);
   await run("document.querySelector('.repo-toolbar details.menu:not(.worktrees) summary').click()");
@@ -511,6 +511,29 @@ async function main() {
   await acceptConfirmation();
   await watch(`${editor}.textContent.includes('No local tags')`, 'delete local tag');
   assert.equal(command('--git-dir', join(root, 'origin.git'), 'tag', '--list').trim(), 'smoke-v1');
+  await run(`${editor}.querySelector('.modal-actions button').click()`);
+  const oldCommit = command('commit-tree', 'HEAD^{tree}', '-m', 'Earlier release').trim();
+  command('tag', 'move-me', oldCommit);
+  command('push', 'origin', 'refs/tags/move-me');
+  await run(`${tagButton('.file-actions')}.click()`);
+  await watch(`${editor}?.querySelector('.move-tag select')?.options.length === 2`, 'tag on another commit');
+  await setControl('.move-tag select', 'refs/tags/move-me:' + oldCommit);
+  await run(`${editor}.querySelector('.move-tag button').click()`);
+  await tagState('Different on remote');
+  const updateTag = async () => {
+    await run(`${editor}.querySelector('.manage-list button').click()`);
+    await waitForConfirmation('Update remote tag?');
+    assert.ok(await run(`${confirmation}.textContent.includes('${oldCommit.slice(0, 12)}')`));
+  };
+  await updateTag();
+  pressKey('Escape');
+  await watch(`${ready} && !${confirmation}`, 'cancel remote update');
+  assert.equal(command('--git-dir', join(root, 'origin.git'), 'rev-parse', 'move-me').trim(), oldCommit);
+  await tagState('Different on remote');
+  await updateTag();
+  await acceptConfirmation();
+  await tagState('Pushed');
+  assert.equal(command('--git-dir', join(root, 'origin.git'), 'rev-parse', 'move-me'), command('rev-parse', 'HEAD'));
   await run(`${editor}.querySelector('.modal-actions button').click()`);
   await setControl('.history-search select', 'message');
   await setControl('.history-search input', 'no such commit');

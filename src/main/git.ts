@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readdir, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
@@ -29,7 +29,7 @@ export function redact(value: string): string {
 }
 
 interface RunOptions {
-  input?: string;
+  input?: string | Buffer;
   allowed?: number[];
   limit?: number;
   progress?: (message: string) => void;
@@ -430,21 +430,29 @@ export class Worktree {
     return value;
   }
 
-  async commitTags(commit: string) {
+  async commitTags(commit: string): Promise<CommitTags> {
     if (!oid.test(commit)) throw new Error('Choose a commit.');
+    const format = '%(refname) %(objectname) %(objecttype) %(*objectname) %(*objecttype) %(if)%(contents:signature)%(then)signed%(end)';
     const [subject, refs] = await Promise.all([
       this.run(['show', '-s', '--no-show-signature', '--format=%s', commit, '--']),
-      this.run(['tag', '--list', '--points-at', commit, '--format=%(objectname) %(refname)', '--sort=refname']),
+      this.run(['for-each-ref', '--format=' + format, '--sort=refname', 'refs/tags']),
     ]);
-    const tags = line(refs).split('\n').filter(Boolean).map(row => {
-      const [object, ref] = row.split(' ');
-      return { ref, object };
-    });
-    return { subject: line(subject), tags };
+    const result: CommitTags = { subject: line(subject), tags: [], sources: [] };
+    for (const row of line(refs).split('\n')) {
+      const [ref, object, type, peeled, targetType, signature] = row.split(' ');
+      const target = type === 'commit' ? object : targetType === 'commit' ? peeled : undefined;
+      if (target === commit) result.tags.push({ ref, object });
+      else if (target) result.sources.push({ ref, object, commit: target, signed: type === 'tag' && !!signature });
+    }
+    return result;
+  }
+
+  private async pushUrls(remote: string) {
+    return line(await this.run(['remote', 'get-url', '--push', '--all', '--', argument(remote)])).split('\n');
   }
 
   async tagStatus(remote: string, tags: CommitTags['tags']): Promise<Record<string, TagStatus>> {
-    const urls = line(await this.run(['remote', 'get-url', '--push', '--all', '--', argument(remote)])).split('\n');
+    const urls = await this.pushUrls(remote);
     const targets = await Promise.all(urls.map(async url => {
       // Background checks can use saved credentials but should never open a sign-in dialog.
       const output = await this.run(['ls-remote', '--tags', '--refs', '--', url], {
@@ -464,6 +472,102 @@ export class Worktree {
         : !found.length ? 'Not pushed' : found.length === targets.length ? 'Pushed' : 'Partially pushed';
     }
     return statuses;
+  }
+
+  private async checkedTag(action: Action) {
+    const ref = argument(action.value);
+    const expected = action.expectedTag;
+    if (!ref.startsWith('refs/tags/') || !expected || !oid.test(expected.object) || !oid.test(expected.commit)) {
+      throw new Error('Choose a local tag.');
+    }
+    if (line(await this.run(['show-ref', '--verify', '--hash', ref])) !== expected.object ||
+        await this.resolveRef(expected.object) !== expected.commit) {
+      throw new Error('The tag changed. Review the tag list and try again.');
+    }
+    return { ref, object: expected.object, commit: expected.commit };
+  }
+
+  private async annotation(object: string, commit: string) {
+    if (object === commit) return;
+    const raw = await this.run(['cat-file', 'tag', object]);
+    if (!raw.subarray(0, 100).toString().startsWith('object ' + commit + '\ntype commit\n')) {
+      throw new Error('Only tags pointing directly to a commit can be moved.');
+    }
+    const separator = raw.indexOf('\n\n');
+    if (separator < 0) throw new Error('Cannot read the tag annotation.');
+    const message = raw.subarray(separator + 2);
+    if (/^-----BEGIN (?:PGP SIGNATURE|PGP MESSAGE|SSH SIGNATURE|SIGNED MESSAGE)-----/m.test(message.toString())) {
+      throw new Error('Signed tags cannot be moved.');
+    }
+    return message;
+  }
+
+  private async moveTag(action: Action) {
+    const { ref, object, commit } = await this.checkedTag(action);
+    const target = argument(action.secondary);
+    if (!oid.test(target) || target === commit || await this.resolveRef(target) !== target) {
+      throw new Error('Choose a different destination commit.');
+    }
+    const message = await this.annotation(object, commit);
+    let next = target;
+    if (message) {
+      const tagger = line(await this.run(['var', 'GIT_COMMITTER_IDENT']));
+      const header = Buffer.from(`object ${target}\ntype commit\ntag ${ref.slice('refs/tags/'.length)}\ntagger ${tagger}\n\n`);
+      next = line(await this.run(['mktag'], { input: Buffer.concat([header, message]) }));
+    }
+    await this.run(['update-ref', '--no-deref', ref, next, object]);
+  }
+
+  async updateRemoteTag(action: Action, confirm: (detail: string) => Promise<boolean>) {
+    const { ref, object, commit } = await this.checkedTag(action);
+    await this.annotation(object, commit);
+    const remote = argument(action.secondary);
+    const urls = await this.pushUrls(remote);
+    // Keep URLs with credentials out of the renderer and target exactly one push URL per lease.
+    const plans = [];
+    for (const url of urls) {
+      const alias = 'warden-' + randomUUID();
+      const env = { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'remote.' + alias + '.url',
+        GIT_CONFIG_VALUE_0: url, GIT_CONFIG_KEY_1: 'remote.' + alias + '.pushurl', GIT_CONFIG_VALUE_1: url };
+      const rows = line(await this.run(['ls-remote', '--tags', '--', alias, ref, ref + '^{}'], { env }));
+      const refs = new Map(rows.split('\n').map(row => {
+        const [id, name] = row.split('\t');
+        return [name, id];
+      }));
+      const old = refs.get(ref) ?? '';
+      const prior = refs.get(ref + '^{}') ?? old;
+      if (old && (!oid.test(old) || !oid.test(prior))) throw new Error('Invalid remote tag.');
+      if (old && old !== prior && old !== object) {
+        // Inspect an unfamiliar annotation without creating local tags or updating FETCH_HEAD.
+        if (!(await this.run(['cat-file', '-t', old], { allowed: [128] })).length) {
+          await this.run(['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--', alias, ref], { env });
+        }
+        await this.annotation(old, prior);
+      }
+      const label = redact(url);
+      const change = old === object ? 'Already current' : !old ? 'Create' : 'Replace';
+      const describe = (id: string, tag: string) => id === tag ? id.slice(0, 12) : `${id.slice(0, 12)} (tag ${tag.slice(0, 12)})`;
+      const detail = `${label}\n${change}: ${describe(prior, old) || 'absent'} → ${describe(commit, object)}`;
+      plans.push({ alias, env, old, label, detail });
+    }
+    const summary = `Tag ${ref.slice('refs/tags/'.length)} on ${remote}\n\n` + plans.map(plan => plan.detail).join('\n\n');
+    if (!await confirm(summary)) return false;
+    await this.checkedTag(action);
+    if (JSON.stringify(await this.pushUrls(remote)) !== JSON.stringify(urls)) {
+      throw new Error('Push destinations changed. Review them again.');
+    }
+    const results = [];
+    for (const { alias, env, old, label } of plans) {
+      if (old === object) { results.push(label + ': Already current'); continue; }
+      try {
+        await this.run(['push', '--no-follow-tags', '--recurse-submodules=no', '--force-with-lease=' + ref + ':' + old,
+          '--', alias, object + ':' + ref], { env });
+        results.push(label + ': Updated');
+      } catch (failure) {
+        results.push(label + ': Failed. ' + (failure instanceof Error ? failure.message : 'Check the remote.'));
+      }
+    }
+    return results.join('\n');
   }
 
   private async resolveRef(name: string): Promise<string> {
@@ -750,18 +854,15 @@ export class Worktree {
         await run([...args, ...(secondary ? ['-m', secondary] : []), '--', id]); return;
       }
       case 'tag': await run(['tag', '--', argument(value), ...(secondary ? [await this.resolveRef(secondary)] : [])]); return;
+      case 'moveTag': return this.moveTag(action);
       case 'deleteTag': case 'pushTag': {
         const ref = argument(value);
         if (!ref.startsWith('refs/tags/')) throw new Error('Choose a local tag.');
         const expected = action.expectedTag;
         if (expected || name === 'deleteTag') {
-          if (!expected || !oid.test(expected.object) || !oid.test(expected.commit) ||
-              line(await run(['show-ref', '--verify', '--hash', ref])) !== expected.object ||
-              await this.resolveRef(expected.object) !== expected.commit) {
-            throw new Error('The tag changed. Review the tag list and try again.');
-          }
+          const checked = await this.checkedTag(action);
           if (name === 'deleteTag') {
-            await run(['update-ref', '--no-deref', '-d', ref, expected.object]);
+            await run(['update-ref', '--no-deref', '-d', ref, checked.object]);
             return;
           }
         } else {
