@@ -101,6 +101,7 @@ async function main() {
   await app.whenReady();
   await until(() => BrowserWindow.getAllWindows().length, 'window');
   const window = BrowserWindow.getAllWindows()[0];
+  window.webContents.setBackgroundThrottling(false);
   const run = (code, userGesture) => window.webContents.executeJavaScript(code, userGesture);
   const watch = async (value, label) => until(() => run(value), label);
   const confirmation = "document.querySelector('dialog[open]:has(.confirmation-detail)')";
@@ -245,6 +246,10 @@ async function main() {
   const batch = ['batch-a.txt', 'batch-b.txt', 'batch-c.txt'];
   for (const path of batch) writeFileSync(join(repo, path), 'committed\n');
   command('add', '.');
+  for (let i = 0; i < 32; i++) {
+    writeFileSync(join(subfolder, 'trail-' + String(i).padStart(2, '0') + '.txt'), i % 30 ? 'trail\n' : 'waypoint\n');
+  }
+  command('add', 'src');
   command('commit', '-m', 'Initial files');
   writeFileSync(join(repo, 'notes.txt'), 'after\n');
   writeFileSync(join(repo, 'sound.wav'), wav(3));
@@ -493,6 +498,32 @@ async function main() {
     Object.getOwnPropertyDescriptor(prototype, 'value').set.call(control, ${JSON.stringify(value)});
     control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
   })()`);
+  const historyFiles = "document.querySelector('.history-files')";
+  const historyDiffs = "document.querySelector('.history-diffs')";
+  const topFile = path => `${historyFiles}.selectedOptions[0].textContent.includes('${path}') && Math.abs(document.querySelector('[data-path="${path}"]').getBoundingClientRect().top - ${historyDiffs}.getBoundingClientRect().top) < 2`;
+  await watch(topFile('sound.wav'), 'dropdown aligned with audio');
+  assert.ok(await run("document.querySelectorAll('.history-file').length < 20"));
+  await run(`${historyDiffs}.scrollTop = 0`);
+  await watch(`${historyFiles}.selectedIndex === 0`, 'dropdown tracks manual scrolling');
+  await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
+  await watch("!!document.querySelector('.find-bar input')", 'history find');
+  await setControl('.find-bar input', 'waypoint');
+  await watch("document.querySelector('.find-count').textContent === '1 of 2'", 'search includes unloaded files');
+  const currentMatch = "document.querySelector('.history-file mark.find-current')?.closest('.history-file').dataset.path";
+  await watch(currentMatch + " === 'src/trail-00.txt'", 'first matching file');
+  await run("document.querySelector('[aria-label=\"Next match\"]').click()");
+  const matchInView = `(() => {
+    const mark = document.querySelector('.history-file mark.find-current')?.getBoundingClientRect();
+    const pane = ${historyDiffs}.getBoundingClientRect();
+    return mark && mark.top >= pane.top && mark.bottom <= pane.bottom;
+  })()`;
+  await watch(currentMatch + " === 'src/trail-30.txt' && " + matchInView, 'jump to unloaded match');
+  await run("document.querySelector('[aria-label=\"Previous match\"]').click()");
+  await watch(currentMatch + " === 'src/trail-00.txt' && " + matchInView, 'previous file match');
+  await run("document.querySelector('[aria-label=\"Only show files with matches\"]').click()");
+  await watch(`${historyFiles}.options.length === 2 && document.querySelectorAll('.history-file .text-diff').length === 2`, 'filter history files');
+  await run("document.querySelector('[aria-label=\"Only show files with matches\"]').click()");
+  await run("document.querySelector('[aria-label=\"Close find\"]').click()");
   const tagButton = selector => `[...document.querySelectorAll('${selector} button')].find(b => b.textContent === 'Edit Tags')`;
   const editor = "document.querySelector('.tag-editor')";
   await run(`${tagButton('.file-actions')}.click()`);

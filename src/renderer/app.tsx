@@ -19,6 +19,8 @@ import type { FindState } from './find';
 import { compile, conflictSegments, diffSegments, findMatches } from '../search';
 import type { Segment } from '../search';
 import type { RepositoryTab } from './tabs';
+import { HistoryDiff, useHistoryDiff } from './history-diff';
+import type { HistoryNavigation, ReadingPosition } from './history-diff';
 import './style.css';
 
 declare global { interface Window { warden: Warden } }
@@ -496,6 +498,9 @@ function App() {
   const [findActive, setFindActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
   const findJump = useRef(false);
+  const [findStep, setFindStep] = useState(0);
+  const navigation = useRef<HistoryNavigation>(null);
+  const reading = useRef(new Map<string, ReadingPosition>());
   const imageViews = useRef(new Map<string, ImageView>());
   const [split, setSplit] = useState(false);
   const identity = repo && JSON.stringify([repo, current?.repository?.identity]);
@@ -669,13 +674,24 @@ function App() {
   const active = snapshot?.repo.id === repo ? snapshot : undefined;
   const allChanges = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
   const findOptions = { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex };
+  const messageBody = !comparison && review?.message && review.message !== commit?.subject
+    ? review.message.split('\n').slice(1).join('\n').trim() : '';
+  const historyHeader = mode === 'history' && Boolean(commit || comparison);
+  const headerMatches = useMemo(() => {
+    const values: Segment[] = [];
+    if (historyHeader && !comparison && commit) values.push({ id: 'subject', text: commit.subject || '(no subject)' });
+    if (historyHeader && messageBody) values.push({ id: 'message', text: messageBody });
+    return findMatches(values, findOptions);
+  }, [historyHeader, comparison, commit, messageBody, findQuery, find.caseSensitive, find.regex]);
+  const { source, scan, pending } = useHistoryDiff(repo, mode === 'history' ? review : undefined,
+    { ...findOptions, query: find.open ? findQuery : '' }, headerMatches);
   const fileFilter = find.open && find.filterFiles && Boolean(findQuery) && !compile(findOptions).error;
   const searchComparison = mode === 'history' ? review?.comparison : undefined;
   const fileSearchContext = JSON.stringify([repo, mode, searchComparison ?? null]);
   const fileSearchKey = JSON.stringify([fileSearchContext, revision, findQuery, find.caseSensitive, find.regex]);
   const [fileSearch, setFileSearch] = useState<{ context: string; key: string; keys?: Set<string>; error?: string }>();
   useEffect(() => {
-    if (!fileFilter || !repo || !active || (mode === 'history' && !searchComparison)) return;
+    if (!fileFilter || !repo || !active || mode === 'history') return;
     let canceled = false;
     const done = (value: { keys?: Set<string>; error?: string }) => {
       if (!canceled) setFileSearch({ context: fileSearchContext, key: fileSearchKey, ...value });
@@ -686,28 +702,37 @@ function App() {
   }, [fileFilter, fileSearchKey, Boolean(active)]);
   const fileResult = fileFilter && fileSearch?.context === fileSearchContext ? fileSearch : undefined;
   const fileKeys = fileResult?.keys;
-  const changes = fileKeys ? allChanges.filter(item => item.area === 'conflict' || fileKeys.has(fileKey(item)) ||
-    findMatches([{ id: 'path', text: item.path }, { id: 'old', text: item.oldPath ?? '' }], findOptions, 1).total > 0) : allChanges;
+  const matchedPaths = fileFilter && !pending ? scan?.paths : undefined;
+  const changes = useMemo(() => fileKeys || matchedPaths ? allChanges.filter(item => item.area === 'conflict' ||
+    fileKeys?.has(fileKey(item)) || matchedPaths?.has(item.path) ||
+    findMatches([{ id: 'path', text: item.path }, { id: 'old', text: item.oldPath ?? '' }], findOptions, 1).total > 0) : allChanges,
+    [allChanges, fileKeys, matchedPaths, findQuery, find.caseSensitive, find.regex]);
   const fileStatus = fileFilter ? { shown: changes.length, total: allChanges.length,
-    searching: fileResult?.key !== fileSearchKey && !fileResult?.error, error: fileResult?.error } : undefined;
+    searching: mode === 'history' ? pending : fileResult?.key !== fileSearchKey && !fileResult?.error, error: fileResult?.error } : undefined;
   const selectedFiles = changes.filter(item => fileSelection.keys.has(fileKey(item)));
   const currentKey = mode === 'history' ? selected : fileSelection.current;
   const change = changes.find(item => fileKey(item) === currentKey) ?? selectedFiles[0] ?? changes[0];
   const selectionKey = change ? fileKey(change) : undefined;
   const changeSignature = JSON.stringify(change);
   const comparisonKey = JSON.stringify(review?.comparison);
+  const readingKey = JSON.stringify([identity, comparisonKey]);
+  const position = useMemo(() => {
+    const saved = reading.current.get(readingKey) ?? { path: '', offset: 0 };
+    if (comparisonKey) reading.current.set(readingKey, saved);
+    return saved;
+  }, [readingKey]);
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
     !busy && !creating && !removal && !form && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
   useEffect(() => {
-    if (!repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
+    if (mode === 'history' || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
     let canceled = false;
     setDiffError(undefined);
     if (change.area === 'conflict') {
       void api.conflict(repo, change).then(value => { if (!canceled) setConflict(value); },
         failure => { if (!canceled) setDiffError(message(failure)); });
     } else {
-      void api.diff(repo, change, mode === 'history' ? review?.comparison : undefined).then(value => {
+      void api.diff(repo, change).then(value => {
         if (!canceled) setDiff(previous => {
           if (previous?.kind === 'audio' && value.kind === 'audio' &&
             sameAudioSide(previous.before, value.before) && sameAudioSide(previous.after, value.after)) return previous;
@@ -766,21 +791,13 @@ function App() {
       return next;
     });
   }
-  const messageBody = !comparison && review?.message && review.message !== commit?.subject
-    ? review.message.split('\n').slice(1).join('\n').trim() : '';
-  const historyHeader = mode === 'history' && Boolean(commit || comparison);
   const shownConflict = change?.area === 'conflict' ? conflict : undefined;
   const shownDiff = change && change.area !== 'conflict' && !diffError ? diff : undefined;
-  const segments = useMemo(() => {
-    const values: Segment[] = [];
-    if (historyHeader && !comparison && commit) values.push({ id: 'subject', text: commit.subject || '(no subject)' });
-    if (historyHeader && messageBody) values.push({ id: 'message', text: messageBody });
-    if (shownConflict) values.push(...conflictSegments(shownConflict));
-    else if (shownDiff?.kind === 'text') values.push(...diffSegments(shownDiff.hunks));
-    return values;
-  }, [historyHeader, comparison, commit, messageBody, shownConflict, shownDiff]);
-  const findResult = useMemo(() => findMatches(find.open ? segments : [],
-    { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex }), [find.open, segments, findQuery, find.caseSensitive, find.regex]);
+  const segments = useMemo(() => mode === 'history' ? [] : shownConflict ? conflictSegments(shownConflict)
+    : shownDiff?.kind === 'text' ? diffSegments(shownDiff.hunks) : [], [mode, shownConflict, shownDiff]);
+  const localMatches = useMemo(() => findMatches(find.open ? segments : [], findOptions),
+    [find.open, segments, findQuery, find.caseSensitive, find.regex]);
+  const findResult = mode === 'history' ? scan ? { ...headerMatches, total: scan.total, capped: scan.capped } : headerMatches : localMatches;
   const findCurrent = findResult.total ? Math.min(findActive, findResult.total - 1) : 0;
   useEffect(() => {
     if (find.query === findQuery) return;
@@ -790,18 +807,29 @@ function App() {
   useEffect(() => {
     setFindActive(0);
     findJump.current = true;
-  }, [find.open, findQuery, find.caseSensitive, find.regex, identity, mode, selectionKey, comparisonKey, commitId]);
-  useEffect(() => {
+  }, [find.open, findQuery, find.caseSensitive, find.regex, identity, mode, mode === 'changes' ? selectionKey : null, comparisonKey, commitId]);
+  function revealMatch() {
     if (!findJump.current || !find.open || !findResult.total) return;
     const mark = document.querySelector('.review-panel mark.find-current');
     if (!mark) return;
     findJump.current = false;
     mark.scrollIntoView({ block: 'center', inline: 'nearest' });
-  });
+  }
+  useEffect(() => {
+    revealMatch();
+    if (!findJump.current || !scan || !find.open) return;
+    for (const [path, match] of scan.files) {
+      if (findCurrent >= match.first && findCurrent < match.first + match.result.total) {
+        navigation.current?.jump(path);
+        break;
+      }
+    }
+  }, [findCurrent, findStep, scan, find.open, findQuery, segments, headerMatches, comparisonKey]);
   function stepFind(direction: 1 | -1) {
     const total = findResult.total;
     if (!total) return;
     setFindActive((findCurrent + direction + total) % total);
+    setFindStep(step => step + 1);
     findJump.current = true;
   }
   function openFind() {
@@ -818,12 +846,13 @@ function App() {
     if (diff?.kind === 'image') imageViews.current.set(imageKey, imageView);
   }, [diff, imageKey, imageView]);
   function rememberScroll(node: HTMLElement) {
-    if (!node.matches(scrollTargets)) return;
+    if (!node.matches(scrollTargets) || node.closest('.history-diffs')) return;
     positions.current.set(scrollKey(node.id || node.classList[0]), [node.scrollLeft, node.scrollTop]);
   }
   useLayoutEffect(() => {
     if (!active) return;
     for (const node of document.querySelectorAll<HTMLElement>(scrollTargets)) {
+      if (node.closest('.history-diffs')) continue;
       const position = positions.current.get(scrollKey(node.id || node.classList[0]));
       if (position) node.scrollTo(...position);
     }
@@ -944,7 +973,7 @@ function App() {
       const warning = await api.removeWorktree(survivor.id, preview, deleteBranch);
       const owner = JSON.stringify([preview.path, preview.identity]);
       views.current.delete(owner);
-      for (const cache of [positions.current, imageViews.current]) {
+      for (const cache of [positions.current, imageViews.current, reading.current]) {
         for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
       }
       setConflictDrafts(previous => new Map([...previous].filter(([key]) => JSON.parse(key)[0] !== owner)));
@@ -1244,7 +1273,8 @@ function App() {
           </aside>
           <section className="review-panel" aria-label="Repository review"><HighlightProvider value={{ result: find.open ? findResult : undefined, active: findCurrent }}>
             {find.open && <FindBar state={find} update={setFind} result={findResult} active={findCurrent} step={stepFind}
-              searchable={segments.length > 0} pending={find.query !== findQuery} input={findInput} files={fileStatus}
+              searchable={historyHeader || segments.length > 0} pending={find.query !== findQuery}
+              progress={pending ? (scan?.done ?? 0) + ' / ' + allChanges.length + ' files scanned' : undefined} skipped={scan?.skipped} input={findInput} files={fileStatus}
               close={() => setFind(state => ({ ...state, open: false }))} />}
             {mode === 'history' && (commit || comparison) && <div className="history-header">
               <div><h2>{comparison ? 'Revision comparison' : <Marked id="subject" text={commit?.subject || '(no subject)'} />}</h2>
@@ -1267,7 +1297,7 @@ function App() {
               </div>
               {messageBody && <pre className="commit-message"><Marked id="message" text={messageBody} /></pre>}
               {!!changes.length && <select className="history-files" aria-label="Commit changed file" value={selectionKey}
-                onChange={event => setSelected(event.target.value)}>
+                onChange={event => navigation.current?.jump(changes[event.target.selectedIndex].path)}>
                 {changes.map(item => <option key={fileKey(item)} value={fileKey(item)}>{item.status} · {item.oldPath ? item.oldPath + ' → ' : ''}{item.path}</option>)}
               </select>}
             </div>}
@@ -1275,6 +1305,10 @@ function App() {
               detail={allChanges.length ? 'No file name or change matches the search. Turn off file filtering to see every file.' : mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
               : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={conflict} operation={active.operation}
                 busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError} /> :
+                source ? <HistoryDiff key={readingKey} source={source} changes={changes} position={position}
+                  select={path => setSelected(fileKey({ area: 'history', path }))} navigation={navigation}
+                  split={split} setSplit={setSplit} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}
+                  viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={revealMatch} /> :
                 <ReviewPane key={imageKey} imageView={imageView} split={split} setSplit={setSplit} change={change} diff={diff} busy={busy} error={diffError}
                   fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
           </HighlightProvider></section>

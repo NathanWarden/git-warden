@@ -111,6 +111,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   write('guide.md', '# North Pass\n\nFollow the lake trail.\n');
   commit('Clarify the starting point');
   const route = "export const northPass = {\n  name: 'North Pass',\n  distance: 8.4,\n  climb: 610,\n  start: 'Lake parking',\n  end: 'Summit hut',\n  season: 'summer',\n  markers: ['lake', 'ridge'],\n  sound: 'arrival.wav',\n};\n";
+  write('src/markers.js', "export const markers = ['lake', 'ridge'];\n");
   write('src/routes.js', route);
   commit('Map the North Pass route');
   git('tag', 'v1.0');
@@ -157,12 +158,21 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await capture('stashes', 'dialog[open]');
   await click('dialog[open] .modal-actions button');
   await click('.view-tabs button:last-child');
-  await watch("document.querySelectorAll('.commit-row').length >= 6 && document.querySelector('.text-diff')?.textContent.includes('northPass')", 'graph');
+  await watch("document.querySelectorAll('.commit-row').length >= 6 && document.querySelectorAll('.history-file .text-diff').length === 2 && document.querySelector('.history-diffs').textContent.includes('northPass')", 'graph');
   await capture('history');
   await run("[...document.querySelectorAll('.file-actions button')].find(b => b.textContent === 'Edit Tags').click()");
   await watch("document.querySelector('.tag-status')?.textContent === 'Not pushed'", 'tag status');
   await capture('tags', 'dialog[open]');
   await click('.tag-editor .modal-actions button');
+  await click('.compare-button');
+  await watch("!!document.querySelector('dialog[open] select')", 'comparison form');
+  await run(`(() => {
+    const [base, target] = document.querySelectorAll('dialog[open] select');
+    base.value = 'refs/heads/ridge';
+    target.value = 'refs/heads/main';
+    document.querySelector('dialog[open] .primary').click();
+  })()`);
+  await watch("document.querySelector('.history-header h2')?.textContent === 'Revision comparison' && document.querySelectorAll('.history-file .text-diff').length === 3", 'continuous revision comparison');
   await click('.view-tabs button:first-child');
   commit('Update trail markers and audio');
   git('switch', 'ridge');

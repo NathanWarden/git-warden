@@ -1,0 +1,202 @@
+import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Ref } from 'react';
+import type { Change, Diff, Review } from '../shared';
+import { diffSegments, findMatches, matchLimit } from '../search';
+import type { FindOptions, FindResult } from '../search';
+import { HighlightProvider } from './find';
+import { ReviewPane } from './review';
+import type { ImageView } from './review';
+
+interface Preview { diff?: Diff; error?: string }
+interface Matches { first: number; result: FindResult }
+interface Scan {
+  files: Map<string, Matches>;
+  paths: Set<string>;
+  total: number;
+  capped: boolean;
+  skipped: number;
+  done: number;
+}
+
+export function useHistoryDiff(repo: string | undefined, review: Review | undefined, options: FindOptions, header: FindResult) {
+  // Share in-flight requests between the viewport and Find. Only mounted files retain previews.
+  const source = useMemo(() => {
+    if (!repo || !review) return;
+    const pending = new Map<string, Promise<Preview>>();
+    const visible = new Map<string, Preview>();
+    // A fast scroll can replace the viewport queue before earlier Git reads finish.
+    const load = async (change: Change, canceled: () => boolean): Promise<Preview> => {
+      while (pending.size >= 4 && !pending.has(change.path)) {
+        await Promise.race(pending.values());
+        if (canceled()) return {};
+      }
+      const cached = visible.get(change.path);
+      if (cached) return cached;
+      const existing = pending.get(change.path);
+      if (existing) return existing;
+      const request = window.warden.diff(repo, change, review.comparison)
+        .then(diff => ({ diff }), error => ({ error: String(error) }))
+        .finally(() => pending.delete(change.path));
+      pending.set(change.path, request);
+      return request;
+    };
+    return { load, visible, changes: review.changes };
+  }, [repo, review]);
+
+  const search = useMemo(() => source && options.query && !header.error ? { source, options, header } : undefined,
+    [source, options.query, options.regex, options.caseSensitive, header]);
+  const [progress, setProgress] = useState<{ search: typeof search; scan: Scan }>();
+  useEffect(() => {
+    if (!search) { setProgress(undefined); return; }
+    let canceled = false;
+    async function run({ source, options, header }: NonNullable<typeof search>) {
+      const scan: Scan = { files: new Map(), paths: new Set(), total: header.total, capped: header.capped, skipped: 0, done: 0 };
+      // Process a bounded batch in file order so late results never renumber earlier matches.
+      for (let i = 0; i < source.changes.length; i += 2) {
+        const batch = source.changes.slice(i, i + 2);
+        const previews = await Promise.all(batch.map(change => source.load(change, () => canceled)));
+        if (canceled) return;
+        previews.forEach(({ diff }, index) => {
+          const path = batch[index].path;
+          scan.done++;
+          if (!diff || diff.before.kind === 'large' || diff.after.kind === 'large') scan.skipped++;
+          if (diff?.kind !== 'text') return;
+          const result = findMatches(diffSegments(diff.hunks), options, Math.max(1, matchLimit - scan.total));
+          if (!result.total) return;
+          scan.paths.add(path);
+          if (scan.total === matchLimit) { scan.capped = true; return; }
+          scan.files.set(path, { first: scan.total, result });
+          scan.total += result.total;
+          scan.capped ||= result.capped;
+        });
+        setProgress({ search, scan: { ...scan, files: new Map(scan.files) } });
+      }
+    }
+    void run(search);
+    return () => { canceled = true; };
+  }, [search]);
+  const scan = search && progress?.search === search ? progress.scan : undefined;
+  const pending = !!search && (scan?.done ?? 0) < search.source.changes.length;
+  return { source, scan, pending };
+}
+
+type Source = NonNullable<ReturnType<typeof useHistoryDiff>['source']>;
+export interface HistoryNavigation { jump: (path: string) => void }
+export interface ReadingPosition { path: string; offset: number }
+const estimate = 220;
+const noop = () => {};
+const defaultView: ImageView = { mode: 'inversion', wipe: 50 };
+
+const FileSection = memo(function FileSection({ change, preview, height, matches, active, split, setSplit, view }: {
+  change: Change; preview?: Preview; height: number; matches?: Matches; active: number;
+  split: boolean; setSplit: (value: boolean) => void; view: ImageView;
+}) {
+  return <section className="history-file" data-path={change.path} style={preview ? undefined : { height }}>
+    <HighlightProvider value={{ result: matches?.result, active }}>
+      <ReviewPane change={change} diff={preview?.diff} error={preview?.error} busy={false}
+        split={split} setSplit={setSplit} imageView={view} onAction={noop} />
+    </HighlightProvider>
+  </section>;
+});
+
+export function HistoryDiff({ source, changes, position, select, navigation, split, setSplit, scan, active, views, viewKey, onRendered }: {
+  source: Source; changes: Change[]; position: ReadingPosition; select: (path: string) => void;
+  navigation: Ref<HistoryNavigation>; split: boolean; setSplit: (value: boolean) => void;
+  scan?: Scan; active: number; views: Map<string, ImageView>; viewKey: (path: string) => string; onRendered: () => void;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const heights = useRef(new Map<string, number>());
+  const [version, resize] = useState(0);
+  const [viewport, setViewport] = useState(600);
+  const [loaded, redraw] = useState(0);
+  const [anchor, setAnchor] = useState(() => ({ ...position }));
+  const index = useMemo(() => Math.max(0, changes.findIndex(item => item.path === anchor.path)), [changes, anchor.path]);
+  const offsets = useMemo(() => {
+    const values = [0];
+    for (const item of changes) values.push(values.at(-1)! + (heights.current.get(item.path) ?? estimate));
+    return values;
+  }, [changes, version]);
+  const offset = changes[index].path === anchor.path ? anchor.offset : 0;
+  const top = offsets[index] + Math.min(offset, offsets[index + 1] - offsets[index] - 1);
+  let start = index, end = index + 1;
+  while (start && offsets[start] > top - 350) start--;
+  while (end < changes.length && offsets[end] < top + viewport + 350) end++;
+
+  useImperativeHandle(navigation, () => ({ jump(path) {
+    setAnchor({ path, offset: 0 });
+  }}), []);
+
+  useLayoutEffect(() => {
+    const node = container.current!;
+    const observer = new ResizeObserver(() => {
+      setViewport(node.clientHeight);
+      resize(value => value + 1);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // Restore the same file-relative offset after a placeholder above the viewport changes height.
+  useLayoutEffect(() => {
+    const node = container.current!;
+    let changed = false;
+    for (const section of node.querySelectorAll<HTMLElement>('.history-file')) {
+      const path = section.dataset.path!;
+      const height = section.getBoundingClientRect().height;
+      if (height && height !== (heights.current.get(path) ?? estimate)) {
+        heights.current.set(path, height);
+        changed = true;
+      }
+    }
+    if (changed) { resize(value => value + 1); return; }
+    node.scrollTop = top;
+    position.path = changes[index].path;
+    position.offset = offset;
+    select(position.path);
+    onRendered();
+  }, [offsets, anchor, loaded, split, viewport]);
+
+  useEffect(() => {
+    let canceled = false;
+    const queue = [...changes.slice(index, end), ...changes.slice(start, index).reverse()];
+    const wanted = new Set(queue.map(item => item.path));
+    for (const path of source.visible.keys()) if (!wanted.has(path)) source.visible.delete(path);
+    async function worker() {
+      while (!canceled && queue.length) {
+        const item = queue.shift()!;
+        if (source.visible.has(item.path)) continue;
+        const preview = await source.load(item, () => canceled);
+        if (canceled) return;
+        source.visible.set(item.path, preview);
+        redraw(value => value + 1);
+      }
+    }
+    void worker();
+    void worker();
+    return () => { canceled = true; };
+  }, [source, changes, start, index, end]);
+
+  return <div className="history-diffs" ref={container} onScroll={event => {
+    const y = event.currentTarget.scrollTop;
+    let current = index;
+    while (current && offsets[current] > y + 0.5) current--;
+    while (current + 1 < changes.length && offsets[current + 1] <= y + 0.5) current++;
+    const path = changes[current].path;
+    const offset = Math.max(0, y - offsets[current]);
+    if (path !== anchor.path || Math.abs(offset - anchor.offset) > 0.5) setAnchor({ path, offset });
+  }}>
+    <div style={{ height: offsets[start] }} />
+    {changes.slice(start, end).map(item => {
+      const matches = scan?.files.get(item.path);
+      const local = matches ? active - matches.first : -1;
+      const key = viewKey(item.path);
+      const preview = source.visible.get(item.path);
+      if (preview?.diff?.kind === 'image' && !views.has(key)) views.set(key, { ...defaultView });
+      const view = views.get(key) ?? defaultView;
+      return <FileSection key={item.path} change={item} preview={preview} height={heights.current.get(item.path) ?? estimate}
+        matches={matches} active={matches && local >= 0 && local < matches.result.total ? local : -1}
+        split={split} setSplit={setSplit} view={view} />;
+    })}
+    <div style={{ height: offsets.at(-1)! - offsets[end] + Math.max(0, viewport - (offsets.at(-1)! - offsets.at(-2)!)) }} />
+  </div>;
+}

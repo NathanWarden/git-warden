@@ -36,7 +36,8 @@ function counter(result: FindResult, active: number, searchable: boolean) {
   return (active + 1).toLocaleString() + ' of ' + result.total.toLocaleString() + (result.capped ? '+' : '');
 }
 
-export function FindBar({ state, update, result, active, step, searchable, input, close, pending, files }: {
+export function FindBar({ state, update, result, active, step, searchable, input, close, pending, files, progress, skipped }: {
+  progress?: string; skipped?: number;
   files?: FileFilterStatus; pending: boolean; state: FindState; update: (next: FindState) => void; result: FindResult; active: number;
   step: (direction: 1 | -1) => void; searchable: boolean; input: RefObject<HTMLInputElement | null>; close: () => void;
 }) {
@@ -59,12 +60,14 @@ export function FindBar({ state, update, result, active, step, searchable, input
         aria-pressed={Boolean(state.filterFiles)} onClick={() => update({ ...state, filterFiles: !state.filterFiles })}><ListFilter size={16} /></button>
     </div>
     <span className="find-count" role="status" title={result.capped ? 'Showing the first ' + matchLimit.toLocaleString() + ' matches' : undefined}>
-      {state.query && !pending ? counter(result, active, searchable) : searchable ? '' : 'No searchable text'}
+      {progress && !result.total ? progress : state.query && !pending ? counter(result, active, searchable) : searchable ? '' : 'No searchable text'}
     </span>
     <div className="segmented">
       <button className="icon" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={!result.total} onClick={() => step(-1)}><ArrowUp size={16} /></button>
       <button className="icon" aria-label="Next match" title="Next match (Enter)" disabled={!result.total} onClick={() => step(1)}><ArrowDown size={16} /></button>
     </div>
+    {progress && result.total > 0 && <span className="find-count">{progress}</span>}
+    {!!skipped && <span className="find-count">{skipped} skipped</span>}
     {files && <span className="find-count find-files" title={files.error}>
       {files.error ? 'File search failed' : files.searching ? 'Searching files…' : files.shown.toLocaleString() + ' of ' + files.total.toLocaleString() + ' files'}
     </span>}

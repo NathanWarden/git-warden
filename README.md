@@ -36,7 +36,11 @@ Each worktree keeps its own commit draft. When you switch back during a session,
 
 In **History**, choose **Added or removed text** to find the commit that introduced or deleted a string. You can also filter loaded commits, search Git by message or author, or choose **File history** from a file review.
 
-![History graph showing a merged artwork branch and the route file added by the selected commit](docs/screenshots/generated/history.png)
+Scroll through every changed file in a commit or revision comparison. The dropdown tracks the file at the top of the view. Choose any file to jump to it. Git Warden loads nearby previews as you scroll.
+
+**Ctrl+F** searches the commit message and all searchable diffs, including files you haven't scrolled to yet. Use **Enter** and **Shift+Enter** to move between matches. Large reviews show search progress and a count of skipped previews.
+
+![History showing the trail markers and route file in one continuous diff](docs/screenshots/generated/history.png)
 
 - Each row shows the short hash, date and author. Select a commit to inspect its files. For a merge, choose which parent to compare against.
 - Use **Compare revisions** to review two revisions directly.

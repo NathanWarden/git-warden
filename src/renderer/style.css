@@ -212,6 +212,11 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .segmented button { border-radius: 0; border-right-width: 0; }
 .segmented button:first-child { border-radius: 7px 0 0 7px; }
 .segmented button:last-child { border-radius: 0 7px 7px 0; border-right-width: 1px; }
+.history-diffs { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-gutter: stable; }
+.history-file { display: flow-root; overflow: clip; border-bottom: 1px solid var(--line); }
+.history-file .image-review { height: clamp(320px, 55vh, 740px); }
+.history-file .text-diff, .history-file .audio-review { overflow: visible; }
+.history-file .hunk:last-child { margin-bottom: 0; }
 .text-diff { overflow: auto; flex: 1; padding: 14px 18px; }
 .hunk { border: 1px solid var(--line); border-radius: 9px; margin-bottom: 12px; overflow: hidden; }
 .hunk-header { min-height: 37px; padding: 4px 10px; background: var(--accent-bg); color: var(--accent); display: flex; align-items: center; gap: 9px; justify-content: space-between; }
