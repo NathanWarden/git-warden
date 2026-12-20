@@ -11,7 +11,7 @@ import type {
   Action, ActionName, Change, Commit, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
-import { ConflictPane, Empty, FileIcon, filename, ReviewPane } from './review';
+import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RepositoryTabs } from './tabs';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
@@ -841,7 +841,7 @@ function App() {
   const scrollKey = (name: string) => JSON.stringify([identity, mode, name,
     name === 'sidebar-scroll' || name === 'history-list' ? null : [selectionKey, comparisonKey]]);
   const imageKey = scrollKey('image');
-  const imageView = imageViews.current.get(imageKey) ?? { mode: 'inversion', wipe: 50 };
+  const imageView = imageViews.current.get(imageKey) ?? { wipe: 50 };
   useLayoutEffect(() => {
     if (diff?.kind === 'image') imageViews.current.set(imageKey, imageView);
   }, [diff, imageKey, imageView]);
@@ -1379,4 +1379,4 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<ImageModeProvider><App /></ImageModeProvider>);

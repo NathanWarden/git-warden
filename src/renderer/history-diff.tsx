@@ -85,7 +85,7 @@ export interface HistoryNavigation { jump: (path: string) => void }
 export interface ReadingPosition { path: string; offset: number }
 const estimate = 220;
 const noop = () => {};
-const defaultView: ImageView = { mode: 'inversion', wipe: 50 };
+const defaultView: ImageView = { wipe: 50 };
 
 const FileSection = memo(function FileSection({ change, preview, height, matches, active, split, setSplit, view }: {
   change: Change; preview?: Preview; height: number; matches?: Matches; active: number;

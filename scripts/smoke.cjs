@@ -284,8 +284,10 @@ async function main() {
   const selectMode = "document.querySelector('.image-controls select')";
   const diffPixel = x => `[...document.querySelector('canvas[aria-label="Diff image"]').getContext('2d').getImageData(${x}, 0, 1, 1).data]`;
   const yellow = [252, 192, 83, 255];
-  assert.equal(await run(`${selectMode}.value`), 'inversion');
-  await watch("document.querySelector('.image-legend')?.textContent.includes('Color inversion compensated')", 'default inversion diff');
+  assert.equal(await run(`${selectMode}.value`), 'wipe');
+  assert.equal(await run("document.querySelector('.image-wipe-control').value"), '50');
+  await run(`${selectMode}.value = 'inversion'; ${selectMode}.dispatchEvent(new Event('change', { bubbles: true }));`);
+  await watch("document.querySelector('.image-legend')?.textContent.includes('Color inversion compensated')", 'selected inversion diff');
   assert.notDeepEqual(await run(diffPixel(0)), yellow);
   assert.deepEqual(await run(diffPixel(3)), yellow);
   assert.equal(await run("document.querySelector('.image-tools > span').textContent"), '4 changed pixels');
@@ -340,6 +342,8 @@ async function main() {
     await run(`[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes('${file}')).click()`);
     await watch(`document.querySelector('.image-missing')?.parentElement.querySelector('strong').textContent === '${missingSide}'`,
       'missing image text for ' + file);
+    assert.equal(await run(`${selectMode}.value`), 'inversion');
+    assert.equal(await run("localStorage.getItem('imageDiffMode')"), 'inversion');
     assert.equal(await run("document.querySelector('.image-missing').textContent"), 'No image');
     assert.deepEqual(await run("[...document.querySelectorAll('.image-panels canvas')].map(canvas => canvas.getAttribute('aria-label'))"),
       [presentSide + ' image', 'Diff image']);

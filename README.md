@@ -11,8 +11,11 @@ The trail badge below switched from light to dark. An exact comparison marks eve
 ![The two North Pass badges and a diff highlighting the new trees in yellow](docs/screenshots/generated/images.png)
 
 - Zoom or scroll the synchronized **Before**, **After** and **Diff** panels in Changes or History.
-- Choose **Exact pixel mask** to see every changed pixel or **Change magnitude** to see how much each pixel changed. The default view uses the exact mask when it detects no inversion.
-- Choose **Before / after wipe** and drag the divider across the diff to compare the same area.
+- Choose **Exact pixel mask** to see every changed pixel or **Change magnitude** to see how much each pixel changed. **Inversion-adjusted** uses the exact mask when it detects no inversion.
+
+Image comparisons start in **Before / after wipe**. Drag the divider to compare the same area. Git Warden remembers your last **Diff mode** across Changes and History, even after a restart.
+
+![The wipe divider reveals the original badge on the left and the updated badge on the right](docs/screenshots/generated/wipe.png)
 
 PNG, JPEG, WebP, GIF and BMP previews support up to 24 MiB per file and 16 megapixels per comparison. Animated images show the first frame. SVG opens as text. Git LFS pointers show the file type.
 

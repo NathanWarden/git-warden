@@ -131,6 +131,13 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
     await run(`if (${row}.getAttribute('aria-current') !== 'true') ${row}.click()`);
   };
   await select('north-pass.png');
+  await watch("!!document.querySelector('.image-wipe-control')", 'default image wipe');
+  await capture('wipe', '.image-review');
+  await run(`(() => {
+    const mode = document.querySelector('.image-controls select');
+    mode.value = 'inversion';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
   await watch("document.querySelector('.image-legend')?.textContent.includes('Color inversion compensated')", 'badge diff');
   await capture('images');
   await select('arrival.wav');

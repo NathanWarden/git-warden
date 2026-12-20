@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState } from 'react';
 import { ChevronsLeftRight, Columns2, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Rows3, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
@@ -63,6 +63,27 @@ function TextDiff({ diff, split, change, action, busy }: {
 }
 
 type ImageDiffMode = PixelDiffMode | 'wipe';
+const imageModeKey = 'imageDiffMode';
+const ImageMode = createContext<[ImageDiffMode, (mode: ImageDiffMode) => void] | null>(null);
+
+function readImageMode(): ImageDiffMode {
+  try {
+    const saved = localStorage.getItem(imageModeKey);
+    if (saved === 'exact' || saved === 'magnitude' || saved === 'inversion') return saved;
+  } catch { /* Storage may be unavailable. */ }
+  return 'wipe';
+}
+
+export function ImageModeProvider({ children }: { children: React.ReactNode }) {
+  const [mode, setMode] = useState(readImageMode);
+  function changeMode(next: ImageDiffMode) {
+    setMode(next);
+    try { localStorage.setItem(imageModeKey, next); }
+    catch { /* Keep the selection for this session. */ }
+  }
+  return <ImageMode.Provider value={[mode, changeMode]}>{children}</ImageMode.Provider>;
+}
+
 interface ImageRender { mode: PixelDiffMode; inverted: boolean }
 interface ImageResult extends ImageRender {
   frames: [ImageBitmap | undefined, ImageBitmap | undefined, ImageBitmap];
@@ -70,14 +91,14 @@ interface ImageResult extends ImageRender {
   changed: number; animated: [boolean, boolean];
 }
 
-export interface ImageView { zoom?: number; mode: ImageDiffMode; wipe: number; left?: number; top?: number }
+export interface ImageView { zoom?: number; wipe: number; left?: number; top?: number }
 
 function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
   const [result, setResult] = useState<ImageResult>();
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(view.zoom);
   const [fit, setFit] = useState(1);
-  const [mode, setMode] = useState<ImageDiffMode>(view.mode);
+  const [mode, changeMode] = useContext(ImageMode)!;
   const [wipe, setWipe] = useState(view.wipe);
   const [rendered, setRendered] = useState<ImageRender>();
   const selectedMode = useRef<ImageDiffMode>(mode);
@@ -144,18 +165,16 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
   }, [result]);
 
   useEffect(() => {
-    Object.assign(view, { zoom, wipe, mode });
-  }, [view, zoom, wipe, mode]);
+    Object.assign(view, { zoom, wipe });
+  }, [view, zoom, wipe]);
   useEffect(() => {
     if (result) viewports.current.forEach(node => node?.scrollTo(view.left ?? 0, view.top ?? 0));
   }, [result, view]);
 
-  function changeMode(next: ImageDiffMode) {
-    if (mode === next) return;
-    selectedMode.current = next;
-    setMode(next);
-    if (next === 'wipe') setRendered(undefined);
-  }
+  useLayoutEffect(() => {
+    selectedMode.current = mode;
+    if (mode === 'wipe') setRendered(undefined);
+  }, [mode]);
 
   useEffect(() => {
     if (result && mode !== 'wipe' && mode !== drawnMode.current) workerRef.current?.postMessage({ render: mode });
