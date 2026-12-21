@@ -25,7 +25,7 @@ Text diffs start in **Before / after wipe**, which lays the old and new lines ov
 
 ![The wipe divider shows the old route distance on the left and the new markers list on the right](docs/screenshots/generated/text-wipe.png)
 
-The wipe applies to every hunk in the file and works in Changes and History. Git Warden remembers your last **Text diff** mode, even after a restart.
+The wipe applies to every hunk in the file and works in Changes and History. Every hunk of a file is as wide as its widest hunk, so the divider sits at the same column in each. Git Warden remembers your last **Text diff** mode, even after a restart.
 
 ## Listen to two revisions
 

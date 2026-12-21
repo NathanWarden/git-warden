@@ -243,8 +243,9 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .gap { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--line) 45%, transparent) 5px 6px); }
 .diff-mode { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .diff-mode select { color: var(--text); }
-/* Size to the longest line so the wipe range spans the text, not empty space. */
-.wipe-code { --wipe-handle-size: 26px; position: relative; display: grid; width: max-content; margin-inline: 13px; padding-top: var(--wipe-handle-size); }
+/* Size to the longest line so the wipe range spans the text, not empty space.
+   --wipe-width widens every hunk of a file to its widest hunk, so the wipe lines up across hunks. */
+.wipe-code { --wipe-handle-size: 26px; position: relative; display: grid; width: max-content; min-width: var(--wipe-width, 0); margin-inline: 13px; padding-top: var(--wipe-handle-size); }
 .wipe-layer { grid-area: 1 / 1; }
 .wipe-code .line-number, .wipe-code .marker { display: table-cell; }
 .wipe-code td:last-child { width: 100%; }

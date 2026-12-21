@@ -242,7 +242,8 @@ async function main() {
   writeFileSync(join(repo, 'deleted.png'), Buffer.from(pixels.png, 'base64'));
   writeFileSync(join(repo, 'sound.wav'), wav(2));
   writeFileSync(join(repo, 'broken.wav'), wav(2));
-  writeFileSync(join(repo, 'notes.txt'), 'before\n');
+  const filler = Array.from({ length: 12 }, (_, i) => 'line ' + i + '\n').join('');
+  writeFileSync(join(repo, 'notes.txt'), 'before\n' + filler + 'tail\n');
   const batch = ['batch-a.txt', 'batch-b.txt', 'batch-c.txt'];
   for (const path of batch) writeFileSync(join(repo, path), 'committed\n');
   command('add', '.');
@@ -251,7 +252,7 @@ async function main() {
   }
   command('add', 'src');
   command('commit', '-m', 'Initial files', '-m', 'Seeds the smoke fixtures.');
-  writeFileSync(join(repo, 'notes.txt'), 'after\n');
+  writeFileSync(join(repo, 'notes.txt'), 'after\n' + filler + 'a much longer tail line that widens only the second hunk\n');
   writeFileSync(join(repo, 'sound.wav'), wav(3));
   writeFileSync(join(repo, 'broken.wav'), 'invalid WAV');
   writeFileSync(join(repo, 'banner.png'), Buffer.from(pixels.inverted, 'base64'));
@@ -369,6 +370,10 @@ async function main() {
   await run(`${beforeAudio}.play()`, true);
   await selectFile('notes.txt');
   await watch("document.body.innerText.includes('Stage hunk')", 'unstaged text diff');
+  await watch(`(() => {
+    const widths = [...document.querySelectorAll('.wipe-code')].map(code => code.getBoundingClientRect().width);
+    return widths.length === 2 && widths[0] === widths[1];
+  })()`, 'every hunk of a file has the same wipe width');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("document.activeElement === document.querySelector('.find-bar input')", 'find bar opened and focused');
   await run(`(() => {

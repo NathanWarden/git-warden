@@ -121,7 +121,23 @@ function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
   diff: Diff; mode: TextDiffMode; change: Change; action: (value: Action) => void; busy: boolean; hunkActions?: HunkActions;
 }) {
   const [wipe, setWipe] = useState(50);
-  return diff.hunks.length ? <div className="text-diff">{diff.hunks.map((hunk, index) => {
+  const root = useRef<HTMLDivElement>(null);
+  // Give every hunk the width of the widest one, so the shared wipe sits at the same column in each.
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (!node || mode !== 'wipe') return;
+    let current = true;
+    function measure() {
+      if (!current || !node) return;
+      node.style.removeProperty('--wipe-width');
+      const widths = [...node.querySelectorAll<HTMLElement>('.wipe-code')].map(code => code.getBoundingClientRect().width);
+      if (widths.length > 1) node.style.setProperty('--wipe-width', Math.ceil(Math.max(...widths)) + 'px');
+    }
+    measure();
+    document.fonts?.ready.then(measure);
+    return () => { current = false; node.style.removeProperty('--wipe-width'); };
+  }, [diff, mode]);
+  return diff.hunks.length ? <div className="text-diff" ref={root}>{diff.hunks.map((hunk, index) => {
     const values = hunkRows(hunk);
     return <section className="hunk" key={index} aria-label={'Hunk ' + (index + 1)}>
       <div className="hunk-header"><code><Marked id={headerId(index)} text={hunk.header} /></code><span className="hunk-actions">
