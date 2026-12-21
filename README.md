@@ -19,6 +19,14 @@ Image comparisons start in **Before / after wipe**. Drag the divider to compare 
 
 PNG, JPEG, WebP, GIF and BMP previews support up to 24 MiB per file and 16 megapixels per comparison. Animated images show the first frame. SVG opens as text. Git LFS pointers show the file type.
 
+## Wipe between two versions of text
+
+Text diffs start in **Before / after wipe**, which lays the old and new lines over each other, aligned row by row. The original text stays on the left of the divider and the new text appears on the right. Drag the divider, or focus it and use the arrow keys, to reveal each edit in place.
+
+![The wipe divider shows the old route distance on the left and the new markers list on the right](docs/screenshots/generated/text-wipe.png)
+
+The wipe applies to every hunk in the file and works in Changes and History. Git Warden remembers your last **Text diff** mode, even after a restart.
+
 ## Listen to two revisions
 
 Select an audio file in Changes or History. Play **Before**, then start **After**. The first player pauses and keeps its place so you can switch back without finding the same passage again.
@@ -33,7 +41,7 @@ Open the repository menu to see branches, folders and change counts for trusted 
 
 ![Worktree menu with three changes on main and a second worktree awaiting trust](docs/screenshots/generated/worktrees.png)
 
-Each worktree keeps its own commit draft. When you switch back during a session, Git Warden restores your selected file, diff layout and scroll position. It also keeps unfinished conflict edits available for recovery if the file changes elsewhere.
+Each worktree keeps its own commit draft. When you switch back during a session, Git Warden restores your selected file and scroll position. It also keeps unfinished conflict edits available for recovery if the file changes elsewhere.
 
 ## Find the commit that changed a line
 
@@ -67,7 +75,7 @@ Use the operation bar to continue after resolving conflicts, abort the operation
 
 ## Review and stage changes
 
-**Changes** groups staged, unstaged, untracked and conflicted files. Switch between unified and side-by-side text diffs. Use **Stage hunk** or **Unstage hunk** to split a file’s changes across commits.
+**Changes** groups staged, unstaged, untracked and conflicted files. Use **Text diff** to switch between unified, side-by-side and wipe views. Use **Stage hunk** or **Unstage hunk** to split a file’s changes across commits.
 
 ![Side-by-side route edits with both matches for ridge highlighted and the Stage hunk action visible](docs/screenshots/generated/hunks.png)
 

@@ -11,7 +11,7 @@ import type {
   Action, ActionName, Change, Commit, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
-import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane } from './review';
+import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RepositoryTabs } from './tabs';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
@@ -502,12 +502,12 @@ function App() {
   const navigation = useRef<HistoryNavigation>(null);
   const reading = useRef(new Map<string, ReadingPosition>());
   const imageViews = useRef(new Map<string, ImageView>());
-  const [split, setSplit] = useState(false);
+  const [textMode, setTextMode] = useTextMode();
   const identity = repo && JSON.stringify([repo, current?.repository?.identity]);
   const draftKey = identity && 'commit:' + identity;
   const [conflictDrafts, setConflictDrafts] = useState(new Map<string, { original: Conflict; text: string }>());
   const positions = useRef(new Map<string, [number, number]>());
-  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, split, amend, head: snapshot?.head };
+  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, amend, head: snapshot?.head };
   const views = useRef(new Map<string, typeof view>());
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
@@ -532,7 +532,6 @@ function App() {
     setHistoryQuery(saved?.query.trim() ?? '');
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
-    setSplit(saved?.split ?? false);
     setAmend(false);
     setDiff(undefined);
     setConflict(undefined);
@@ -1307,9 +1306,9 @@ function App() {
                 busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError} /> :
                 source ? <HistoryDiff key={readingKey} source={source} changes={changes} position={position}
                   select={path => setSelected(fileKey({ area: 'history', path }))} navigation={navigation}
-                  split={split} setSplit={setSplit} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}
+                  textMode={textMode} setTextMode={setTextMode} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}
                   viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={revealMatch} /> :
-                <ReviewPane key={imageKey} imageView={imageView} split={split} setSplit={setSplit} change={change} diff={diff} busy={busy} error={diffError}
+                <ReviewPane key={imageKey} imageView={imageView} textMode={textMode} setTextMode={setTextMode} change={change} diff={diff} busy={busy} error={diffError}
                   fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
           </HighlightProvider></section>
         </main>

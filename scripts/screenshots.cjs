@@ -145,7 +145,20 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await capture('audio', '.audio-panels');
   await select('routes.js');
   await watch("document.body.innerText.includes('Stage hunk')", 'routes');
-  await click('[aria-label="Side-by-side diff"]');
+  const textMode = value => run(`(() => {
+    const mode = document.querySelector('.diff-mode select');
+    mode.value = '${value}';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await textMode('wipe');
+  await watch("!!document.querySelector('.text-wipe-control')", 'text wipe');
+  await run(`(() => {
+    const wipe = document.querySelector('.text-wipe-control');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(wipe, '55');
+    wipe.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await capture('text-wipe');
+  await textMode('split');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("!!document.querySelector('.find-bar input')", 'find');
   await run(`(() => {

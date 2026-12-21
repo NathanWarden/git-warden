@@ -801,7 +801,13 @@ async function main() {
   await waitTree(linkedFolder, '');
   await setDraft('Linked draft');
   await watch("document.querySelector('.text-diff')?.textContent.includes('linked edit')", 'linked diff');
-  await run("document.querySelector('[aria-label=\"Side-by-side diff\"]').click()");
+  const textMode = value => run(`(() => {
+    const mode = document.querySelector('.diff-mode select');
+    mode.value = '${value}';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await watch("document.querySelector('.diff-mode select')?.value === 'wipe' && document.querySelectorAll('.wipe-layer').length === 2", 'default text wipe');
+  await textMode('split');
   await watch("!!document.querySelector('.split-code')", 'split diff selected');
   await run("document.querySelector('.text-diff').scrollTop = 300");
   await chooseTree(activeFolder, '1 change');
@@ -809,7 +815,7 @@ async function main() {
   await watch("document.querySelector('.text-diff')?.textContent.includes('original edit')", 'original diff');
   await chooseTree(linkedFolder, '1 change');
   await waitTree(linkedFolder, 'Linked draft');
-  await watch("!!document.querySelector('.split-code')", 'restored split diff');
+  await watch("!!document.querySelector('.split-code')", 'remembered split diff');
   assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
   await watch("document.querySelector('.text-diff')?.scrollTop === 300", 'diff scroll restored');
   inActive('config', 'user.name', 'Test');

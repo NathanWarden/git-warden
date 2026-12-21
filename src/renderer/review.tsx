@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState } from 'react';
-import { ChevronsLeftRight, Columns2, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Rows3, Scan, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronsLeftRight, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 import type { PixelDiffMode } from './image-worker';
@@ -38,9 +38,62 @@ function marker(row?: TextRow) {
   return row?.side === 'added' ? '+' : row?.side === 'removed' ? '−' : ' ';
 }
 
-function TextDiff({ diff, split, change, action, busy }: {
-  diff: Diff; split: boolean; change: Change; action: (value: Action) => void; busy: boolean;
+export type TextDiffMode = 'unified' | 'split' | 'wipe';
+const textModeKey = 'textDiffMode';
+
+/** The last text diff mode, shared across repositories and kept after a restart. */
+export function useTextMode(): [TextDiffMode, (mode: TextDiffMode) => void] {
+  const [mode, setMode] = useState<TextDiffMode>(() => {
+    try {
+      const saved = localStorage.getItem(textModeKey);
+      if (saved === 'unified' || saved === 'split') return saved;
+    } catch { /* Storage may be unavailable. */ }
+    return 'wipe';
+  });
+  function changeMode(next: TextDiffMode) {
+    setMode(next);
+    try { localStorage.setItem(textModeKey, next); }
+    catch { /* Keep the selection for this session. */ }
+  }
+  return [mode, changeMode];
+}
+
+function WipeCode({ index, values, wipe, setWipe }: {
+  index: number; values: TextRow[]; wipe: number; setWipe: (value: number) => void;
 }) {
+  const rows = pairs(values);
+  const drag = useRef<HTMLDivElement>(null);
+  function move(event: React.PointerEvent) {
+    const rect = drag.current?.getBoundingClientRect();
+    if (rect?.width) setWipe(Math.round(Math.min(100, Math.max(0, (event.clientX - rect.left) / rect.width * 100))));
+  }
+  return <div className="wipe-code" ref={drag}>
+    {(['before', 'after'] as const).map((layer, side) => <table key={layer} aria-label={side ? 'After text' : 'Before text'}
+      className={'wipe-layer wipe-' + layer} style={{ clipPath: side ? `inset(0 0 0 ${wipe}%)` : `inset(0 ${100 - wipe}% 0 0)` }}>
+      <tbody>{rows.map((pair, row) => {
+        const item = pair[side];
+        return <tr className={item?.side ?? 'gap'} key={row}>
+          <td className="line-number">{side ? item?.after : item?.before}</td>
+          <td className="marker">{marker(item)}</td>
+          <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
+        </tr>;
+      })}</tbody>
+    </table>)}
+    <input className="text-wipe-control" type="range" min={0} max={100} value={wipe}
+      aria-label="Before and after text wipe" aria-valuetext={`${wipe}% before, ${100 - wipe}% after`}
+      onChange={event => setWipe(event.target.valueAsNumber)} />
+    <span className="wipe-divider text-wipe-divider" style={{ left: wipe + '%' }} aria-hidden="true"
+      onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); move(event); } }}
+      onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) move(event); }}>
+      <span className="wipe-handle"><ChevronsLeftRight size={16} /></span>
+    </span>
+  </div>;
+}
+
+function TextDiff({ diff, mode, change, action, busy }: {
+  diff: Diff; mode: TextDiffMode; change: Change; action: (value: Action) => void; busy: boolean;
+}) {
+  const [wipe, setWipe] = useState(50);
   return diff.hunks.length ? <div className="text-diff">{diff.hunks.map((hunk, index) => {
     const values = hunkRows(hunk);
     return <section className="hunk" key={index} aria-label={'Hunk ' + (index + 1)}>
@@ -48,7 +101,8 @@ function TextDiff({ diff, split, change, action, busy }: {
         <button className="small" disabled={busy} onClick={() => action({
           name: change.area === 'staged' ? 'unstageHunk' : 'stageHunk', change, token: diff.token, hunk: index,
         })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</div>
-      <div className="code-scroll">{split ? <table aria-label="Side-by-side diff" className="split-code"><tbody>
+      <div className="code-scroll">{mode === 'wipe' ? <WipeCode index={index} values={values} wipe={wipe} setWipe={setWipe} />
+        : mode === 'split' ? <table aria-label="Side-by-side diff" className="split-code"><tbody>
         {pairs(values).map(([left, right], row) => <tr key={row}>{[left, right].map((item, side) =>
           <td className={item?.side ?? 'gap'} key={side}><span className="line-number">{side ? item?.after : item?.before}</span>
             <span className="marker">{marker(item)}</span><code>{item && <Marked id={rowId(index, item.index)} text={item.text} />}</code></td>)}</tr>)}
@@ -331,9 +385,9 @@ function fileDetails(diff: Diff) {
   return 'Before: ' + description(diff.before) + ' · After: ' + description(diff.after);
 }
 
-export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, split, setSplit, imageView }: {
+export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, textMode, setTextMode, imageView }: {
   imageView: ImageView;
-  split: boolean; setSplit: (value: boolean) => void;
+  textMode: TextDiffMode; setTextMode: (value: TextDiffMode) => void;
   change?: Change; diff?: Diff; error?: string; busy: boolean;
   onAction: (value: Action) => void; fileHistory?: (path: string) => void;
 }) {
@@ -345,10 +399,12 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, s
       </div>
       <div className="file-actions">
         {fileHistory && <button onClick={() => fileHistory(change.path)}>File history</button>}
-        {diff?.kind === 'text' && <div className="segmented">
-          <button className="icon" aria-label="Unified diff" aria-pressed={!split} onClick={() => setSplit(false)}><Rows3 size={15} /></button>
-          <button className="icon" aria-label="Side-by-side diff" aria-pressed={split} onClick={() => setSplit(true)}><Columns2 size={15} /></button>
-        </div>}
+        {diff?.kind === 'text' && <label className="diff-mode">Text diff <select value={textMode}
+          onChange={event => setTextMode(event.target.value as TextDiffMode)}>
+          <option value="unified">Unified</option>
+          <option value="split">Side-by-side</option>
+          <option value="wipe">Before / after wipe</option>
+        </select></label>}
         {(change.area === 'unstaged' || change.area === 'untracked') && <>
           <button disabled={busy} onClick={() => onAction({ name: 'discard', change })}>Discard</button>
           <button className="primary" disabled={busy} onClick={() => onAction({ name: 'stage', change })}><Plus size={15} /> Stage file</button>
@@ -358,7 +414,7 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, s
     </div>
     {error ? <Empty title="Could not load the diff" detail={error} /> : !diff ? <Empty title="Loading diff…" /> :
       diff.kind === 'image' ? <ImageDiff diff={diff} view={imageView} /> : diff.kind === 'audio' ? <AudioDiff diff={diff} /> : diff.kind === 'text'
-        ? <TextDiff diff={diff} change={change} split={split} action={onAction} busy={busy} />
+        ? <TextDiff diff={diff} change={change} mode={textMode} action={onAction} busy={busy} />
         : <Empty title={diff.note ?? 'Binary file'} detail={fileDetails(diff)} />}
   </>;
 }

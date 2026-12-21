@@ -5,7 +5,7 @@ import { diffSegments, findMatches, matchLimit } from '../search';
 import type { FindOptions, FindResult } from '../search';
 import { HighlightProvider } from './find';
 import { ReviewPane } from './review';
-import type { ImageView } from './review';
+import type { ImageView, TextDiffMode } from './review';
 
 interface Preview { diff?: Diff; error?: string }
 interface Matches { first: number; result: FindResult }
@@ -87,21 +87,21 @@ const estimate = 220;
 const noop = () => {};
 const defaultView: ImageView = { wipe: 50 };
 
-const FileSection = memo(function FileSection({ change, preview, height, matches, active, split, setSplit, view }: {
+const FileSection = memo(function FileSection({ change, preview, height, matches, active, textMode, setTextMode, view }: {
   change: Change; preview?: Preview; height: number; matches?: Matches; active: number;
-  split: boolean; setSplit: (value: boolean) => void; view: ImageView;
+  textMode: TextDiffMode; setTextMode: (value: TextDiffMode) => void; view: ImageView;
 }) {
   return <section className="history-file" data-path={change.path} style={preview ? undefined : { height }}>
     <HighlightProvider value={{ result: matches?.result, active }}>
       <ReviewPane change={change} diff={preview?.diff} error={preview?.error} busy={false}
-        split={split} setSplit={setSplit} imageView={view} onAction={noop} />
+        textMode={textMode} setTextMode={setTextMode} imageView={view} onAction={noop} />
     </HighlightProvider>
   </section>;
 });
 
-export function HistoryDiff({ source, changes, position, select, navigation, split, setSplit, scan, active, views, viewKey, onRendered }: {
+export function HistoryDiff({ source, changes, position, select, navigation, textMode, setTextMode, scan, active, views, viewKey, onRendered }: {
   source: Source; changes: Change[]; position: ReadingPosition; select: (path: string) => void;
-  navigation: Ref<HistoryNavigation>; split: boolean; setSplit: (value: boolean) => void;
+  navigation: Ref<HistoryNavigation>; textMode: TextDiffMode; setTextMode: (value: TextDiffMode) => void;
   scan?: Scan; active: number; views: Map<string, ImageView>; viewKey: (path: string) => string; onRendered: () => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -154,7 +154,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, spl
     position.offset = offset;
     select(position.path);
     onRendered();
-  }, [offsets, anchor, loaded, split, viewport]);
+  }, [offsets, anchor, loaded, textMode, viewport]);
 
   useEffect(() => {
     let canceled = false;
@@ -195,7 +195,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, spl
       const view = views.get(key) ?? defaultView;
       return <FileSection key={item.path} change={item} preview={preview} height={heights.current.get(item.path) ?? estimate}
         matches={matches} active={matches && local >= 0 && local < matches.result.total ? local : -1}
-        split={split} setSplit={setSplit} view={view} />;
+        textMode={textMode} setTextMode={setTextMode} view={view} />;
     })}
     <div style={{ height: offsets.at(-1)! - offsets[end] + Math.max(0, viewport - (offsets.at(-1)! - offsets.at(-2)!)) }} />
   </div>;
