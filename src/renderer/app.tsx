@@ -1292,7 +1292,7 @@ function App() {
             create={entries => { setCreationError(''); setCreating(entries); void refresh(active.repo.id); }}
             remove={inspectRemoval} />
           <details className="menu">
-            <summary><GitBranch size={16} />{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}<ChevronDown size={14} /></summary>
+            <summary title={active.branch === '(detached)' ? 'Detached HEAD' : active.branch}><GitBranch size={16} /><span className="menu-label">{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}</span><ChevronDown size={14} /></summary>
             <div className="popover" onClick={event => { if ((event.target as HTMLElement).closest('button')) event.currentTarget.parentElement?.removeAttribute('open'); }}>
               <button disabled={busy} onClick={() => ask('Create branch', 'createBranch', [
                 { label: 'Branch name' }, { label: 'Start from', optional: true, value: '', options: [
