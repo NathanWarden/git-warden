@@ -1,10 +1,11 @@
 const { spawnSync } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, realpathSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const electron = require('electron');
 
-const root = mkdtempSync(join(tmpdir(), 'warden-desktop-'));
+// The app saves resolved paths, so resolve links such as macOS /var -> /private/var up front.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'warden-desktop-')));
 try {
   const screenshots = process.argv[2] === '--screenshots';
   const args = [...process.argv.slice(screenshots ? 3 : 2), join(__dirname, 'smoke.cjs')];
