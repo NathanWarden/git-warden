@@ -250,7 +250,7 @@ async function main() {
     writeFileSync(join(subfolder, 'trail-' + String(i).padStart(2, '0') + '.txt'), i % 30 ? 'trail\n' : 'waypoint\n');
   }
   command('add', 'src');
-  command('commit', '-m', 'Initial files');
+  command('commit', '-m', 'Initial files', '-m', 'Seeds the smoke fixtures.');
   writeFileSync(join(repo, 'notes.txt'), 'after\n');
   writeFileSync(join(repo, 'sound.wav'), wav(3));
   writeFileSync(join(repo, 'broken.wav'), 'invalid WAV');
@@ -509,6 +509,12 @@ async function main() {
   await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('History')).click()");
   await watch("document.body.innerText.includes('Initial files') && !!document.querySelector('.history-files')", 'commit graph and changed files');
   assert.ok(await run("!!document.querySelector('.commit-row .graph')"));
+  const descriptionToggle = "document.querySelector('.description-toggle')";
+  assert.equal(await run(`!document.querySelector('.commit-message') && ${descriptionToggle}?.getAttribute('aria-expanded')`), 'false', 'description hidden by default');
+  await run(`${descriptionToggle}.click()`);
+  await watch(`document.querySelector('.commit-message')?.textContent === 'Seeds the smoke fixtures.' && ${descriptionToggle}.getAttribute('aria-expanded') === 'true'`, 'description shown');
+  await run(`${descriptionToggle}.click()`);
+  await watch(`!document.querySelector('.commit-message') && localStorage.getItem('history:description') === 'hidden'`, 'description hidden');
   await run(`(() => {
     const files = document.querySelector('.history-files');
     files.value = [...files.options].find(option => option.textContent.includes('sound.wav')).value;
@@ -531,8 +537,10 @@ async function main() {
   await watch(`${historyFiles}.selectedIndex === 0`, 'dropdown tracks manual scrolling');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("!!document.querySelector('.find-bar input')", 'history find');
+  await setControl('.find-bar input', 'smoke fixtures');
+  await watch("document.querySelector('.commit-message mark.find-current')?.textContent === 'smoke fixtures'", 'find reveals a hidden description');
   await setControl('.find-bar input', 'waypoint');
-  await watch("document.querySelector('.find-count').textContent === '1 of 2'", 'search includes unloaded files');
+  await watch("document.querySelector('.find-count').textContent === '1 of 2' && !document.querySelector('.commit-message')", 'description hidden again without a match');
   const currentMatch = "document.querySelector('.history-file mark.find-current')?.closest('.history-file').dataset.path";
   await watch(currentMatch + " === 'src/trail-00.txt'", 'first matching file');
   await run("document.querySelector('[aria-label=\"Next match\"]').click()");

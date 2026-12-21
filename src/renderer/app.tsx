@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
-  Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, CircleHelp,
+  Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleHelp,
   CloudDownload, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
   History, Layers3, Plus, RefreshCw, Search, Settings2, Sparkles, TriangleAlert, X,
 } from 'lucide-react';
@@ -520,6 +520,7 @@ function App() {
   const reading = useRef(new Map<string, ReadingPosition>());
   const imageViews = useRef(new Map<string, ImageView>());
   const [textMode, setTextMode] = useTextMode();
+  const [showDescription, setShowDescription] = useDescriptionToggle();
   const identity = repo && JSON.stringify([repo, current?.repository?.identity]);
   const draftKey = identity && 'commit:' + identity;
   const [conflictDrafts, setConflictDrafts] = useState(new Map<string, { original: Conflict; text: string }>());
@@ -714,6 +715,7 @@ function App() {
     if (historyHeader && messageBody) values.push({ id: 'message', text: messageBody });
     return findMatches(values, findOptions);
   }, [historyHeader, comparison, commit, messageBody, findQuery, find.caseSensitive, find.regex]);
+  const descriptionShown = Boolean(messageBody) && (showDescription || (find.open && headerMatches.segments.has('message')));
   const { source, scan, pending } = useHistoryDiff(repo, mode === 'history' ? review : undefined,
     { ...findOptions, query: find.open ? findQuery : '' }, headerMatches);
   const fileFilter = find.open && find.filterFiles && Boolean(findQuery) && !compile(findOptions).error;
@@ -1394,12 +1396,16 @@ function App() {
               close={() => setFind(state => ({ ...state, open: false }))} />}
             {mode === 'history' && (commit || comparison) && <div className="history-header">
               <div><h2>{comparison ? 'Revision comparison' : <Marked id="subject" text={commit?.subject || '(no subject)'} />}</h2>
-                <p>{comparison ? comparison.map(ref => choices([ref])[0].name).join(' → ') : [
+                <div className="history-meta"><p>{comparison ? comparison.map(ref => choices([ref])[0].name).join(' → ') : [
                   commit?.id.slice(0, 12), commit?.author,
                   commit && new Date(commit.date).toLocaleString(undefined, {
                     year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
                   }),
-                ].filter(Boolean).join(' · ')}</p></div>
+                ].filter(Boolean).join(' · ')}</p>
+                {messageBody && <button className="description-toggle" aria-expanded={descriptionShown} aria-controls="commit-description"
+                  title={showDescription ? 'Hide the commit description' : 'Show the commit description'}
+                  onClick={() => setShowDescription(!showDescription)}>
+                  Description {descriptionShown ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button>}</div></div>
               <div className="file-actions">
                 {commit && commit.parents.length > 1 && <select aria-label="Merge commit parent" value={parent}
                   onChange={event => { setSelected(undefined); setParent(Number(event.target.value)); }}>
@@ -1411,7 +1417,7 @@ function App() {
                   <button disabled={busy} onClick={() => { setError(''); setTagCommit(commit.id); }}>Edit Tags</button>
                 </>}
               </div>
-              {messageBody && <pre className="commit-message"><Marked id="message" text={messageBody} /></pre>}
+              {descriptionShown && <pre id="commit-description" className="commit-message"><Marked id="message" text={messageBody} /></pre>}
               {!!changes.length && <select className="history-files" aria-label="Commit changed file" value={selectionKey}
                 onChange={event => navigation.current?.jump(changes[event.target.selectedIndex].path)}>
                 {changes.map(item => <option key={fileKey(item)} value={fileKey(item)}>{item.status} · {item.oldPath ? item.oldPath + ' → ' : ''}{item.path}</option>)}
@@ -1512,6 +1518,20 @@ function App() {
         failure => setError(message(failure)));
     }} />}
   </div>;
+}
+
+const descriptionKey = 'history:description';
+function useDescriptionToggle(): [boolean, (show: boolean) => void] {
+  const [show, setShow] = useState(() => {
+    try { return localStorage.getItem(descriptionKey) === 'shown'; }
+    catch { return false; }
+  });
+  function change(next: boolean) {
+    setShow(next);
+    try { localStorage.setItem(descriptionKey, next ? 'shown' : 'hidden'); }
+    catch { /* Keep the choice for this session. */ }
+  }
+  return [show, change];
 }
 
 createRoot(document.getElementById('root')!).render(<ImageModeProvider><App /></ImageModeProvider>);

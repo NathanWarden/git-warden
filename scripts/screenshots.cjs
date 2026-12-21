@@ -91,9 +91,9 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   };
   const write = (file, data) => writeFileSync(join(repo, file), data);
   const draw = async after => write('north-pass.png', Buffer.from(await run(`(${badge})(${after})`), 'base64'));
-  const commit = message => {
+  const commit = (message, body) => {
     git('add', '.');
-    git('commit', '-m', message);
+    git('commit', '-m', message, ...(body ? ['-m', body] : []));
   };
   process.env.GIT_AUTHOR_DATE = process.env.GIT_COMMITTER_DATE = '2026-04-15T12:00:00Z';
   git('config', 'user.name', 'Alex Rivera');
@@ -113,7 +113,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   const route = "export const northPass = {\n  name: 'North Pass',\n  distance: 8.4,\n  climb: 610,\n  start: 'Lake parking',\n  end: 'Summit hut',\n  season: 'summer',\n  markers: ['lake', 'ridge'],\n  sound: 'arrival.wav',\n};\n";
   write('src/markers.js', "export const markers = ['lake', 'ridge'];\n");
   write('src/routes.js', route);
-  commit('Map the North Pass route');
+  commit('Map the North Pass route', 'Adds the route summary and trail markers used by the guide.');
   git('tag', 'v1.0');
   write('guide.md', '# North Pass\n\nTake the winter detour.\n');
   git('stash', 'push', '-m', 'Winter detour notes');
@@ -215,7 +215,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await capture('stashes', 'dialog[open]');
   await click('dialog[open] .modal-actions button');
   await click('.view-tabs button:last-child');
-  await watch("document.querySelectorAll('.commit-row').length >= 6 && document.querySelectorAll('.history-file .text-diff').length === 2 && document.querySelector('.history-diffs').textContent.includes('northPass')", 'graph');
+  await watch("document.querySelectorAll('.commit-row').length >= 6 && document.querySelectorAll('.history-file .text-diff').length === 2 && document.querySelector('.history-diffs').textContent.includes('northPass') && document.querySelector('.description-toggle') && !document.querySelector('.commit-message')", 'graph');
   await capture('history');
   await run("[...document.querySelectorAll('.file-actions button')].find(b => b.textContent === 'Edit Tags').click()");
   await watch("document.querySelector('.tag-status')?.textContent === 'Not pushed'", 'tag status');

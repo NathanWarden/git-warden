@@ -70,9 +70,11 @@ In **History**, choose **Added or removed text** to find the commit that introdu
 
 Scroll through every changed file in a commit or revision comparison. The dropdown tracks the file at the top of the view. Choose any file to jump to it. Git Warden loads nearby previews as you scroll.
 
+The header shows the commit title. Choose **Description** to show or hide the rest of the message; Git Warden remembers your choice. When a search matches the hidden description, it appears until the match is gone.
+
 **Ctrl+F** searches the commit message and all searchable diffs, including files you haven't scrolled to yet. Use **Enter** and **Shift+Enter** to move between matches. Large reviews show search progress and a count of skipped previews.
 
-![History showing the trail markers and route file in one continuous diff](docs/screenshots/generated/history.png)
+![History showing the commit title with its description collapsed, and the trail markers and route file in one continuous diff](docs/screenshots/generated/history.png)
 
 - Each row shows the short hash, date and author. Select a commit to inspect its files. For a merge, choose which parent to compare against.
 - Use **Compare revisions** to review two revisions directly.
