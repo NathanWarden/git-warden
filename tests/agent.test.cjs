@@ -57,7 +57,7 @@ async function fixture(t) {
 
 test('the default actions file parses, and bad files name the problem', () => {
   const parsed = parseCatalog(JSON.stringify(defaultCatalog));
-  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Revise hunk']);
+  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Explain conflict', 'Revise hunk']);
   assert.equal(parsed.agents.claude.name, 'Claude Code');
   assert.throws(() => parseCatalog('{'), /not valid JSON/);
   assert.throws(() => parseCatalog(JSON.stringify({ agents: {}, actions: [] })), /at least one agent/);
@@ -206,10 +206,42 @@ test('adds new built-in actions to an older actions file once', () => {
   const older = JSON.stringify({ agents: defaultCatalog.agents, actions: [action('Update from main'), action('Draft commit message'), custom] });
   // Nothing recorded yet: an older file only gains the actions it lacks that were never offered.
   const upgraded = addNewDefaults(older, first);
-  assert.deepEqual(upgraded.added, ['Explain hunk', 'Revise hunk']);
+  assert.deepEqual(upgraded.added, ['Explain hunk', 'Explain conflict', 'Revise hunk']);
   assert.deepEqual(parseCatalog(upgraded.text).actions.map(item => item.name),
-    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Revise hunk']);
-  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Revise hunk']);
+    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Explain conflict', 'Revise hunk']);
+  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Explain conflict', 'Revise hunk']);
   // Once offered, a removed action stays removed.
   assert.deepEqual(addNewDefaults(older, defaultCatalog.actions.map(item => item.name)), { added: [] });
+});
+
+test('finds conflicted sections with nearby lines and merges close ones', () => {
+  const { conflictRegions } = require('../dist/agent.cjs');
+  const lines = ['a', 'b', 'c', 'd', 'e', '<<<<<<< HEAD', 'ours', '=======', 'theirs', '>>>>>>> topic', 'f', 'g',
+    '<<<<<<< HEAD', 'two', '=======', 'deux', '>>>>>>> topic', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o',
+    '<<<<<<< HEAD', 'x', '=======', 'y', '>>>>>>> topic', 'p'];
+  const regions = conflictRegions(lines.join('\n'));
+  assert.equal(regions.lines, '3–20, 23–31');
+  assert.ok(regions.text.startsWith('@@ lines 3–20 @@\nc\nd\ne\n<<<<<<< HEAD\nours\n'));
+  assert.ok(regions.text.endsWith('@@ lines 23–31 @@\nm\nn\no\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> topic\np'));
+  assert.equal(conflictRegions('no markers here\n'), undefined);
+  assert.equal(conflictRegions('<<<<<<< HEAD\nunfinished'), undefined);
+});
+
+test('Explain conflict fills in the operation and the conflicted sections', async t => {
+  const { work, other, tree, prompt } = await fixture(t);
+  await writeFile(join(work, 'guide.md'), '# Guide\n\nClimb the ridge.\n');
+  git(work, 'commit', '-qam', 'Suggest the ridge');
+  await writeFile(join(other, 'guide.md'), '# Guide\n\nStart at the lake shore.\n');
+  git(other, 'commit', '-qam', 'Clarify the start');
+  git(other, 'push', '-q', 'origin', 'main');
+  git(work, 'fetch', '-q');
+  assert.throws(() => git(work, 'merge', 'origin/main'));
+  const regions = require('../dist/agent.cjs').conflictRegions(await readFile(join(work, 'guide.md'), 'utf8'));
+  const result = await runAgentAction({
+    tree, action: action('Explain conflict'), signal: new AbortController().signal, env: process.env,
+    inputs: { file: 'guide.md', hunk: regions.text, hunkLines: regions.lines }, lock: operation => operation(), emit() {},
+    agent: { name: 'Test agent', edit: 'unused', read: `${quote(process.execPath)} ${quote(join(work, '..', 'agent.cjs'))} read` },
+  });
+  assert.equal(result.status, 'done', result.message);
+  assert.match(await prompt(), /^Git stopped a merge with a conflict in guide\.md\. Explain what each side changed[\s\S]*\n@@ lines 1–7 @@\n# Guide\n\n<<<<<<< HEAD\nClimb the ridge\.\n=======\nStart at the lake shore\.\n>>>>>>> origin\/main/);
 });

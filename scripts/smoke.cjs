@@ -883,7 +883,8 @@ async function main() {
     const prompt = readFileSync(0, 'utf8');
     writeFileSync(${JSON.stringify(join(root, 'agent-prompt.txt'))}, prompt);
     const revise = /^In (.+), change/.exec(prompt);
-    if (prompt.startsWith('Explain what this change')) console.log('It repeats the linked edit.');
+    if (prompt.includes('Explain what each side changed')) console.log('Both sides rewrote collision.txt.');
+    else if (prompt.startsWith('Explain what this change')) console.log('It repeats the linked edit.');
     else if (revise) { writeFileSync(revise[1], 'revised by agent\\n'); console.log('Shortened ' + revise[1]); }
     else if (prompt.startsWith('Write a commit message')) console.log('Add the linked edit\\n\\nWritten by the stand-in agent.');
     else {
@@ -910,6 +911,15 @@ async function main() {
   await watch("document.querySelector('dialog[open] .agent-setting')?.textContent === 'Found Stand-in agent, so actions run it.'", 'detected agent in Settings');
   assert.equal(await run("document.querySelector('dialog[open] select:has(option[value=standIn])').selectedOptions[0].textContent"), 'Automatic · Stand-in agent');
   await run("document.querySelector('dialog[open] [aria-label=\"Close dialog\"]').click()");
+  const explainConflict = "[...document.querySelectorAll('.conflict-pane .file-actions .agent-button')].find(button => button.textContent.includes('Explain conflict'))";
+  await watch(`!!${explainConflict} && !${explainConflict}.disabled`, 'Explain conflict in the conflict view');
+  await run(`${explainConflict}.click()`);
+  await watch("document.querySelector('.agent-bar[data-status=done] .agent-answer')?.textContent === 'Both sides rewrote collision.txt.'", 'conflict explained');
+  // The test replaced the conflict markers earlier, so the agent receives all three versions instead.
+  assert.match(readFileSync(join(root, 'agent-prompt.txt'), 'utf8'),
+    /^Git stopped a merge with a conflict in collision\.txt\.[\s\S]*\nCommon base:\nbase\n\n\nCurrent branch:\nmain\n\n\nIncoming change:\ntopic\n$/);
+  await run("document.querySelector('[aria-label=\"Dismiss agent result\"]').click()");
+  await watch("!document.querySelector('.agent-bar')", 'conflict explanation dismissed');
   const resolveButton = "[...document.querySelectorAll('.operation-bar .agent-button')].find(button => button.textContent.includes('Resolve conflicts'))";
   await watch(`${resolveButton} && !${resolveButton}.disabled`, 'Resolve conflicts in the operation bar');
   await run(`${resolveButton}.click()`);

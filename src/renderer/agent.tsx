@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { ChevronDown, Sparkles, Square, Undo2, X } from 'lucide-react';
-import type { AgentAction, AgentCatalog, AgentContext, AgentInputs, AgentResult, Change, Hunk, Snapshot } from '../shared';
-import { agentBlocker } from '../shared';
+import type { AgentAction, AgentCatalog, AgentContext, AgentInputs, AgentResult, Change, Conflict, Hunk, Snapshot } from '../shared';
+import { agentBlocker, conflictRegions } from '../shared';
 
 /** What the renderer shows about the latest agent action in one repository. */
 export interface AgentRunView { name: string; steps: string[]; log: string; result?: AgentResult }
@@ -62,6 +62,23 @@ export function hunkInputs(change: Change, hunk: Hunk): AgentInputs {
   return {
     file: change.path, hunk: [hunk.header, ...hunk.lines].join('\n'),
     hunkLines: size > 1 ? `${first}–${first + size - 1}` : String(first),
+  };
+}
+
+const shorten = (text = '', limit = 60_000) => text.length > limit ? text.slice(0, limit) + '\n[Shortened to fit.]' : text;
+
+/**
+ * The values a conflict action receives: the conflicted sections of the working file with their line numbers, or
+ * all three versions when the markers are gone.
+ */
+export function conflictInputs(change: Change, conflict: Conflict, working?: string): AgentInputs {
+  const regions = conflictRegions(working ?? conflict.result.text ?? '');
+  if (regions) return { file: change.path, hunk: 'Conflicted sections of the working file:\n' + shorten(regions.text), hunkLines: regions.lines };
+  const side = (label: string, version: Conflict['base']) =>
+    `${label}:\n` + (version.kind === 'text' ? shorten(version.text, 30_000) : version.kind === 'missing' ? '(file deleted)' : '(binary file)');
+  return {
+    file: change.path, hunkLines: 'all',
+    hunk: [side('Common base', conflict.base), side('Current branch', conflict.current), side('Incoming change', conflict.incoming)].join('\n\n'),
   };
 }
 

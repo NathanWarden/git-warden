@@ -444,7 +444,9 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, t
   </>;
 }
 
-export function ConflictPane({ conflict, change, operation, onAction, busy, error, draft, update }: {
+export function ConflictPane({ conflict, change, operation, onAction, busy, error, draft, update, actions }: {
+  /** Extra controls for the file header, such as agent actions. They receive the current Working result. */
+  actions?: (working: string) => ReactNode;
   draft?: { original: Conflict; text: string }; update: (draft?: { original: Conflict; text: string }) => void;
   conflict?: Conflict; change: Change; operation?: Operation; onAction: (value: Action) => void; busy: boolean; error?: string;
 }) {
@@ -458,7 +460,8 @@ export function ConflictPane({ conflict, change, operation, onAction, busy, erro
   return <section className="conflict-pane">
     <div className="file-header">
       <div className="file-heading"><span className="file-symbol"><FileWarning size={19} /></span><div><h2>{filename(change.path)}</h2><p>{change.path}</p></div></div>
-      <button className="danger" disabled={busy} onClick={() => onAction({ name: 'resolve', change, resolution: 'delete' })}>Resolve as deleted</button>
+      <div className="file-actions">{actions?.(result)}
+        <button className="danger" disabled={busy} onClick={() => onAction({ name: 'resolve', change, resolution: 'delete' })}>Resolve as deleted</button></div>
     </div>
     <div className="conflict-sides">
       {([

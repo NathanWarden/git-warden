@@ -5,6 +5,7 @@ import { redact } from './git';
 import type { Worktree } from './git';
 import type { AgentAction, AgentCommand, AgentContext, AgentInputs, AgentRequirement, AgentResult, AgentStep } from '../shared';
 import { agentBlocker, agentInputs } from '../shared';
+export { conflictRegions } from '../shared';
 
 const resolvePrompt = `Git stopped a {operation} into {branch} with conflicts in these files:
 {conflictedFiles}
@@ -25,6 +26,11 @@ Staged changes:
 
 const explainPrompt = `Explain what this change to {file} does and why it might have been made. Point out any bugs or \
 risks you notice. Keep it brief: a few sentences or a short list.
+
+{hunk}`;
+
+const conflictPrompt = `Git stopped a {operation} with a conflict in {file}. Explain what each side changed and why they \
+conflict, then suggest how to combine them. Do not edit any files. Keep it brief.
 
 {hunk}`;
 
@@ -76,6 +82,12 @@ export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: Ag
       steps: [{ agent: explainPrompt, mode: 'read' }],
     },
     {
+      name: 'Explain conflict',
+      description: 'Ask the agent what each side changed and how to combine them.',
+      contexts: ['conflict'],
+      steps: [{ agent: conflictPrompt, mode: 'read' }],
+    },
+    {
       name: 'Revise hunk',
       description: 'Describe a change and let the agent edit these lines. Shown on unstaged hunks.',
       contexts: ['hunk'],
@@ -99,7 +111,7 @@ export function addNewDefaults(text: string, offered: string[]): { text?: string
   return { text: JSON.stringify(data, null, 2) + '\n', added: missing.map(action => action.name) };
 }
 
-const contexts: AgentContext[] = ['menu', 'operation', 'commit', 'hunk'];
+const contexts: AgentContext[] = ['menu', 'operation', 'commit', 'hunk', 'conflict'];
 const requirements: AgentRequirement[] = ['clean', 'staged', 'conflicts', 'noOperation', 'remote'];
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
@@ -230,7 +242,7 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
           { limit: 4 * 1024 * 1024 }).catch(() => tree.run(['diff', '--cached', '--stat']))).toString('utf8');
         return diff.length > diffLimit ? diff.slice(0, diffLimit) + '\n[Diff shortened to fit. Use the summary above for the rest.]' : diff;
       }
-      case 'file': case 'hunk': case 'hunkLines': throw new Error('Start this action from a diff hunk in Changes.');
+      case 'file': case 'hunk': case 'hunkLines': throw new Error('Start this action from a diff hunk or a conflicted file.');
       case 'input': throw new Error('This action needs your instructions. Add an "input" question to it.');
       case 'recentCommits': return line(await tree.run(['log', '-n', '10', '--format=%s'], { allowed: [128] })) || '(no commits yet)';
     }

@@ -16,7 +16,7 @@ import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './wor
 import { RepositoryTabs } from './tabs';
 import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
-import { AgentBar, AgentButtons, AgentMenu, AgentStatus, editsFiles, hunkInputs } from './agent';
+import { AgentBar, AgentButtons, AgentMenu, AgentStatus, conflictInputs, editsFiles, hunkInputs } from './agent';
 import type { AgentRunView } from './agent';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
@@ -1393,7 +1393,9 @@ function App() {
             {!change ? <Empty title={allChanges.length ? 'No matching files' : mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
               detail={allChanges.length ? 'No file name or change matches the search. Turn off file filtering to see every file.' : mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
               : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={conflict} operation={active.operation}
-                busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError} /> :
+                busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError}
+                actions={working => conflict && <AgentButtons catalog={agentCatalog} context="conflict" snapshot={active}
+                  running={agentRunning} start={action => startAgent(action, conflictInputs(change, conflict, working))} />} /> :
                 source ? <HistoryDiff key={readingKey} source={source} changes={changes} position={position}
                   select={path => setSelected(fileKey({ area: 'history', path }))} navigation={navigation}
                   textMode={textMode} setTextMode={setTextMode} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}

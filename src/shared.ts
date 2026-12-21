@@ -121,8 +121,8 @@ export function ignoreSuggestions(paths: string[], base: string) {
     folders: sharedFolders(paths, base).map(folder => '/' + within(base, folder).split('/').map(escapeIgnore).join('/') + '/'),
   };
 }
-/** Where an agent action appears: the Agent menu, the bar of a merge or rebase in progress, the commit form or each diff hunk. */
-export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk';
+/** Where an agent action appears: the Agent menu, the merge or rebase bar, the commit form, each diff hunk or a conflicted file. */
+export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk' | 'conflict';
 /** Values the app passes from where an action was started, such as the diff hunk. */
 export const agentInputs = ['file', 'hunk', 'hunkLines', 'input'] as const;
 export type AgentInputs = Partial<Record<typeof agentInputs[number], string>>;
@@ -154,6 +154,31 @@ export interface AgentCatalog {
   chosen: boolean;
   agents: { id: string; name: string; installed: boolean }[]; actions: AgentAction[]; error?: string;
 }
+/**
+ * The conflicted sections of a file, each with a few lines around it, and their line ranges.
+ * Returns undefined when the text has no conflict markers.
+ */
+export function conflictRegions(text: string, context = 3): { text: string; lines: string } | undefined {
+  // A final line break ends the last line rather than starting another.
+  const lines = text.replace(/\n$/, '').split('\n');
+  const blocks: [number, number][] = [];
+  for (let index = 0; index < lines.length; index++) {
+    if (!lines[index].startsWith('<<<<<<<')) continue;
+    const end = lines.findIndex((line, at) => at > index && line.startsWith('>>>>>>>'));
+    if (end < 0) break;
+    const from = Math.max(0, index - context), to = Math.min(lines.length - 1, end + context);
+    const last = blocks.at(-1);
+    if (last && from <= last[1] + 1) last[1] = to;
+    else blocks.push([from, to]);
+    index = end;
+  }
+  if (!blocks.length) return;
+  return {
+    text: blocks.map(([from, to]) => `@@ lines ${from + 1}–${to + 1} @@\n` + lines.slice(from, to + 1).join('\n')).join('\n'),
+    lines: blocks.map(([from, to]) => `${from + 1}–${to + 1}`).join(', '),
+  };
+}
+
 export interface AgentEvent { repo: string; kind: 'step' | 'output'; text: string }
 export interface AgentResult {
   status: 'done' | 'failed' | 'canceled'; message: string; commitMessage?: string;
