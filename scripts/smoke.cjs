@@ -374,6 +374,16 @@ async function main() {
     const widths = [...document.querySelectorAll('.wipe-code')].map(code => code.getBoundingClientRect().width);
     return widths.length === 2 && widths[0] === widths[1];
   })()`, 'every hunk of a file has the same wipe width');
+  const textWipe = "document.querySelector('.text-wipe-control')?.value";
+  assert.equal(await run(textWipe), '50');
+  writeFileSync(join(repo, 'brand new.txt'), 'brand new\n');
+  await watch("[...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('brand new.txt'))", 'new text file listed');
+  await selectFile('brand new.txt');
+  await watch(`document.querySelector('.text-diff')?.textContent.includes('brand new') && ${textWipe} === '0'`, 'new file starts the text wipe on the left');
+  unlinkSync(join(repo, 'brand new.txt'));
+  await watch("![...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('brand new.txt'))", 'new text file removed');
+  await selectFile('notes.txt');
+  await watch(`document.body.innerText.includes('Stage hunk') && ${textWipe} === '50'`, 'modified file starts the text wipe in the middle');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("document.activeElement === document.querySelector('.find-bar input')", 'find bar opened and focused');
   await run(`(() => {

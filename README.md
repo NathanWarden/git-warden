@@ -21,7 +21,7 @@ PNG, JPEG, WebP, GIF and BMP previews support up to 24 MiB per file and 16 megap
 
 ## Wipe between two versions of text
 
-Text diffs start in **Before / after wipe**, which lays the old and new lines over each other, aligned row by row. The original text stays on the left of the divider and the new text appears on the right. Drag the divider, or focus it and use the arrow keys, to reveal each edit in place.
+Text diffs start in **Before / after wipe**, which lays the old and new lines over each other, aligned row by row. The original text stays on the left of the divider and the new text appears on the right. Drag the divider, or focus it and use the arrow keys, to reveal each edit in place. A new file has no original text, so its divider starts at the left edge and shows all of the new text.
 
 ![The wipe divider shows the old route distance on the left and the new markers list on the right](docs/screenshots/generated/text-wipe.png)
 

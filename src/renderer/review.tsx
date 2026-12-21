@@ -120,7 +120,11 @@ export type HunkActions = (hunk: Hunk, index: number) => ReactNode;
 function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
   diff: Diff; mode: TextDiffMode; change: Change; action: (value: Action) => void; busy: boolean; hunkActions?: HunkActions;
 }) {
-  const [wipe, setWipe] = useState(50);
+  // A new file has no before text, so start the wipe at the left edge and show all of the after text.
+  const added = diff.before.kind === 'missing';
+  const [state, setState] = useState({ added, wipe: added ? 0 : 50 });
+  const wipe = state.added === added ? state.wipe : added ? 0 : 50;
+  const setWipe = (value: number) => setState({ added, wipe: value });
   const root = useRef<HTMLDivElement>(null);
   // Give every hunk the width of the widest one, so the shared wipe sits at the same column in each.
   useLayoutEffect(() => {
