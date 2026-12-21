@@ -75,7 +75,7 @@ Use the operation bar to continue after resolving conflicts, abort the operation
 
 ## Review and stage changes
 
-**Changes** groups staged, unstaged, untracked and conflicted files. Use **Text diff** to switch between unified, side-by-side and wipe views. Use **Stage hunk** or **Unstage hunk** to split a file’s changes across commits.
+**Changes** groups staged, unstaged, untracked and conflicted files. Use **Text diff** to switch between unified, side-by-side and wipe views. Side-by-side gives each version its own half of the view, with rows aligned and horizontal scrolling kept in step, so long lines never push the new version off screen. Use **Stage hunk** or **Unstage hunk** to split a file’s changes across commits.
 
 ![Side-by-side route edits with both matches for ridge highlighted and the Stage hunk action visible](docs/screenshots/generated/hunks.png)
 

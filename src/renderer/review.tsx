@@ -90,6 +90,29 @@ function WipeCode({ index, values, wipe, setWipe }: {
   </div>;
 }
 
+function SplitCode({ index, values }: { index: number; values: TextRow[] }) {
+  const rows = pairs(values);
+  const panes = useRef<(HTMLDivElement | null)[]>([]);
+  // Keep both versions at the same horizontal position so aligned rows stay comparable.
+  function sync(event: React.UIEvent<HTMLDivElement>) {
+    const { scrollLeft } = event.currentTarget;
+    panes.current.forEach(pane => {
+      if (pane && pane !== event.currentTarget && pane.scrollLeft !== scrollLeft) pane.scrollLeft = scrollLeft;
+    });
+  }
+  return <div className="split-panes">{(['Before', 'After'] as const).map((title, side) =>
+    <div className="split-pane" key={title} ref={node => { panes.current[side] = node; }} onScroll={sync}>
+      <table aria-label={title + ' text'} className="split-code"><tbody>{rows.map((pair, row) => {
+        const item = pair[side];
+        return <tr className={item?.side ?? 'gap'} key={row}>
+          <td className="line-number">{side ? item?.after : item?.before}</td>
+          <td className="marker">{marker(item)}</td>
+          <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
+        </tr>;
+      })}</tbody></table>
+    </div>)}</div>;
+}
+
 function TextDiff({ diff, mode, change, action, busy }: {
   diff: Diff; mode: TextDiffMode; change: Change; action: (value: Action) => void; busy: boolean;
 }) {
@@ -102,11 +125,8 @@ function TextDiff({ diff, mode, change, action, busy }: {
           name: change.area === 'staged' ? 'unstageHunk' : 'stageHunk', change, token: diff.token, hunk: index,
         })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</div>
       <div className="code-scroll">{mode === 'wipe' ? <WipeCode index={index} values={values} wipe={wipe} setWipe={setWipe} />
-        : mode === 'split' ? <table aria-label="Side-by-side diff" className="split-code"><tbody>
-        {pairs(values).map(([left, right], row) => <tr key={row}>{[left, right].map((item, side) =>
-          <td className={item?.side ?? 'gap'} key={side}><span className="line-number">{side ? item?.after : item?.before}</span>
-            <span className="marker">{marker(item)}</span><code>{item && <Marked id={rowId(index, item.index)} text={item.text} />}</code></td>)}</tr>)}
-      </tbody></table> : <table aria-label="Unified diff" className="unified-code"><tbody>
+        : mode === 'split' ? <SplitCode index={index} values={values} />
+        : <table aria-label="Unified diff" className="unified-code"><tbody>
         {values.map(row => <tr className={row.side} key={row.index}>
           <td className="line-number">{row.before}</td><td className="line-number">{row.after}</td>
           <td className="marker">{marker(row)}</td><td><code><Marked id={rowId(index, row.index)} text={row.text} /></code></td>

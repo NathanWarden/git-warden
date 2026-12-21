@@ -232,8 +232,12 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .marker { min-width: 18px; width: 18px; text-align: center; display: inline-block; }
 .unified-code .marker { display: table-cell; }
 .code-scroll code { padding-right: 8px; }
-.split-code td { width: 50%; }
-.split-code td + td { border-left: 1px solid var(--line); }
+.split-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.split-pane { overflow-x: auto; min-width: 0; }
+.split-pane + .split-pane { border-left: 1px solid var(--line); }
+.split-code .line-number, .split-code .marker { display: table-cell; }
+.split-code td:last-child { width: 100%; }
+.gap { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--line) 45%, transparent) 5px 6px); }
 .diff-mode { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .diff-mode select { color: var(--text); }
 /* Size to the longest line so the wipe range spans the text, not empty space. */
