@@ -1,6 +1,6 @@
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Ref } from 'react';
-import type { Change, Diff, Review } from '../shared';
+import type { ReactNode, Ref } from 'react';
+import type { Change, Diff, Hunk, Review } from '../shared';
 import { diffSegments, findMatches, matchLimit } from '../search';
 import type { FindOptions, FindResult } from '../search';
 import { HighlightProvider } from './find';
@@ -87,19 +87,24 @@ const estimate = 220;
 const noop = () => {};
 const defaultView: ImageView = { wipe: 50 };
 
-const FileSection = memo(function FileSection({ change, preview, height, matches, active, textMode, setTextMode, view }: {
-  change: Change; preview?: Preview; height: number; matches?: Matches; active: number;
+/** Extra controls for one hunk of a file in the review, such as agent actions. */
+export type HistoryHunkActions = (change: Change, hunk: Hunk) => ReactNode;
+
+const FileSection = memo(function FileSection({ change, preview, height, matches, active, textMode, setTextMode, view, hunkActions }: {
+  change: Change; preview?: Preview; height: number; matches?: Matches; active: number; hunkActions?: HistoryHunkActions;
   textMode: TextDiffMode; setTextMode: (value: TextDiffMode) => void; view: ImageView;
 }) {
   return <section className="history-file" data-path={change.path} style={preview ? undefined : { height }}>
     <HighlightProvider value={{ result: matches?.result, active }}>
       <ReviewPane change={change} diff={preview?.diff} error={preview?.error} busy={false}
-        textMode={textMode} setTextMode={setTextMode} imageView={view} onAction={noop} />
+        textMode={textMode} setTextMode={setTextMode} imageView={view} onAction={noop}
+        hunkActions={hunkActions && (hunk => hunkActions(change, hunk))} />
     </HighlightProvider>
   </section>;
 });
 
-export function HistoryDiff({ source, changes, position, select, navigation, textMode, setTextMode, scan, active, views, viewKey, onRendered }: {
+export function HistoryDiff({ source, changes, position, select, navigation, textMode, setTextMode, scan, active, views, viewKey, onRendered, hunkActions }: {
+  hunkActions?: HistoryHunkActions;
   source: Source; changes: Change[]; position: ReadingPosition; select: (path: string) => void;
   navigation: Ref<HistoryNavigation>; textMode: TextDiffMode; setTextMode: (value: TextDiffMode) => void;
   scan?: Scan; active: number; views: Map<string, ImageView>; viewKey: (path: string) => string; onRendered: () => void;
@@ -195,7 +200,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
       const view = views.get(key) ?? defaultView;
       return <FileSection key={item.path} change={item} preview={preview} height={heights.current.get(item.path) ?? estimate}
         matches={matches} active={matches && local >= 0 && local < matches.result.total ? local : -1}
-        textMode={textMode} setTextMode={setTextMode} view={view} />;
+        textMode={textMode} setTextMode={setTextMode} view={view} hunkActions={hunkActions} />;
     })}
     <div style={{ height: offsets.at(-1)! - offsets[end] + Math.max(0, viewport - (offsets.at(-1)! - offsets.at(-2)!)) }} />
   </div>;

@@ -960,6 +960,18 @@ async function main() {
   await watch("document.querySelector('#commit-summary').value === ''", 'commit form cleared');
   assert.equal(execFileSync('git', ['-C', linkedFolder, 'status', '--porcelain']).toString(), '', 'every change was committed');
   await dismissAgent();
+  // In History, hunks offer only the actions that leave files alone.
+  await run("document.querySelector('.view-tabs button:last-child').click()");
+  await watch("document.querySelector('.commit-row')?.textContent.includes('Add the linked edit')", 'agent commit in history');
+  await run("document.querySelector('.commit-row').click()");
+  await watch(`!!${hunkButton('Explain hunk')}`, 'Explain hunk in history');
+  assert.equal(await run(`!!${hunkButton('Revise hunk')}`), false, 'no Revise hunk in history');
+  await run(`${hunkButton('Explain hunk')}.click()`);
+  await agentDone('The agent replied.');
+  assert.match(agentPrompt(), /^Explain what this change to edit\.txt does[\s\S]*\n@@ -0,0 \+1 @@\n\+revised by agent/);
+  await dismissAgent();
+  await run("document.querySelector('.view-tabs button:first-child').click()");
+  await watch("!!document.querySelector('#commit-summary')", 'back to Changes');
   await setDraft('Linked draft');
   await run("document.querySelector('.settings-button').click()");
   await run("[...document.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Reset agent actions').click()");

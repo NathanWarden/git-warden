@@ -8,7 +8,7 @@ import {
   History, Layers3, Plus, RefreshCw, Search, Settings2, Sparkles, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, AgentAction, AgentCatalog, AgentInputs, AgentResult, Change, Commit, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, AgentAction, AgentCatalog, AgentInputs, AgentResult, Change, Commit, Hunk, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
@@ -1229,6 +1229,13 @@ function App() {
     action.steps.some(step => 'agent' in step && step.output === 'commitMessage'));
   const agentFound = Boolean(agentCatalog?.agents.find(agent => agent.id === agentCatalog.agent)?.installed);
   const agentCommit = !amend && committing > 0 && !summary.trim() && Boolean(messageWriter) && agentFound;
+  const startAgentLatest = useRef(startAgent);
+  startAgentLatest.current = startAgent;
+  // Only actions that do not edit files make sense on a past revision. Kept stable so long reviews do not redraw.
+  const historyHunkActions = useCallback((change: Change, hunk: Hunk) => active && <AgentButtons catalog={agentCatalog}
+    context="hunk" snapshot={active} running={agentRunning} small only={action => !editsFiles(action)}
+    start={action => startAgentLatest.current(action, hunkInputs(change, hunk))} />, [agentCatalog, agentRunning, active]);
+
 
   return <div className="shell">
     <header className="navbar">
@@ -1390,6 +1397,7 @@ function App() {
                 source ? <HistoryDiff key={readingKey} source={source} changes={changes} position={position}
                   select={path => setSelected(fileKey({ area: 'history', path }))} navigation={navigation}
                   textMode={textMode} setTextMode={setTextMode} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}
+                  hunkActions={historyHunkActions}
                   viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={revealMatch} /> :
                 <ReviewPane key={imageKey} imageView={imageView} textMode={textMode} setTextMode={setTextMode} change={change} diff={diff} busy={busy} error={diffError}
                   hunkActions={mode === 'changes' ? (hunk, _index) => <AgentButtons catalog={agentCatalog} context="hunk" snapshot={active}

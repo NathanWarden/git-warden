@@ -43,7 +43,7 @@ The **Agent** menu runs one-click actions with a coding agent CLI installed on y
 - **Resolve conflicts** appears in the merge or rebase bar and asks the agent to resolve the conflicted files.
 - **Draft commit message** appears under the commit form. It sends the staged diff and your recent commit subjects to the agent and fills in the summary and description.
 - **Commit with an empty summary** to let the agent write the message. If nothing is staged, every change is staged first and the agent writes the message for all of them. Git Warden commits with that message right away. If you type a summary, **Commit** works as usual and doesn’t use the agent.
-- **Explain hunk** and **Revise hunk** appear on each hunk in **Changes**. Explain shows the agent’s answer above the diff. Revise asks what to change, then lets the agent edit only those lines. It appears on unstaged hunks, and the edit shows up as a normal unstaged change.
+- **Explain hunk** and **Revise hunk** appear on each hunk in **Changes**. Explain also appears on hunks in **History** and revision comparisons, and shows the agent’s answer above the diff. Revise asks what to change, then lets the agent edit only those lines. It appears on unstaged hunks, and the edit shows up as a normal unstaged change.
 
 ![The agent resolved the guide conflict and its output sits above the merge, with the combined text in the Working result](docs/screenshots/generated/agent.png)
 
