@@ -403,7 +403,7 @@ dialog:has(.tag-editor) { width: min(680px, calc(100vw - 32px)); }
 .agent-menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 0; }
 .agent-note, .agent-error { margin: 6px 10px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .agent-error { color: var(--warn); white-space: pre-wrap; }
-.agent-bar { padding: 8px 18px; background: var(--accent-bg); border-bottom: 1px solid var(--line); }
+.agent-bar { flex: none; padding: 8px 18px; background: var(--accent-bg); border-top: 1px solid var(--line); }
 .agent-summary { display: flex; align-items: center; gap: 12px; }
 .agent-summary > svg { color: var(--accent); flex: none; }
 .agent-summary > span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

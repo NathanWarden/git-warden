@@ -60,9 +60,9 @@ The **Agent** menu runs one-click actions with a coding agent CLI installed on y
 - **Blast radius** runs from the [Blast radius tab](#see-how-far-a-change-reaches). It sends the change, the changed files and a description of what was measured, and expects a JSON reply with a risk score, reasons and dependent files.
 - **Explain hunk** and **Revise hunk** appear on each hunk in **Changes**. Explain also appears on hunks in **History** and revision comparisons, and shows the agent’s answer above the diff. Revise asks what to change, then lets the agent edit only those lines. It appears on unstaged hunks, and the edit shows up as a normal unstaged change.
 
-![The agent resolved the guide conflict and its output sits above the merge, with the combined text in the Working result](docs/screenshots/generated/agent.png)
+![The agent resolved the guide conflict and its output sits at the bottom above the status bar, with the combined text in the Working result](docs/screenshots/generated/agent.png)
 
-The agent edits the files but never stages them. Each one stays in **Conflicts** until you check its **Working result** and stage it. A bar under the toolbar shows each step and the agent’s output while the action runs. Use **Cancel** to stop it. After **Update from main**, **Undo** aborts the merge and resets the branch to where it started, keeping new untracked files.
+The agent edits the files but never stages them. Each one stays in **Conflicts** until you check its **Working result** and stage it. A bar at the bottom of the window, just above the status bar, shows each step and the agent’s output while the action runs. Use **Cancel** to stop it. After **Update from main**, **Undo** aborts the merge and resets the branch to where it started, keeping new untracked files.
 
 ![The agent explains a route hunk above the side-by-side diff, with Explain hunk, Revise hunk and Blast radius beside Stage hunk](docs/screenshots/generated/hunk-agent.png)
 

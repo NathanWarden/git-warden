@@ -1407,8 +1407,6 @@ function App() {
           <AgentMenu catalog={agentCatalog} snapshot={active} running={agentRunning} reload={loadAgents} start={startAgent}
             edit={() => void api.editAgentActions().catch(failure => setError(message(failure)))} />
         </div>
-        {agentRun && <AgentBar run={agentRun} cancel={() => repo && void api.cancelAgentAction(repo)} undo={undoAgent}
-          dismiss={() => setAgentRuns(runs => { const next = { ...runs }; if (repo) delete next[repo]; return next; })} />}
         {active.ahead > 0 && active.behind > 0 && <div className="operation-bar">
           <GitMerge size={17} /><span><strong>Branches diverged.</strong> {active.branch} and {active.upstream}</span>
           <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullMerge' })}>Pull with merge</button>
@@ -1532,6 +1530,8 @@ function App() {
             <ReviewTabs blast={blastOpen} show={setBlastOpen} risk={repo ? branchRisk[repo] : undefined} />
           </HighlightProvider></section>
         </main>
+        {agentRun && <AgentBar run={agentRun} cancel={() => repo && void api.cancelAgentAction(repo)} undo={undoAgent}
+          dismiss={() => setAgentRuns(runs => { const next = { ...runs }; if (repo) delete next[repo]; return next; })} />}
       </>}
     <footer className="statusbar">
       <span>{active ? <><GitBranch size={14} /> {active.branch}</> : <><GitFork size={14} /> Git Warden</>}</span>
