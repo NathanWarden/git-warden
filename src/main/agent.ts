@@ -1,0 +1,423 @@
+import { execFile, spawn } from 'node:child_process';
+import { access, constants, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { redact } from './git';
+import type { Worktree } from './git';
+import type { AgentAction, AgentCommand, AgentContext, AgentInputs, AgentRequirement, AgentResult, AgentStep } from '../shared';
+import { agentBlocker, agentInputs } from '../shared';
+
+const resolvePrompt = `Git stopped a {operation} into {branch} with conflicts in these files:
+{conflictedFiles}
+
+Resolve every conflict in those files so the result keeps the intent of both sides. Remove all conflict markers. \
+Edit other files only when the result would not build without it. Do not stage, commit, abort or run any other Git \
+command that changes the repository: the user reviews and stages each file. Finish with a short summary of how you \
+resolved each file.`;
+
+const commitPrompt = `Write a commit message for the staged changes below. Match the style of these recent commit subjects:
+{recentCommits}
+
+Reply with only the commit message: a summary line of at most 72 characters, then, if it helps, a blank line and a \
+short body. Do not use code fences or add any commentary.
+
+Staged changes:
+{stagedDiff}`;
+
+const explainPrompt = `Explain what this change to {file} does and why it might have been made. Point out any bugs or \
+risks you notice. Keep it brief: a few sentences or a short list.
+
+{hunk}`;
+
+const revisePrompt = `In {file}, change the code shown in this hunk (around lines {hunkLines} of the current file) as follows:
+{input}
+
+The hunk, as a diff of the current file:
+{hunk}
+
+Edit only {file}, and keep your changes inside or right next to those lines. Do not stage, commit or run any Git \
+command that changes the repository. Finish with one sentence describing what you changed.`;
+
+/** The contents of a new actions file. */
+export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: AgentAction[] } = {
+  agents: {
+    claude: { name: 'Claude Code', edit: 'claude -p --permission-mode acceptEdits', read: 'claude -p' },
+    codex: { name: 'Codex', edit: 'codex exec --sandbox workspace-write -', read: 'codex exec --sandbox read-only -' },
+  },
+  actions: [
+    {
+      name: 'Update from main',
+      description: 'Fetch the main branch, merge it into this branch, and let the agent resolve any conflicts.',
+      contexts: ['menu'],
+      requires: ['clean', 'noOperation', 'remote'],
+      steps: [
+        { git: ['fetch', '{remote}', '{base}'] },
+        { git: ['merge', '--no-edit', '{remote}/{base}'], conflicts: 'allow' },
+        { agent: resolvePrompt, mode: 'edit', when: 'conflicts' },
+      ],
+    },
+    {
+      name: 'Resolve conflicts',
+      description: 'Ask the agent to resolve the conflicted files. You review and stage each one.',
+      contexts: ['menu', 'operation'],
+      requires: ['conflicts'],
+      steps: [{ agent: resolvePrompt, mode: 'edit' }],
+    },
+    {
+      name: 'Draft commit message',
+      description: 'Write a commit message for the staged changes.',
+      contexts: ['menu', 'commit'],
+      requires: ['staged'],
+      steps: [{ agent: commitPrompt, mode: 'read', output: 'commitMessage' }],
+    },
+    {
+      name: 'Explain hunk',
+      description: 'Ask the agent what this change does and whether anything looks wrong.',
+      contexts: ['hunk'],
+      steps: [{ agent: explainPrompt, mode: 'read' }],
+    },
+    {
+      name: 'Revise hunk',
+      description: 'Describe a change and let the agent edit these lines. Shown on unstaged hunks.',
+      contexts: ['hunk'],
+      input: 'What should change in this hunk?',
+      steps: [{ agent: revisePrompt, mode: 'edit' }],
+    },
+  ],
+};
+
+/**
+ * Adds built-in actions that are new since the file was written. `offered` lists the built-in actions the user has
+ * already had, so an action they removed is not added again. Returns the new file text, or undefined if nothing changed.
+ */
+export function addNewDefaults(text: string, offered: string[]): { text?: string; added: string[] } {
+  const data = JSON.parse(text);
+  if (!isObject(data) || !Array.isArray(data.actions)) return { added: [] };
+  const present = new Set(data.actions.map(action => isObject(action) ? action.name : undefined));
+  const missing = defaultCatalog.actions.filter(action => !offered.includes(action.name) && !present.has(action.name));
+  if (!missing.length) return { added: [] };
+  data.actions.push(...missing);
+  return { text: JSON.stringify(data, null, 2) + '\n', added: missing.map(action => action.name) };
+}
+
+const contexts: AgentContext[] = ['menu', 'operation', 'commit', 'hunk'];
+const requirements: AgentRequirement[] = ['clean', 'staged', 'conflicts', 'noOperation', 'remote'];
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
+
+function readStep(value: unknown, where: string): AgentStep {
+  if (!isObject(value)) throw new Error(`${where} must be an object.`);
+  if ('git' in value) {
+    if (!Array.isArray(value.git) || !value.git.length || !value.git.every(arg => typeof arg === 'string')) {
+      throw new Error(`${where}: "git" must be a list of arguments.`);
+    }
+    if (value.conflicts !== undefined && value.conflicts !== 'allow') throw new Error(`${where}: "conflicts" can only be "allow".`);
+    return { git: value.git, conflicts: value.conflicts };
+  }
+  if (!isText(value.agent)) throw new Error(`${where} needs "git" arguments or an "agent" prompt.`);
+  const { mode = 'edit', when = 'always', output = 'log' } = value;
+  if (mode !== 'edit' && mode !== 'read') throw new Error(`${where}: "mode" must be "edit" or "read".`);
+  if (when !== 'always' && when !== 'conflicts') throw new Error(`${where}: "when" must be "always" or "conflicts".`);
+  if (output !== 'log' && output !== 'commitMessage') throw new Error(`${where}: "output" must be "log" or "commitMessage".`);
+  return { agent: value.agent, mode, when, output };
+}
+
+/** Reads an actions file. Throws an error that names the first problem. */
+export function parseCatalog(text: string): { agents: Record<string, AgentCommand>; actions: AgentAction[] } {
+  let data: unknown;
+  try { data = JSON.parse(text); }
+  catch (error) { throw new Error('The actions file is not valid JSON. ' + (error as Error).message); }
+  if (!isObject(data)) throw new Error('The actions file must contain an object.');
+  const agents: Record<string, AgentCommand> = {};
+  for (const [id, value] of Object.entries(isObject(data.agents) ? data.agents : {})) {
+    if (!isObject(value) || !isText(value.edit) || !isText(value.read)) {
+      throw new Error(`Agent "${id}" needs "edit" and "read" commands.`);
+    }
+    agents[id] = { name: isText(value.name) ? value.name : id, edit: value.edit, read: value.read };
+  }
+  if (!Object.keys(agents).length) throw new Error('The actions file must list at least one agent.');
+  if (!Array.isArray(data.actions)) throw new Error('The actions file needs an "actions" list.');
+  const names = new Set<string>();
+  const actions = data.actions.map((value, index): AgentAction => {
+    if (!isObject(value) || !isText(value.name)) throw new Error(`Action ${index + 1} needs a "name".`);
+    const where = `Action "${value.name}"`;
+    if (names.has(value.name)) throw new Error(`${where} is listed twice.`);
+    names.add(value.name);
+    const places = value.contexts ?? ['menu'];
+    if (!Array.isArray(places) || !places.every(place => contexts.includes(place))) {
+      throw new Error(`${where}: "contexts" can contain ${contexts.map(item => `"${item}"`).join(', ')}.`);
+    }
+    const requires = value.requires ?? [];
+    if (!Array.isArray(requires) || !requires.every(item => requirements.includes(item))) {
+      throw new Error(`${where}: "requires" can contain ${requirements.map(item => `"${item}"`).join(', ')}.`);
+    }
+    const variables = value.variables ?? {};
+    if (!isObject(variables) || !Object.values(variables).every(item => typeof item === 'string')) {
+      throw new Error(`${where}: "variables" must map names to text.`);
+    }
+    if (value.input !== undefined && !isText(value.input)) throw new Error(`${where}: "input" must be a question.`);
+    if (!Array.isArray(value.steps) || !value.steps.length) throw new Error(`${where} needs at least one step.`);
+    return {
+      name: value.name, description: typeof value.description === 'string' ? value.description : undefined,
+      input: value.input as string | undefined,
+      contexts: places, requires, variables: variables as Record<string, string>,
+      steps: value.steps.map((step, number) => readStep(step, `${where}, step ${number + 1}`)),
+    };
+  });
+  return { agents, actions };
+}
+
+const variable = /\{([A-Za-z]+)\}/g;
+const known = new Set(['branch', 'base', 'remote', 'upstream', 'operation', 'conflictedFiles', 'stagedDiff', 'recentCommits', 'repoName', ...agentInputs]);
+
+/** Replaces known `{name}` variables in one pass, so values are never expanded again. Unknown names stay as written. */
+export function fill(template: string, values: Record<string, string>): string {
+  return template.replace(variable, (all, name: string) => Object.hasOwn(values, name) ? values[name] : all);
+}
+
+const diffLimit = 120_000;
+
+async function variables(tree: Worktree, action: AgentAction, templates: string[], inputs: AgentInputs): Promise<Record<string, string>> {
+  const fixed: Record<string, string> = { ...action.variables };
+  for (const name of agentInputs) if (typeof inputs[name] === 'string') fixed[name] = inputs[name];
+  const wanted = new Set(templates.flatMap(text => [...text.matchAll(variable)].map(match => match[1]))
+    .filter(name => known.has(name) || Object.hasOwn(fixed, name)));
+  const cache = new Map<string, Promise<string>>();
+  const line = (data: Buffer) => data.toString('utf8').trim();
+  const status = () => tree.status();
+  const get = (name: string): Promise<string> => {
+    if (Object.hasOwn(fixed, name)) return Promise.resolve(fixed[name]);
+    let value = cache.get(name);
+    if (!value) { value = compute(name); cache.set(name, value); }
+    return value;
+  };
+  const compute = async (name: string): Promise<string> => {
+    switch (name) {
+      case 'repoName': return tree.repo.name;
+      case 'branch': {
+        const { branch } = await status();
+        if (!branch || branch === '(detached)') throw new Error('Switch to a branch first.');
+        return branch;
+      }
+      case 'upstream': {
+        const { upstream } = await status();
+        if (!upstream) throw new Error('Set an upstream branch first.');
+        return upstream;
+      }
+      case 'remote': {
+        const remotes = line(await tree.run(['remote'])).split('\n').filter(Boolean);
+        const tracked = line(await tree.run(['config', '--get', `branch.${await get('branch')}.remote`], { allowed: [1] }));
+        const remote = remotes.find(item => item === tracked) ?? remotes.find(item => item === 'origin') ?? remotes[0];
+        if (!remote) throw new Error('Add a remote first.');
+        return remote;
+      }
+      case 'base': {
+        const remote = await get('remote');
+        const head = line(await tree.run(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`], { allowed: [1, 128] }));
+        if (head.startsWith(remote + '/')) return head.slice(remote.length + 1);
+        const refs = line(await tree.run(['for-each-ref', '--format=%(refname)', `refs/remotes/${remote}/`, 'refs/heads/'])).split('\n');
+        for (const candidate of ['main', 'master', 'trunk', 'develop']) {
+          if (refs.includes(`refs/remotes/${remote}/${candidate}`) || refs.includes(`refs/heads/${candidate}`)) return candidate;
+        }
+        throw new Error(`Could not find the main branch of ${remote}. Add "variables": { "base": "<branch>" } to the action.`);
+      }
+      case 'operation': return (await tree.operation())?.kind ?? 'merge';
+      case 'conflictedFiles': {
+        const files = (await status()).changes.filter(item => item.area === 'conflict').map(item => '- ' + item.path);
+        return files.join('\n') || '(none)';
+      }
+      case 'stagedDiff': {
+        const diff = (await tree.run(['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch'],
+          { limit: 4 * 1024 * 1024 }).catch(() => tree.run(['diff', '--cached', '--stat']))).toString('utf8');
+        return diff.length > diffLimit ? diff.slice(0, diffLimit) + '\n[Diff shortened to fit. Use the summary above for the rest.]' : diff;
+      }
+      case 'file': case 'hunk': case 'hunkLines': throw new Error('Start this action from a diff hunk in Changes.');
+      case 'input': throw new Error('This action needs your instructions. Add an "input" question to it.');
+      case 'recentCommits': return line(await tree.run(['log', '-n', '10', '--format=%s'], { allowed: [128] })) || '(no commits yet)';
+    }
+    throw new Error(`Unknown variable {${name}}.`);
+  };
+  const entries = await Promise.all([...wanted].map(async name => [name, await get(name)] as const));
+  return Object.fromEntries(entries);
+}
+
+/** Removes code fences and commentary that agents sometimes add around a commit message. */
+export function cleanMessage(text: string): string {
+  const fenced = /```[a-z]*\n([\s\S]*?)\n```/.exec(text);
+  return (fenced ? fenced[1] : text).replace(/\r\n/g, '\n').trim();
+}
+
+const markers = /^(?:<{7}|>{7})(?: |$)|^={7}$/m;
+
+/** The PATH of the user's login shell, which a desktop app does not inherit on macOS or Linux. */
+let loginPathRequest: Promise<string | undefined> | undefined;
+export function loginPath(): Promise<string | undefined> {
+  if (process.platform === 'win32') return Promise.resolve(undefined);
+  return loginPathRequest ??= new Promise(resolve => {
+    const marker = '__WARDEN_PATH__';
+    const child = execFile(process.env.SHELL || '/bin/sh', ['-ilc', `printf '%s%s%s' '${marker}' "$PATH" '${marker}'`],
+      { timeout: 8000, encoding: 'utf8' }, (_error, stdout) => resolve(new RegExp(marker + '(.*)' + marker).exec(stdout ?? '')?.[1]));
+    child.stdin?.end();
+  });
+}
+
+/** The program a command starts, skipping leading `NAME=value` assignments and removing quotes. */
+export function commandProgram(command: string): string | undefined {
+  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  const word = words.find(item => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(item));
+  return word?.replace(/^(["'])(.*)\1$/, '$2');
+}
+
+/** Whether the program a command starts can be found with the given environment's PATH. */
+export function commandInstalled(command: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const program = commandProgram(command);
+  if (!program) return Promise.resolve(false);
+  if (/[\\/]/.test(program)) return access(program, process.platform === 'win32' ? constants.F_OK : constants.X_OK).then(() => true, () => false);
+  return new Promise(resolve => {
+    const [file, args] = process.platform === 'win32'
+      ? ['where', [program]] : ['/bin/sh', ['-c', 'command -v "$1" >/dev/null', 'sh', program]];
+    execFile(file, args, { env, timeout: 5000, windowsHide: true }, error => resolve(!error));
+  });
+}
+
+/**
+ * Checks which agents are installed and picks the one to run: the preferred agent when the file still lists it,
+ * otherwise the first installed agent, otherwise the first agent listed.
+ */
+export async function pickAgent(agents: Record<string, AgentCommand>, preferred: string | undefined, env: NodeJS.ProcessEnv) {
+  const ids = Object.keys(agents);
+  const installed = Object.fromEntries(await Promise.all(ids.map(async id =>
+    [id, (await Promise.all([agents[id].edit, agents[id].read].map(command => commandInstalled(command, env)))).some(Boolean)] as const)));
+  const chosen = preferred !== undefined && ids.includes(preferred);
+  const agent = chosen ? preferred : ids.find(id => installed[id]) ?? ids[0];
+  return { agent, chosen, installed };
+}
+
+export function agentEnvironment(path?: string): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX)|ELECTRON_RUN_AS_NODE$)/.test(key)) delete env[key];
+  }
+  if (path) env.PATH = [path, env.PATH].filter(Boolean).join(process.platform === 'win32' ? ';' : ':');
+  return env;
+}
+
+function startAgent(command: string, prompt: string, cwd: string, env: NodeJS.ProcessEnv,
+  output: (text: string) => void, signal: AbortSignal): Promise<string> {
+  return new Promise((accept, reject) => {
+    const windows = process.platform === 'win32';
+    const child = windows
+      ? spawn(command, { cwd, env, shell: true, windowsHide: true })
+      : spawn('/bin/sh', ['-c', command], { cwd, env, detached: true });
+    let stdout = '', stderr = '';
+    const stop = () => {
+      if (!child.pid || child.exitCode !== null) return;
+      if (windows) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill());
+      else try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill(); }
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (stdout.length < 1024 * 1024) stdout += chunk;
+      output(redact(chunk));
+    });
+    child.stderr.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4000);
+      output(redact(chunk));
+    });
+    child.stdin.on('error', () => { /* The agent may exit before reading the whole prompt. */ });
+    child.stdin.end(prompt);
+    child.on('error', error => {
+      signal.removeEventListener('abort', stop);
+      reject(new Error(`Could not start the agent: ${error.message}`));
+    });
+    child.on('close', code => {
+      signal.removeEventListener('abort', stop);
+      if (signal.aborted) reject(new Error('Canceled.'));
+      else if (code === 0) accept(stdout);
+      else if (code === 127 || (windows && code === 1 && /is not recognized/.test(stderr))) {
+        reject(new Error(`The agent command was not found: ${command.split(' ')[0]}. Install it or change the command in the actions file.`));
+      } else reject(new Error(`The agent stopped with exit code ${code ?? 'unknown'}.` + (stderr.trim() ? '\n' + redact(stderr.trim().split('\n').slice(-6).join('\n')) : '')));
+    });
+  });
+}
+
+export interface AgentRun {
+  tree: Worktree; action: AgentAction; agent: AgentCommand; env: NodeJS.ProcessEnv; signal: AbortSignal; inputs?: AgentInputs;
+  emit(kind: 'step' | 'output', text: string): void;
+  /** Runs Git commands while no other Git Warden operation changes the repository. */
+  lock<T>(operation: () => Promise<T>): Promise<T>;
+}
+
+/** Runs each step of an action in order. `backup` is the commit to return to on Undo. */
+export async function runAgentAction(run: AgentRun): Promise<AgentResult & { backup?: string }> {
+  const { tree, action, agent, emit, signal } = run;
+  let backup: string | undefined;
+  let commitMessage: string | undefined;
+  let answer: string | undefined;
+  let edited = false;
+  try {
+    const snapshot = await tree.snapshot();
+    const blocker = agentBlocker(action, snapshot);
+    if (blocker) return { status: 'failed', message: blocker, undo: false };
+    const changes = action.steps.some(step => 'git' in step || step.mode === 'edit');
+    if (changes && action.requires?.includes('clean') && snapshot.head) backup = snapshot.head;
+    if (action.input && !run.inputs?.input?.trim()) return { status: 'failed', message: 'Describe what the agent should do.', undo: false };
+    const values = await variables(tree, action, action.steps.flatMap(step => 'git' in step ? step.git : [step.agent]), run.inputs ?? {});
+    for (const step of action.steps) {
+      if (signal.aborted) throw new Error('Canceled.');
+      if ('git' in step) {
+        const args = step.git.map(arg => fill(arg, values));
+        emit('step', 'git ' + args.join(' '));
+        try {
+          await run.lock(() => tree.run(args, { progress: text => emit('output', text + '\n') }));
+        } catch (error) {
+          const conflicted = step.conflicts === 'allow' && await tree.operation() &&
+            (await tree.status()).changes.some(item => item.area === 'conflict');
+          if (!conflicted) throw error;
+          emit('output', 'Git stopped with conflicts.\n');
+        }
+        continue;
+      }
+      const conflicts = (await tree.status()).changes.filter(item => item.area === 'conflict');
+      if (step.when === 'conflicts' && !conflicts.length) {
+        emit('step', 'No conflicts, so the agent was not needed');
+        continue;
+      }
+      // Conflicted files change as the steps run, so read them again for each prompt.
+      const prompt = fill(step.agent, { ...values, conflictedFiles: conflicts.map(item => '- ' + item.path).join('\n') || '(none)' });
+      emit('step', `${agent.name} · ${step.mode === 'read' ? 'reading' : 'editing'}`);
+      const reply = await startAgent(step.mode === 'read' ? agent.read : agent.edit, prompt, tree.repo.path, run.env,
+        text => emit('output', text), signal);
+      if (step.mode !== 'read') edited = true;
+      else if (step.output !== 'commitMessage') answer = reply.trim() || undefined;
+      if (step.output === 'commitMessage') {
+        commitMessage = cleanMessage(reply);
+        if (!commitMessage) throw new Error('The agent did not reply with a commit message.');
+      }
+    }
+    return { status: 'done', message: await summary(tree, edited, commitMessage, answer), commitMessage, answer, undo: Boolean(backup), backup };
+  } catch (error) {
+    const canceled = signal.aborted;
+    return {
+      status: canceled ? 'canceled' : 'failed', message: canceled ? 'Canceled.' : (error as Error).message,
+      undo: Boolean(backup), backup,
+    };
+  }
+}
+
+async function summary(tree: Worktree, edited: boolean, commitMessage?: string, answer?: string) {
+  if (commitMessage) return 'The commit message is ready to review.';
+  if (answer && !edited) return 'The agent replied.';
+  const conflicts = (await tree.status()).changes.filter(item => item.area === 'conflict');
+  if (!conflicts.length) return (await tree.operation()) ? 'Ready to continue.' : 'Done.';
+  const marked: string[] = [];
+  for (const item of conflicts) {
+    const text = await readFile(join(tree.repo.path, item.path), 'utf8').catch(() => '');
+    if (markers.test(text)) marked.push(item.path);
+  }
+  const files = (count: number) => count === 1 ? '1 file' : `${count} files`;
+  if (!edited) return `${files(conflicts.length)} still conflicted.`;
+  if (marked.length) return `${files(marked.length)} still contain conflict markers: ${marked.join(', ')}.`;
+  return `The agent resolved ${files(conflicts.length)}. Review each one, stage it, then choose Continue.`;
+}

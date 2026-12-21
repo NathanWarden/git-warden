@@ -1,4 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ChevronsLeftRight, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
@@ -113,17 +114,21 @@ function SplitCode({ index, values }: { index: number; values: TextRow[] }) {
     </div>)}</div>;
 }
 
-function TextDiff({ diff, mode, change, action, busy }: {
-  diff: Diff; mode: TextDiffMode; change: Change; action: (value: Action) => void; busy: boolean;
+/** Extra controls for one hunk, such as agent actions. */
+export type HunkActions = (hunk: Hunk, index: number) => ReactNode;
+
+function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
+  diff: Diff; mode: TextDiffMode; change: Change; action: (value: Action) => void; busy: boolean; hunkActions?: HunkActions;
 }) {
   const [wipe, setWipe] = useState(50);
   return diff.hunks.length ? <div className="text-diff">{diff.hunks.map((hunk, index) => {
     const values = hunkRows(hunk);
     return <section className="hunk" key={index} aria-label={'Hunk ' + (index + 1)}>
-      <div className="hunk-header"><code><Marked id={headerId(index)} text={hunk.header} /></code>{diff.token &&
+      <div className="hunk-header"><code><Marked id={headerId(index)} text={hunk.header} /></code><span className="hunk-actions">
+        {hunkActions?.(hunk, index)}{diff.token &&
         <button className="small" disabled={busy} onClick={() => action({
           name: change.area === 'staged' ? 'unstageHunk' : 'stageHunk', change, token: diff.token, hunk: index,
-        })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</div>
+        })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</span></div>
       <div className="code-scroll">{mode === 'wipe' ? <WipeCode index={index} values={values} wipe={wipe} setWipe={setWipe} />
         : mode === 'split' ? <SplitCode index={index} values={values} />
         : <table aria-label="Unified diff" className="unified-code"><tbody>
@@ -405,8 +410,8 @@ function fileDetails(diff: Diff) {
   return 'Before: ' + description(diff.before) + ' · After: ' + description(diff.after);
 }
 
-export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, textMode, setTextMode, imageView }: {
-  imageView: ImageView;
+export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, textMode, setTextMode, imageView, hunkActions }: {
+  imageView: ImageView; hunkActions?: HunkActions;
   textMode: TextDiffMode; setTextMode: (value: TextDiffMode) => void;
   change?: Change; diff?: Diff; error?: string; busy: boolean;
   onAction: (value: Action) => void; fileHistory?: (path: string) => void;
@@ -434,7 +439,7 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, t
     </div>
     {error ? <Empty title="Could not load the diff" detail={error} /> : !diff ? <Empty title="Loading diff…" /> :
       diff.kind === 'image' ? <ImageDiff diff={diff} view={imageView} /> : diff.kind === 'audio' ? <AudioDiff diff={diff} /> : diff.kind === 'text'
-        ? <TextDiff diff={diff} change={change} mode={textMode} action={onAction} busy={busy} />
+        ? <TextDiff diff={diff} change={change} mode={textMode} action={onAction} busy={busy} hunkActions={hunkActions} />
         : <Empty title={diff.note ?? 'Binary file'} detail={fileDetails(diff)} />}
   </>;
 }

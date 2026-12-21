@@ -122,6 +122,25 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   git('add', 'north-pass.png');
   write('arrival.wav', wav(6));
   write('src/routes.js', route.replace('8.4', '9.2').replace('610', '675').replace("'ridge'", "'ridge', 'summit'"));
+  // A stand-in for the agent CLI, run by Electron as Node, keeps the captures reproducible.
+  const agentScript = join(root, 'agent.cjs');
+  writeFileSync(agentScript, `
+    const { readFileSync, writeFileSync } = require('node:fs');
+    const prompt = readFileSync(0, 'utf8');
+    if (prompt.startsWith('Explain')) {
+      console.log('Lengthens the North Pass route from 8.4 to 9.2 km and raises the climb from 610 to 675 m to match the new summit marker.\\n\\nCheck that the trail guide quotes the same distance.');
+    } else {
+      writeFileSync('guide.md', '# North Pass\\n\\nStart at the lake, then climb the eastern ridge.\\n');
+      console.log('guide.md: kept the lake start from main and the ridge climb from this branch.');
+    }
+  `);
+  const agentCommand = process.platform === 'win32'
+    ? `set "ELECTRON_RUN_AS_NODE=1" && "${process.execPath}" "${agentScript}"`
+    : `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(process.execPath)} ${JSON.stringify(agentScript)}`;
+  writeFileSync(join(root, 'profile', 'agent-actions.json'), JSON.stringify({
+    agents: { claude: { name: 'Claude Code', edit: agentCommand, read: agentCommand } },
+    actions: require('../dist/agent.cjs').defaultCatalog.actions,
+  }, null, 2));
   await click('.welcome-actions button');
   await waitForConfirmation('Trust this repository?');
   await acceptConfirmation();
@@ -169,6 +188,10 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("!!document.querySelector('mark.find-current')", 'matches');
   await capture('hunks');
   await click('[aria-label="Close find"]');
+  await run("[...document.querySelectorAll('.hunk-actions .agent-button')].find(b => b.textContent.includes('Explain hunk')).click()");
+  await watch("!!document.querySelector('.agent-bar[data-status=done] .agent-answer')", 'hunk explanation');
+  await capture('hunk-agent');
+  await click('[aria-label="Dismiss agent result"]');
   mkdirSync(join(repo, 'logs'), { recursive: true });
   write('logs/north-pass.log', 'Reached the summit hut\n');
   write('logs/ridge.log', 'Fog on the ridge\n');
@@ -209,6 +232,11 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("document.querySelector('.history-header h2')?.textContent === 'Revision comparison' && document.querySelectorAll('.history-file .text-diff').length === 3", 'continuous revision comparison');
   await click('.view-tabs button:first-child');
   commit('Update trail markers and audio');
+  await watch("document.querySelector('.live-status').textContent === 'Ready' && !document.querySelector('.file-row')", 'clean tree');
+  await click('.agent-menu summary');
+  await watch("document.querySelector('.agent-menu .popover')?.textContent.includes('Runs Claude Code')", 'agent menu');
+  await capture('agent-menu', '.agent-menu .popover', true);
+  await click('.agent-menu summary');
   git('switch', 'ridge');
   write('guide.md', '# North Pass\n\nClimb the eastern ridge.\n');
   commit('Suggest a ridge approach');
@@ -218,4 +246,8 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await select('guide.md');
   await watch("!!document.getElementById('working-result')", 'conflict');
   await capture('conflicts');
+  await click('.operation-bar .agent-button');
+  await watch("document.querySelector('.agent-bar[data-status=done]') && document.getElementById('working-result')?.value.includes('eastern ridge')", 'agent resolution');
+  await click('.agent-log summary');
+  await capture('agent');
 };

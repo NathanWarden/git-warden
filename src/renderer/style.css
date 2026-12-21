@@ -388,3 +388,30 @@ dialog:has(.tag-editor) { width: min(680px, calc(100vw - 32px)); }
   .file-header { padding-inline: 10px; }
   .file-actions { gap: 4px; }
 }
+
+/* Agent actions */
+.agent-menu summary svg:first-child { color: var(--accent); }
+.agent-menu .popover { right: 0; width: min(330px, 84vw); }
+.agent-menu .popover button { text-align: left; }
+.agent-menu .popover button strong, .agent-menu .popover button small { display: block; }
+.agent-menu .popover button small { margin-top: 3px; color: var(--muted); font-weight: 400; }
+.agent-menu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 0; }
+.agent-note, .agent-error { margin: 6px 10px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.agent-error { color: var(--warn); white-space: pre-wrap; }
+.agent-bar { padding: 8px 18px; background: var(--accent-bg); border-bottom: 1px solid var(--line); }
+.agent-summary { display: flex; align-items: center; gap: 12px; }
+.agent-summary > svg { color: var(--accent); flex: none; }
+.agent-summary > span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-bar[data-status="running"] .agent-summary > svg { animation: agent-pulse 1.4s ease-in-out infinite; }
+.agent-bar[data-status="failed"] .agent-summary > svg { color: var(--warn); }
+@keyframes agent-pulse { 50% { opacity: 0.35; } }
+.agent-log summary { cursor: pointer; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.agent-log pre { max-height: 220px; overflow: auto; margin: 6px 0 2px; padding: 10px; border-radius: 6px; background: var(--bg); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-inline:empty { display: none; }
+.agent-inline { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-button svg { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .agent-bar[data-status="running"] .agent-summary > svg { animation: none; } }
+.agent-menu .popover button, .agent-menu .popover button small { white-space: normal; }
+.agent-setting { margin: -4px 0 10px; font-size: 12px; }
+.hunk-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.agent-answer { margin: 8px 0 2px 29px; padding: 10px 12px; border-radius: 6px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }

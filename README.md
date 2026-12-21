@@ -35,6 +35,26 @@ Select an audio file in Changes or History. Play **Before**, then start **After*
 
 Git Warden previews WAV, MP3, Ogg Vorbis, Ogg Opus, FLAC and M4A up to 24 MiB per version. Playback depends on Electron’s codec support. If one side is a Git LFS pointer, its panel explains why the audio is unavailable.
 
+## Hand a merge to your coding agent
+
+The **Agent** menu runs one-click actions with a coding agent CLI installed on your computer, such as Claude Code or Codex. Git Warden runs the Git steps itself and calls the agent only for the parts that need judgment. You then review the result in Git Warden.
+
+- **Update from main** fetches the remote’s main branch and merges it into your branch. If the merge stops with conflicts, the agent resolves them.
+- **Resolve conflicts** appears in the merge or rebase bar and asks the agent to resolve the conflicted files.
+- **Draft commit message** appears under the commit form. It sends the staged diff and your recent commit subjects to the agent and fills in the summary and description.
+- **Commit with an empty summary** to let the agent write the message. If nothing is staged, every change is staged first and the agent writes the message for all of them. Git Warden commits with that message right away. If you type a summary, **Commit** works as usual and doesn’t use the agent.
+- **Explain hunk** and **Revise hunk** appear on each hunk in **Changes**. Explain shows the agent’s answer above the diff. Revise asks what to change, then lets the agent edit only those lines. It appears on unstaged hunks, and the edit shows up as a normal unstaged change.
+
+![The agent resolved the guide conflict and its output sits above the merge, with the combined text in the Working result](docs/screenshots/generated/agent.png)
+
+The agent edits the files but never stages them. Each one stays in **Conflicts** until you check its **Working result** and stage it. A bar under the toolbar shows each step and the agent’s output while the action runs. Use **Cancel** to stop it. After **Update from main**, **Undo** aborts the merge and resets the branch to where it started, keeping new untracked files.
+
+![The agent explains a route hunk above the side-by-side diff, with Explain hunk and Revise hunk beside Stage hunk](docs/screenshots/generated/hunk-agent.png)
+
+![The Agent menu with Update from main available and the other actions explaining what they need](docs/screenshots/generated/agent-menu.png)
+
+Git Warden uses the first agent it finds installed, so a computer with only Codex runs Codex. To always use one agent, choose it in **Settings**, where agents that can’t be found are marked. Choose **Edit actions…** to change the actions file, a JSON file in Git Warden’s settings folder. When an update adds a built-in action, Git Warden adds it to your file once; actions you delete stay deleted. **Reset agent actions** in **Settings** restores the built-in file after asking first. Each action lists Git argument lists and agent prompts to run in order, with placeholders such as `{branch}`, `{base}`, `{remote}`, `{conflictedFiles}`, `{stagedDiff}` and `{recentCommits}`. Actions shown on hunks also get `{file}`, `{hunk}` and `{hunkLines}`, and an action with an `input` question asks it first and passes the answer as `{input}`. Each agent has a command for steps that edit files and one for steps that only answer. Git Warden passes the prompt on standard input and uses your login shell’s `PATH` to find the command. Actions that need a clean tree, staged changes or conflicts are disabled until the repository is ready, and the menu says why.
+
 ## Switch worktrees without losing your place
 
 Open the repository menu to see branches, folders and change counts for trusted worktrees. Create a worktree with a new or existing branch, choose whether to switch immediately, or review a linked worktree before removing it.
@@ -81,7 +101,8 @@ Use the operation bar to continue after resolving conflicts, abort the operation
 
 - Search a diff with **Ctrl+F**. Match case, use a regular expression or limit the file list to matches in names or changes.
 - Shift-click a range or Ctrl-click individual files. Right-click to stage, unstage, ignore or discard the selection. Check the confirmation carefully when it includes untracked files to delete.
-- Enter a commit summary and optional description, or amend the latest commit.
+- Enter a commit summary and optional description, or amend the latest commit. With an agent installed, leave the summary empty to have it write the message.
+- If nothing is staged, **Commit** stages and commits every change, including untracked files.
 
 ### Ignore files
 
@@ -130,7 +151,7 @@ npm ci
 npm start
 ```
 
-Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to choose a dark, light or system theme or select a Git executable. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app.
+Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to choose a dark, light or system theme, select a Git executable or pick the coding agent for **Agent** actions. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app.
 
 ## Verify and package
 
@@ -142,7 +163,7 @@ npm run package
 npm run make
 ```
 
-The Git tests use disposable local repositories. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npm run smoke -- --ozone-platform=headless`.
+The Git and agent tests use disposable local repositories and a stand-in agent script. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npm run smoke -- --ozone-platform=headless`.
 
 `npm run package` builds the runnable app in `out/`. Run `npm run make` on each target OS for distribution. Electron Forge writes a Windows Squirrel installer, a macOS DMG, or a Debian package under `out/make/`. Linux packaging requires `fakeroot` and `dpkg-deb`. The desktop workflow builds and checks all three platforms. Signing and notarization credentials can be configured for public distribution.
 

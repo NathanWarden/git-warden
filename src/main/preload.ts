@@ -40,5 +40,13 @@ const api: Warden = {
   onProgress: callback => subscribe('progress', callback),
   onCredential: callback => subscribe('credentialPrompt', callback),
   onConfirmation: callback => subscribe('confirmationPrompt', callback),
+  agentActions: () => ipcRenderer.invoke('agentActions'),
+  chooseAgent: agent => ipcRenderer.invoke('chooseAgent', agent),
+  editAgentActions: () => ipcRenderer.invoke('editAgentActions'),
+  resetAgentActions: () => ipcRenderer.invoke('resetAgentActions'),
+  runAgentAction: (...args) => ipcRenderer.invoke('runAgentAction', ...args),
+  cancelAgentAction: id => ipcRenderer.invoke('cancelAgentAction', id),
+  undoAgentAction: id => ipcRenderer.invoke('undoAgentAction', id),
+  onAgentEvent: callback => subscribe('agentEvent', callback),
 };
 contextBridge.exposeInMainWorld('warden', api);

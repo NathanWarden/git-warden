@@ -1,13 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { createServer } from 'node:net';
-import { chmod, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
+import { agentInputs } from '../shared';
+import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
+import type { Action, AgentCatalog, AgentInputs, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -18,12 +20,19 @@ const pending = new Map<string, (answer?: string) => void>();
 const confirmations = new Map<string, (approved: boolean) => void>();
 const themeValues: Theme[] = ['dark', 'light', 'system'];
 type WindowState = { width: number; height: number; maximized: boolean };
-type StoredSettings = Settings & { trustedRepositories: Record<string, string>; workspace: Workspace; windowState?: WindowState };
+type StoredSettings = Settings & {
+  trustedRepositories: Record<string, string>; workspace: Workspace; windowState?: WindowState;
+  /** Built-in agent actions already added to the actions file, so removed ones stay removed. */
+  offeredActions?: string[];
+};
 let settings: StoredSettings = { recent: [], theme: 'dark', trustedRepositories: {}, workspace: { paths: [], activePath: null } };
 let environment: NodeJS.ProcessEnv = {};
 let window: BrowserWindow | undefined;
 let cleanupCredentials: (() => void) | undefined;
 const settingsFile = () => join(app.getPath('userData'), 'settings.json');
+const actionsFile = () => join(app.getPath('userData'), 'agent-actions.json');
+/** Agent actions in progress, by repository. `backup` is the commit Undo returns to after the run. */
+const agentRuns = new Map<string, { controller: AbortController; done: boolean; backup?: string; name: string }>();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'warden', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
@@ -291,6 +300,100 @@ async function trustedIdentity(path: string) {
   return trusted.identity;
 }
 
+async function readActions() {
+  const file = actionsFile();
+  const text = await readFile(file, 'utf8').catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    const initial = JSON.stringify(defaultCatalog, null, 2) + '\n';
+    await writeFile(file, initial, { flag: 'wx' }).catch(() => {});
+    return readFile(file, 'utf8');
+  });
+  const catalog = parseCatalog(text);
+  const builtIn = defaultCatalog.actions.map(action => action.name);
+  const offered = settings.offeredActions ?? [];
+  if (builtIn.every(name => offered.includes(name))) return catalog;
+  const upgrade = addNewDefaults(text, offered);
+  if (upgrade.text) {
+    // Write only if the file is unchanged since it was read, so an edit in progress is never overwritten.
+    if (await readFile(file, 'utf8') !== text) return catalog;
+    await writeFile(file + '.tmp', upgrade.text);
+    await rename(file + '.tmp', file);
+  }
+  writeSettings({ ...settings, offeredActions: [...new Set([...offered, ...builtIn])] });
+  return upgrade.text ? parseCatalog(upgrade.text) : catalog;
+}
+
+async function agentCatalog(): Promise<AgentCatalog> {
+  try {
+    const { agents, actions } = await readActions();
+    const { agent, chosen, installed } = await pickAgent(agents, settings.agent, agentEnvironment(await loginPath()));
+    return {
+      file: actionsFile(), agent, chosen, actions,
+      agents: Object.keys(agents).map(id => ({ id, name: agents[id].name, installed: installed[id] })),
+    };
+  } catch (error) {
+    return { file: actionsFile(), agent: settings.agent ?? '', chosen: false, agents: [], actions: [], error: (error as Error).message };
+  }
+}
+
+function readInputs(value: unknown): AgentInputs {
+  if (value === undefined) return {};
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid action inputs.');
+  const inputs: AgentInputs = {};
+  let size = 0;
+  for (const [name, text] of Object.entries(value)) {
+    if (!(agentInputs as readonly string[]).includes(name) || typeof text !== 'string') throw new Error('Invalid action inputs.');
+    size += text.length;
+    inputs[name as keyof AgentInputs] = text;
+  }
+  if (size > 400_000) throw new Error('This hunk is too large to send to the agent.');
+  return inputs;
+}
+
+async function startAgentAction(id: string, name: string, rawInputs?: unknown) {
+  const inputs = readInputs(rawInputs);
+  const tree = lookup(id);
+  if (agentRuns.get(id)?.done === false) throw new Error('An agent action is already running in this repository.');
+  const { agents, actions } = await readActions();
+  const action = actions.find(item => item.name === name);
+  if (!action) throw new Error('This action is no longer in the actions file.');
+  const entry = { controller: new AbortController(), done: false, name, backup: undefined as string | undefined };
+  agentRuns.set(id, entry);
+  try {
+    const env = agentEnvironment(await loginPath());
+    const { agent } = await pickAgent(agents, settings.agent, env);
+    const result = await runAgentAction({
+      tree, action, agent: agents[agent], env, inputs, signal: entry.controller.signal,
+      emit: (kind, text) => send('agentEvent', { repo: id, kind, text }),
+      lock: operation => withRepositoryLock(tree, operation),
+    });
+    entry.backup = result.backup;
+    const { backup: _backup, ...reply } = result;
+    return reply;
+  } finally {
+    entry.done = true;
+    send('refresh', id);
+  }
+}
+
+async function undoAgentAction(id: string) {
+  const tree = lookup(id);
+  const entry = agentRuns.get(id);
+  if (!entry?.done || !entry.backup) throw new Error('There is nothing to undo.');
+  const backup = entry.backup;
+  if (!(await confirm(`Undo “${entry.name}”?`,
+    `Git Warden will abort any merge or rebase in progress and reset ${tree.repo.name} to ${backup.slice(0, 12)}, ` +
+    'where it was before the action. Changes to tracked files since then, including the agent’s edits, will be lost. ' +
+    'New untracked files are kept.', 'Undo action'))) return false;
+  await withRepositoryLock(tree, async () => {
+    const operation = await tree.operation();
+    if (operation) await tree.run([operation.kind === 'cherry-pick' ? 'cherry-pick' : operation.kind, '--abort']);
+    await tree.run(['reset', '--hard', backup]);
+  });
+  agentRuns.delete(id);
+  return true;
+}
+
 function installRoutes() {
   route('settings', () => settings);
   route('workspace', () => settings.workspace);
@@ -388,6 +491,30 @@ function installRoutes() {
     confirmations.delete(id);
     resolve?.(approved === true);
   });
+  route('agentActions', agentCatalog);
+  // An empty name returns to picking the first installed agent.
+  route('chooseAgent', (agent: string) => {
+    if (typeof agent !== 'string') throw new Error('Choose an agent.');
+    return writeSettings({ ...settings, agent: agent || undefined });
+  });
+  route('editAgentActions', async () => {
+    await readActions().catch(() => {});
+    const failure = await shell.openPath(actionsFile());
+    if (failure) throw new Error(failure);
+  });
+  route('resetAgentActions', async () => {
+    if (!(await confirm('Reset agent actions?',
+      'Git Warden will replace the actions file with the built-in agents and actions. Actions and agent commands you ' +
+      'added or changed will be lost.', 'Reset actions'))) return false;
+    const file = actionsFile();
+    await writeFile(file + '.tmp', JSON.stringify(defaultCatalog, null, 2) + '\n');
+    await rename(file + '.tmp', file);
+    writeSettings({ ...settings, offeredActions: defaultCatalog.actions.map(action => action.name) });
+    return true;
+  });
+  route('runAgentAction', (id: string, name: string, inputs?: unknown) => startAgentAction(id, name, inputs));
+  route('cancelAgentAction', (id: string) => { agentRuns.get(id)?.controller.abort(); });
+  route('undoAgentAction', undoAgentAction);
   route('action', async (id: string, action: Action) => {
     const tree = lookup(id);
     if (action.name === 'updateRemoteTag' || action.name === 'deleteRemoteTag') {
@@ -485,6 +612,8 @@ function createWindow() {
     for (const answer of pending.values()) answer();
     for (const item of repos.values()) item.stop();
     repos.clear();
+    for (const run of agentRuns.values()) run.controller.abort();
+    agentRuns.clear();
     window = undefined;
   });
   void window.loadURL(page);
@@ -504,6 +633,8 @@ else void app.whenReady().then(async () => {
         : {},
       theme: themeValues.includes(data.theme) ? data.theme : 'dark',
       git: typeof data.git === 'string' && isAbsolute(data.git) ? data.git : undefined,
+      agent: typeof data.agent === 'string' ? data.agent : undefined,
+      offeredActions: Array.isArray(data.offeredActions) ? data.offeredActions.filter((item: unknown) => typeof item === 'string') : undefined,
     };
   } catch { /* Use initial settings. */ }
   try { environment = await installAskpass(); }
@@ -530,5 +661,8 @@ else void app.whenReady().then(async () => {
   createWindow();
   app.on('activate', () => { if (!window) createWindow(); });
 });
-app.on('before-quit', () => cleanupCredentials?.());
+app.on('before-quit', () => {
+  for (const run of agentRuns.values()) run.controller.abort();
+  cleanupCredentials?.();
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -875,8 +875,101 @@ async function main() {
   await watch("document.querySelector('.conflict-result[role=alert] textarea')?.value === 'unfinished resolution'", 'conflict recovery');
   assert.equal(await run("document.querySelector('#working-result').value"), 'external edit');
   assert.ok(inActive('ls-files', '--unmerged').length);
+
+  // A stand-in agent resolves the conflict. Electron runs it as Node, so the test needs no agent CLI.
+  const agentScript = join(root, 'agent.cjs');
+  writeFileSync(agentScript, `
+    const { readFileSync, writeFileSync } = require('node:fs');
+    const prompt = readFileSync(0, 'utf8');
+    writeFileSync(${JSON.stringify(join(root, 'agent-prompt.txt'))}, prompt);
+    const revise = /^In (.+), change/.exec(prompt);
+    if (prompt.startsWith('Explain what this change')) console.log('It repeats the linked edit.');
+    else if (revise) { writeFileSync(revise[1], 'revised by agent\\n'); console.log('Shortened ' + revise[1]); }
+    else if (prompt.startsWith('Write a commit message')) console.log('Add the linked edit\\n\\nWritten by the stand-in agent.');
+    else {
+      const files = [...prompt.matchAll(/^- (.+)$/gm)].map(match => match[1]);
+      for (const file of files) writeFileSync(file, 'resolved by agent\\n');
+      console.log('Resolved ' + files.join(', '));
+    }
+  `);
+  const agentCommand = process.platform === 'win32'
+    ? `set "ELECTRON_RUN_AS_NODE=1" && "${process.execPath}" "${agentScript}"`
+    : `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(process.execPath)} ${JSON.stringify(agentScript)}`;
+  writeFileSync(join(profile, 'agent-actions.json'), JSON.stringify({
+    agents: { standIn: { name: 'Stand-in agent', edit: agentCommand, read: agentCommand } },
+    actions: require('../dist/agent.cjs').defaultCatalog.actions,
+  }, null, 2));
+  await run("document.querySelector('.agent-menu summary').click()");
+  await watch("document.querySelector('.agent-menu .popover')?.textContent.includes('Runs Stand-in agent')", 'agent menu reloaded');
+  const agentItem = name => `[...document.querySelectorAll('.agent-menu .popover button')].find(button => button.textContent.startsWith(${JSON.stringify(name)}))`;
+  assert.equal(await run(`${agentItem('Update from main')}.disabled`), true, 'Update from main waits for a clean tree');
+  assert.match(await run(`${agentItem('Update from main')}.textContent`), /Commit or stash your changes first/);
+  assert.equal(await run(`${agentItem('Draft commit message')}.disabled`), true, 'nothing staged');
+  await run("document.querySelector('.agent-menu summary').click()");
+  await run("document.querySelector('.settings-button').click()");
+  await watch("document.querySelector('dialog[open] .agent-setting')?.textContent === 'Found Stand-in agent, so actions run it.'", 'detected agent in Settings');
+  assert.equal(await run("document.querySelector('dialog[open] select:has(option[value=standIn])').selectedOptions[0].textContent"), 'Automatic · Stand-in agent');
+  await run("document.querySelector('dialog[open] [aria-label=\"Close dialog\"]').click()");
+  const resolveButton = "[...document.querySelectorAll('.operation-bar .agent-button')].find(button => button.textContent.includes('Resolve conflicts'))";
+  await watch(`${resolveButton} && !${resolveButton}.disabled`, 'Resolve conflicts in the operation bar');
+  await run(`${resolveButton}.click()`);
+  await watch("document.querySelector('.agent-bar[data-status=done]')?.textContent.includes('The agent resolved 1 file')",
+    'agent resolved the conflict');
+  assert.equal(readFileSync(conflictPath, 'utf8'), 'resolved by agent\n');
+  assert.ok(inActive('ls-files', '--unmerged').length, 'the user stages the agent result');
+  await run("document.querySelector('.agent-log summary').click()");
+  assert.match(await run("document.querySelector('.agent-log pre').textContent"), /Stand-in agent · editing\nResolved collision\.txt/);
+  await run("document.querySelector('[aria-label=\"Dismiss agent result\"]').click()");
+  await watch("!document.querySelector('.agent-bar')", 'agent result dismissed');
   await chooseTree(linkedFolder, '1 change');
   await waitTree(linkedFolder, 'Linked draft');
+
+  // Hunk actions and a commit with an agent-written message, in the linked worktree.
+  const agentPrompt = () => readFileSync(join(root, 'agent-prompt.txt'), 'utf8');
+  const agentDone = text => watch(`document.querySelector('.agent-bar[data-status=done]')?.textContent.includes(${JSON.stringify(text)})`, text);
+  const dismissAgent = async () => {
+    await run("document.querySelector('[aria-label=\"Dismiss agent result\"]').click()");
+    await watch("!document.querySelector('.agent-bar')", 'agent result dismissed');
+  };
+  await run("[...document.querySelectorAll('.file-row')].find(row => row.textContent.includes('edit.txt')).click()");
+  const hunkButton = name => `[...document.querySelectorAll('.hunk-actions .agent-button')].find(button => button.textContent.includes(${JSON.stringify(name)}))`;
+  await watch(`!!(${hunkButton('Explain hunk')} && ${hunkButton('Revise hunk')})`, 'hunk agent actions');
+  await run(`${hunkButton('Explain hunk')}.click()`);
+  await agentDone('The agent replied.');
+  assert.equal(await run("document.querySelector('.agent-answer').textContent"), 'It repeats the linked edit.');
+  assert.match(agentPrompt(), /^Explain what this change to edit\.txt does[\s\S]*\n@@ -0,0 \+1,180 @@\n\+linked edit\n/);
+  await dismissAgent();
+  await run(`${hunkButton('Revise hunk')}.click()`);
+  await watch("document.querySelector('dialog[open]')?.getAttribute('aria-label') === 'Revise hunk'", 'revise question');
+  await run(`(() => {
+    const input = document.querySelector('dialog[open] input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Say it once');
+    document.querySelector('dialog[open] .primary').click();
+  })()`);
+  await agentDone('Done.');
+  assert.equal(readFileSync(join(linkedFolder, 'edit.txt'), 'utf8'), 'revised by agent\n');
+  assert.match(agentPrompt(), /^In edit\.txt, change the code shown in this hunk \(around lines 1–180 of the current file\) as follows:\nSay it once\n/);
+  await dismissAgent();
+  // Nothing is staged, so Commit stages the untracked file before the agent writes the message.
+  await setDraft('');
+  const commitButton = "document.querySelector('.commit-form button.primary')";
+  await watch(`${commitButton}.textContent.trim() === 'Commit 1 file with agent message' && !${commitButton}.disabled`, 'agent commit available');
+  await run(`${commitButton}.click()`);
+  await agentDone('Committed “Add the linked edit”.');
+  assert.equal(execFileSync('git', ['-C', linkedFolder, 'log', '-1', '--format=%B']).toString().trim(), 'Add the linked edit\n\nWritten by the stand-in agent.');
+  await watch("document.querySelector('#commit-summary').value === ''", 'commit form cleared');
+  assert.equal(execFileSync('git', ['-C', linkedFolder, 'status', '--porcelain']).toString(), '', 'every change was committed');
+  await dismissAgent();
+  await setDraft('Linked draft');
+  await run("document.querySelector('.settings-button').click()");
+  await run("[...document.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Reset agent actions').click()");
+  await waitForConfirmation('Reset agent actions?');
+  await acceptConfirmation();
+  await until(() => JSON.parse(readFileSync(join(profile, 'agent-actions.json'), 'utf8')).agents.claude, 'actions reset');
+  assert.deepEqual(JSON.parse(readFileSync(join(profile, 'agent-actions.json'), 'utf8')), require('../dist/agent.cjs').defaultCatalog);
+  await watch("[...document.querySelectorAll('dialog[open] select option')].some(option => option.value === 'codex')", 'Settings lists the built-in agents');
+  await run("document.querySelector('dialog[open] [aria-label=\"Close dialog\"]').click()");
+  console.log('Agent action checks passed.');
   console.log('Worktree trust, counts, switching, scroll, conflict recovery and draft checks passed.');
 
   if (process.env.WARDEN_SMOKE_SCREENSHOT) {

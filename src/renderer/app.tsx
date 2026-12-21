@@ -5,10 +5,10 @@ import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, CircleHelp,
   CloudDownload, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
-  History, Layers3, Plus, RefreshCw, Search, Settings2, TriangleAlert, X,
+  History, Layers3, Plus, RefreshCw, Search, Settings2, Sparkles, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, Change, Commit, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, AgentAction, AgentCatalog, AgentInputs, AgentResult, Change, Commit, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
@@ -16,6 +16,8 @@ import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './wor
 import { RepositoryTabs } from './tabs';
 import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
+import { AgentBar, AgentButtons, AgentMenu, AgentStatus, editsFiles, hunkInputs } from './agent';
+import type { AgentRunView } from './agent';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
 import { compile, conflictSegments, diffSegments, findMatches } from '../search';
@@ -473,6 +475,8 @@ function App() {
   const [ignoring, setIgnoring] = useState<Change[]>();
   const [prompts, setPrompts] = useState<Credentials[]>([]);
   const [confirmations, setConfirmations] = useState<Confirmation[]>([]);
+  const [agentCatalog, setAgentCatalog] = useState<AgentCatalog>();
+  const [agentRuns, setAgentRuns] = useState<Record<string, AgentRunView>>({});
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [amend, setAmend] = useState(false);
@@ -501,6 +505,8 @@ function App() {
   const movedFiles = useRef<{ repo: string; version: number; paths: string[]; staged: boolean }>(undefined);
   const latestRepo = useRef<string | undefined>(undefined);
   latestRepo.current = repo;
+  const draftNow = useRef({ summary, body });
+  draftNow.current = { summary, body };
 
   useLayoutEffect(() => {
     const saved = identity ? views.current.get(identity) : undefined;
@@ -644,6 +650,19 @@ function App() {
 
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
   useEffect(() => { if (repo) void refresh(repo); }, [repo, refresh]);
+
+  const loadAgents = useCallback(() => {
+    void api.agentActions().then(setAgentCatalog, failure => setError(message(failure)));
+  }, []);
+  useEffect(loadAgents, [loadAgents]);
+  useEffect(() => api.onAgentEvent(event => setAgentRuns(runs => {
+    const run = runs[event.repo];
+    if (!run || run.result) return runs;
+    const next = event.kind === 'step'
+      ? { ...run, steps: [...run.steps, event.text], log: run.log + '▸ ' + event.text + '\n' }
+      : { ...run, log: (run.log + event.text).slice(-200_000) };
+    return { ...runs, [event.repo]: next };
+  })), []);
 
   const guarded = useCallback(async (operation: () => Promise<void>) => {
     if (running.current) return;
@@ -1094,6 +1113,54 @@ function App() {
     });
   }
 
+  /**
+   * Runs an agent action, first asking its `input` question when it has one. With `commit`, an agent-written
+   * message is committed right away if the commit form is still empty; otherwise it fills the form.
+   */
+  function startAgent(action: AgentAction, inputs: AgentInputs = {}, commit = false) {
+    if (!repo || (agentRuns[repo] && !agentRuns[repo].result)) return;
+    if (action.input && inputs.input === undefined) {
+      setForm({ title: action.name, fields: [{ label: action.input }], button: 'Ask agent',
+        submit: ([input]) => startAgent(action, { ...inputs, input }, commit) });
+      return;
+    }
+    const id = repo;
+    const key = draftKey;
+    const finish = (result: AgentResult) => setAgentRuns(runs => runs[id] ? { ...runs, [id]: { ...runs[id], result } } : runs);
+    setAgentRuns(runs => ({ ...runs, [id]: { name: action.name, steps: [], log: '' } }));
+    void api.runAgentAction(id, action.name, inputs).then(result => {
+      finish(result);
+      if (!result.commitMessage) return;
+      const [first, ...rest] = result.commitMessage.split('\n');
+      const summary = first.trim();
+      const empty = !draftNow.current.summary.trim() && !draftNow.current.body.trim();
+      if (commit && empty && latestRepo.current === id) {
+        // Fill the form first, so the message is kept if Git refuses the commit.
+        updateDraft(summary, rest.join('\n').trim());
+        void run({ name: 'commit', value: result.commitMessage }, () => {
+          updateDraft('', '');
+          finish({ ...result, message: `Committed “${summary}”.` });
+        });
+        return;
+      }
+      if (latestRepo.current === id) updateDraft(summary, rest.join('\n').trim());
+      else if (key) {
+        try { localStorage.setItem(key, JSON.stringify({ summary: first.trim(), body: rest.join('\n').trim() })); }
+        catch { setError('Could not save the commit draft on this device.'); }
+      }
+    }, failure => finish({ status: 'failed', message: message(failure), undo: false }))
+      .finally(() => { if (latestRepo.current === id) void refresh(id); });
+  }
+
+  function undoAgent() {
+    if (!repo) return;
+    const id = repo;
+    void guarded(async () => {
+      if (await api.undoAgentAction(id)) setAgentRuns(runs => { const next = { ...runs }; delete next[id]; return next; });
+      if (latestRepo.current === id) await refresh(id);
+    });
+  }
+
   function ask(title: string, name: ActionName, fields: Field[], defaults?: Partial<Action>) {
     setForm({ title, fields, button: title, submit: ([value, secondary]) => run({ name, value, secondary, ...defaults }) });
   }
@@ -1132,25 +1199,43 @@ function App() {
 
   function saveCommit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const value = [summary.trim(), body.trim()].filter(Boolean).join('\n\n');
-    void run({ name: amend ? 'amend' : 'commit', value }, () => { updateDraft('', ''); setAmend(false); });
+    if (agentCommit && body.trim()) { setError('Add a summary, or clear the description to let the agent write the message.'); return; }
+    const save = () => {
+      if (agentCommit && messageWriter) { startAgent(messageWriter, {}, true); return; }
+      const value = [summary.trim(), body.trim()].filter(Boolean).join('\n\n');
+      void run({ name: amend ? 'amend' : 'commit', value }, () => { updateDraft('', ''); setAmend(false); });
+    };
+    if (amend || staged) { save(); return; }
+    // With nothing staged, Commit stages every change first, including untracked files.
+    let ready = false;
+    void run({ name: 'stage', changes: unstagedChanges }, () => { ready = true; }).then(() => { if (ready) save(); });
   }
 
   const counts = active?.changes.length ?? 0;
   const staged = active?.changes.filter(item => item.area === 'staged').length ?? 0;
+  const unstagedChanges = active?.changes.filter(item => isWorktreeFile(item.area)) ?? [];
+  // The files Commit includes: the staged ones, or every change when nothing is staged.
+  const committing = staged || unstagedChanges.length;
   const conflicts = active?.changes.some(item => item.area === 'conflict');
   const branchChoices = choices(active?.branches ?? []);
   const refs = choices(active?.refs.filter(ref => ref !== 'refs/heads/' + active.branch) ?? []);
   const tags = refs.filter(ref => ref.value.startsWith('refs/tags/'));
   const remotes = choices(active?.remotes.map(remote => remote.name) ?? []);
   const destination = active?.pushTarget;
+  const agentRun = repo ? agentRuns[repo] : undefined;
+  const agentRunning = Boolean(agentRun && !agentRun.result);
+  // The action that writes a commit message when Commit is chosen with an empty summary.
+  const messageWriter = agentCatalog?.actions.find(action => action.contexts.includes('commit') &&
+    action.steps.some(step => 'agent' in step && step.output === 'commitMessage'));
+  const agentFound = Boolean(agentCatalog?.agents.find(agent => agent.id === agentCatalog.agent)?.installed);
+  const agentCommit = !amend && committing > 0 && !summary.trim() && Boolean(messageWriter) && agentFound;
 
   return <div className="shell">
     <header className="navbar">
       <button className="brand" title="Repository home" aria-label="Repository home" onClick={() => selectTab(null)}><span><GitFork size={18} /></span>Git Warden</button>
       <RepositoryTabs tabs={session.tabs} activePath={session.activePath} disabled={busy || !sessionReady}
         select={selectTab} close={closeTab} move={moveTab} open={() => open('open')} />
-      <button className="icon settings-button" aria-label="Settings" title="Settings" onClick={() => setShowSettings(true)}><Settings2 size={18} /></button>
+      <button className="icon settings-button" aria-label="Settings" title="Settings" onClick={() => { loadAgents(); setShowSettings(true); }}><Settings2 size={18} /></button>
     </header>
 
     {error && <div className="error-bar" role="alert"><TriangleAlert size={16} /><pre>{error}</pre><button className="icon" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
@@ -1203,7 +1288,11 @@ function App() {
               onClick={() => ask('Publish branch', 'publish', [{ label: 'Remote', options: remotes, value: destination?.remote }], { branch: active.branch })}><ArrowUp size={15} /> Publish</button>}
             <button onClick={() => setShowRemotes(true)}>Remotes</button>
           </div>
+          <AgentMenu catalog={agentCatalog} snapshot={active} running={agentRunning} reload={loadAgents} start={startAgent}
+            edit={() => void api.editAgentActions().catch(failure => setError(message(failure)))} />
         </div>
+        {agentRun && <AgentBar run={agentRun} cancel={() => repo && void api.cancelAgentAction(repo)} undo={undoAgent}
+          dismiss={() => setAgentRuns(runs => { const next = { ...runs }; if (repo) delete next[repo]; return next; })} />}
         {active.ahead > 0 && active.behind > 0 && <div className="operation-bar">
           <GitMerge size={17} /><span><strong>Branches diverged.</strong> {active.branch} and {active.upstream}</span>
           <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullMerge' })}>Pull with merge</button>
@@ -1211,6 +1300,7 @@ function App() {
         </div>}
         {active.operation && <div className="operation-bar">
           <TriangleAlert size={17} /><span><strong>{active.operation.kind} in progress</strong>{conflicts ? ' · Resolve the conflicted files to continue.' : ''}</span>
+          <AgentButtons catalog={agentCatalog} context="operation" snapshot={active} running={agentRunning} start={startAgent} />
           <button disabled={busy} onClick={() => void run({ name: 'abort' })}>Abort</button>
           {active.operation.canSkip && <button disabled={busy} onClick={() => void run({ name: 'skip' })}>Skip</button>}
           <button className="primary" disabled={busy || conflicts} onClick={() => void run({ name: 'continue' })}>Continue</button>
@@ -1242,11 +1332,17 @@ function App() {
                   onClick={() => ask('Stash changes', 'stash', [{ label: 'Message (optional)', optional: true }])}><Plus size={16} /></button></div>
               <form className="commit-form" onSubmit={saveCommit}>
                 <label htmlFor="commit-summary">Commit changes</label>
-                <input id="commit-summary" value={summary} onChange={event => updateDraft(event.target.value, body)} placeholder="Summary" required={!amend} />
+                <input id="commit-summary" value={summary} onChange={event => updateDraft(event.target.value, body)}
+                  placeholder={messageWriter && agentFound && !amend ? 'Summary (leave empty for the agent)' : 'Summary'} />
                 <textarea aria-label="Commit description" value={body} onChange={event => updateDraft(summary, event.target.value)} placeholder="Description (optional)" rows={3} />
+                <div className="agent-inline"><AgentButtons catalog={agentCatalog} context="commit" snapshot={active} running={agentRunning} start={startAgent} /></div>
                 {active.head && <label className="check"><input type="checkbox" checked={amend} onChange={event => setAmend(event.target.checked)} /> Amend latest commit</label>}
-                <button className="primary" disabled={busy || conflicts || Boolean(active.operation) || (!amend && (!staged || !summary.trim()))}>
-                  <GitCommitHorizontal size={17} /> {amend ? 'Amend commit' : staged ? 'Commit ' + staged + (staged === 1 ? ' file' : ' files') : 'Commit'}
+                <button className="primary" disabled={busy || conflicts || Boolean(active.operation) ||
+                  (!amend && (!committing || (!summary.trim() && !agentCommit))) || (agentCommit && agentRunning)}
+                  title={[!amend && !staged && committing ? 'Nothing is staged, so every change is staged and committed, including untracked files.' : '',
+                    agentCommit ? 'The agent writes the message, then Git Warden commits.' : ''].filter(Boolean).join(' ') || undefined}>
+                  {agentCommit ? <Sparkles size={17} /> : <GitCommitHorizontal size={17} />} {amend ? 'Amend commit' : committing
+                    ? (staged || committing === 1 ? 'Commit ' : 'Commit all ') + committing + (committing === 1 ? ' file' : ' files') + (agentCommit ? ' with agent message' : '') : 'Commit'}
                 </button>
               </form>
             </> : <>
@@ -1296,6 +1392,9 @@ function App() {
                   textMode={textMode} setTextMode={setTextMode} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}
                   viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={revealMatch} /> :
                 <ReviewPane key={imageKey} imageView={imageView} textMode={textMode} setTextMode={setTextMode} change={change} diff={diff} busy={busy} error={diffError}
+                  hunkActions={mode === 'changes' ? (hunk, _index) => <AgentButtons catalog={agentCatalog} context="hunk" snapshot={active}
+                    running={agentRunning} small start={action => startAgent(action, hunkInputs(change, hunk))}
+                    only={action => !editsFiles(action) || change.area === 'unstaged' || change.area === 'untracked'} /> : undefined}
                   fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
           </HighlightProvider></section>
         </main>
@@ -1318,9 +1417,20 @@ function App() {
       <label>Theme <select value={settings.theme} onChange={event => {
         void api.theme(event.target.value as Theme).then(setSettings, failure => setError(message(failure)));
       }}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label>
+      <label>Coding agent <select value={agentCatalog?.chosen ? agentCatalog.agent : ''} disabled={!agentCatalog?.agents.length} onChange={event => {
+        void api.chooseAgent(event.target.value).then(next => { setSettings(next); loadAgents(); }, failure => setError(message(failure)));
+      }}>
+        <option value="">Automatic{agentCatalog && !agentCatalog.chosen && agentCatalog.agents.some(agent => agent.installed)
+          ? ' · ' + agentCatalog.agents.find(agent => agent.id === agentCatalog.agent)?.name : ''}</option>
+        {agentCatalog?.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}{agent.installed ? '' : ' (not found)'}</option>)}
+      </select></label>
+      {agentCatalog && !agentCatalog.error && <AgentStatus catalog={agentCatalog} />}
+      {agentCatalog?.error && <p className="agent-error" role="alert">{agentCatalog.error}</p>}
       <div className="setting-path"><CircleHelp size={16} /><span>{settings.git ?? (settings.gitVersion ? 'Git from your PATH' : 'Git was not found on your PATH')}</span></div>
       {settings.gitVersion && <p className="muted git-version">{settings.gitVersion}</p>}
-      <div className="modal-actions"><button onClick={() => void guarded(async () => setSettings(await api.chooseGit()))}>Choose Git executable</button>
+      <div className="modal-actions"><button onClick={() => void api.editAgentActions().catch(failure => setError(message(failure)))}>Edit agent actions</button>
+        <button onClick={() => void api.resetAgentActions().then(reset => { if (reset) loadAgents(); }, failure => setError(message(failure)))}>Reset agent actions</button>
+        <button onClick={() => void guarded(async () => setSettings(await api.chooseGit()))}>Choose Git executable</button>
         <button className="primary" onClick={() => setShowSettings(false)}>Done</button></div>
     </Modal>}
     {tagCommit && active && <TagEditor active={active} commit={tagCommit} busy={busy} error={error}

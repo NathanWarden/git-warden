@@ -121,7 +121,60 @@ export function ignoreSuggestions(paths: string[], base: string) {
     folders: sharedFolders(paths, base).map(folder => '/' + within(base, folder).split('/').map(escapeIgnore).join('/') + '/'),
   };
 }
-export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string }
+/** Where an agent action appears: the Agent menu, the bar of a merge or rebase in progress, the commit form or each diff hunk. */
+export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk';
+/** Values the app passes from where an action was started, such as the diff hunk. */
+export const agentInputs = ['file', 'hunk', 'hunkLines', 'input'] as const;
+export type AgentInputs = Partial<Record<typeof agentInputs[number], string>>;
+/** A state the repository must be in before the action runs. */
+export type AgentRequirement = 'clean' | 'staged' | 'conflicts' | 'noOperation' | 'remote';
+export type AgentStep =
+  /** Git arguments, run without a shell. `conflicts: 'allow'` continues when the command stops with conflicts. */
+  | { git: string[]; conflicts?: 'allow' }
+  /**
+   * A prompt sent to the selected agent on standard input. `edit` lets the agent change files; `read` only answers.
+   * `when: 'conflicts'` skips the step when no files are conflicted. `output: 'commitMessage'` fills the commit form.
+   */
+  | { agent: string; mode?: 'edit' | 'read'; when?: 'always' | 'conflicts'; output?: 'log' | 'commitMessage' };
+export interface AgentAction {
+  name: string; description?: string; contexts: AgentContext[]; requires?: AgentRequirement[];
+  /** A question to ask before the action runs. The answer fills `{input}`. */
+  input?: string;
+  /** Fixed values for template variables, for example `{ "base": "develop" }`. */
+  variables?: Record<string, string>;
+  steps: AgentStep[];
+}
+/** Shell commands that start an agent. The prompt arrives on standard input. */
+export interface AgentCommand { name: string; edit: string; read: string }
+export interface AgentCatalog {
+  file: string;
+  /** The agent that actions run: the one chosen in Settings, or else the first installed one. */
+  agent: string;
+  /** False when no agent was chosen in Settings and Git Warden picked one. */
+  chosen: boolean;
+  agents: { id: string; name: string; installed: boolean }[]; actions: AgentAction[]; error?: string;
+}
+export interface AgentEvent { repo: string; kind: 'step' | 'output'; text: string }
+export interface AgentResult {
+  status: 'done' | 'failed' | 'canceled'; message: string; commitMessage?: string;
+  /** The reply of the last agent step that only answers, shown in full. */
+  answer?: string;
+  /** True when Undo can return the branch to where it was before the action. */
+  undo: boolean;
+}
+
+/** Why an action cannot run in the repository's current state, or undefined when it can. */
+export function agentBlocker(action: AgentAction, snapshot: Pick<Snapshot, 'changes' | 'operation' | 'remotes' | 'head'>): string | undefined {
+  for (const requirement of action.requires ?? []) {
+    if (requirement === 'clean' && snapshot.changes.some(item => item.area !== 'untracked')) return 'Commit or stash your changes first.';
+    if (requirement === 'staged' && !snapshot.changes.some(item => item.area === 'staged')) return 'Stage some changes first.';
+    if (requirement === 'conflicts' && !snapshot.changes.some(item => item.area === 'conflict')) return 'There are no conflicted files.';
+    if (requirement === 'noOperation' && snapshot.operation) return `Finish or abort the ${snapshot.operation.kind} first.`;
+    if (requirement === 'remote' && !snapshot.remotes.length) return 'Add a remote first.';
+  }
+}
+
+export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string; agent?: string }
 export interface Workspace { paths: string[]; activePath: string | null; worktrees?: Record<string, string> }
 export interface Progress { repo?: string; message: string }
 export interface Credentials { id: string; prompt: string; secret: boolean }
@@ -159,4 +212,13 @@ export interface Warden {
   onProgress(callback: (progress: Progress) => void): () => void;
   onCredential(callback: (prompt: Credentials) => void): () => void;
   onConfirmation(callback: (prompt: Confirmation) => void): () => void;
+  agentActions(): Promise<AgentCatalog>;
+  chooseAgent(agent: string): Promise<Settings>;
+  editAgentActions(): Promise<void>;
+  /** Replaces the actions file with the built-in agents and actions after the user confirms. */
+  resetAgentActions(): Promise<boolean>;
+  runAgentAction(repo: string, name: string, inputs?: AgentInputs): Promise<AgentResult>;
+  cancelAgentAction(repo: string): Promise<void>;
+  undoAgentAction(repo: string): Promise<boolean>;
+  onAgentEvent(callback: (event: AgentEvent) => void): () => void;
 }
