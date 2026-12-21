@@ -1,4 +1,5 @@
-import { Radar, Sparkles, X } from 'lucide-react';
+import { FileDiff, Radar, Sparkles } from 'lucide-react';
+import type { KeyboardEvent } from 'react';
 import type { BlastLevel, BlastMeasure, BlastResult, BlastTarget, BlastView } from '../shared';
 import { riskBand, riskBands } from '../shared';
 
@@ -53,18 +54,31 @@ export function BlastRing({ measure, result, size = 220 }: { measure?: BlastMeas
   </svg>;
 }
 
-/** The toolbar button. Its ring takes the color of the branch's cached risk, or stays gray until it is analyzed. */
-export function BlastBadge({ risk, open, toggle }: { risk?: number; open: boolean; toggle: () => void }) {
+/**
+ * The tabs at the bottom of the review pane: Diff shows the selected change, Blast radius shows how far it reaches in
+ * the same space. The Blast radius tab carries the branch's risk color.
+ */
+export function ReviewTabs({ blast, show, risk }: { blast: boolean; show: (blast: boolean) => void; risk?: number }) {
   const band = risk === undefined ? undefined : riskBand(risk);
-  return <button className={'blast-badge' + (band === undefined ? '' : ' risk-' + band)} aria-pressed={open} onClick={toggle}
-    title={band === undefined ? 'Blast radius: this branch has not been analyzed' : `Blast radius: risk ${risk}, ${riskBands[band].toLowerCase()}`}>
-    <span className="blast-dot" aria-hidden="true" /><Radar size={15} /> Blast radius
-  </button>;
+  function keyboard(event: KeyboardEvent<HTMLDivElement>) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? false : event.key === 'End' ? true : !blast;
+    show(next);
+    event.currentTarget.querySelectorAll('button')[next ? 1 : 0]?.focus();
+  }
+  return <div className="review-tabs" role="tablist" aria-label="Review views" onKeyDown={keyboard}>
+    <button role="tab" id="review-tab-diff" aria-controls="review-diff" aria-selected={!blast} tabIndex={blast ? -1 : 0}
+      onClick={() => show(false)}><FileDiff size={15} /> Diff</button>
+    <button role="tab" id="review-tab-blast" aria-controls="review-blast" aria-selected={blast} tabIndex={blast ? 0 : -1}
+      className={band === undefined ? undefined : 'risk-' + band} onClick={() => show(true)}>
+      <Radar size={15} /> Blast radius<span className="blast-dot" aria-hidden="true" /></button>
+  </div>;
 }
 
-export function BlastPanel({ choices, level, choose, state, running, agentFound, analyze, close }: {
+export function BlastPanel({ choices, level, choose, state, running, agentFound, analyze }: {
   choices: BlastChoice[]; level: BlastLevel; choose: (level: BlastLevel) => void; state?: BlastState;
-  running: boolean; agentFound: boolean; analyze: () => void; close: () => void;
+  running: boolean; agentFound: boolean; analyze: () => void;
 }) {
   const choice = choices.find(item => item.level === level);
   const view = state?.view;
@@ -80,11 +94,10 @@ export function BlastPanel({ choices, level, choose, state, running, agentFound,
         {choices.map(item => <button key={item.level} aria-pressed={item.level === level} disabled={!item.target}
           title={item.target ? undefined : item.reason} onClick={() => choose(item.level)}>{item.label}</button>)}
       </div>
-      <button className="icon" aria-label="Close blast radius" title="Close" onClick={close}><X size={16} /></button>
     </div>
     {!choice?.target ? <p className="blast-note">{choice?.reason}</p> : state?.error ? <p className="blast-note" role="alert">{state.error}</p> :
       !measure ? <p className="blast-note">Measuring…</p> : <div className="blast-body">
-        <BlastRing measure={measure} result={result} />
+        <BlastRing measure={measure} result={result} size={260} />
         <div className="blast-facts">
           <p className="blast-scope" title={measure.scope}>{measure.scope.charAt(0).toUpperCase() + measure.scope.slice(1)}</p>
           {result && band !== undefined ? <div className="blast-score">

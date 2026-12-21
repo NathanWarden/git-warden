@@ -425,26 +425,29 @@ dialog:has(.tag-editor) { width: min(680px, calc(100vw - 32px)); }
 .risk-0 { --risk: var(--risk-0); --risk-ink: #0f2a13; } .risk-1 { --risk: var(--risk-1); --risk-ink: #1f2a07; }
 .risk-2 { --risk: var(--risk-2); --risk-ink: #2e2600; } .risk-3 { --risk: var(--risk-3); --risk-ink: #2e1500; }
 .risk-4 { --risk: var(--risk-4); --risk-ink: #fff; } .risk-none { --risk: var(--risk-none); --risk-ink: #fff; }
-.blast-badge { display: inline-flex; align-items: center; gap: 6px; }
-.blast-badge svg { color: var(--muted); }
 .blast-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--risk, var(--risk-none)); flex: none; }
-.blast-badge:not([class*="risk-"]) .blast-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--risk-none); }
-.blast-panel { padding: 10px 18px 8px; background: var(--bar); border-bottom: 1px solid var(--line); max-height: 46vh; overflow: auto; }
+.review-tabs button:not([class*="risk-"]) .blast-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--risk-none); }
+.review-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.review-view[hidden] { display: none; }
+.review-tabs { display: flex; gap: 4px; padding: 6px 12px; border-top: 1px solid var(--line); background: var(--bar); flex: none; }
+.review-tabs button { display: inline-flex; align-items: center; gap: 6px; border-color: transparent; background: transparent; color: var(--muted); padding: 5px 12px; }
+.review-tabs button[aria-selected="true"] { background: var(--accent-bg); color: var(--accent); }
+.review-tabs .blast-dot { margin-left: 2px; }
+.blast-panel { flex: 1; min-height: 0; overflow: auto; padding: 16px 22px 12px; display: flex; flex-direction: column; }
 .blast-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .blast-head > strong { display: inline-flex; align-items: center; gap: 7px; }
 .blast-head > strong svg { color: var(--accent); }
-.blast-head > .icon { margin-left: auto; }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .segmented button { border: 0; border-radius: 0; background: transparent; color: var(--muted); padding: 5px 11px; }
 .segmented button + button { border-left: 1px solid var(--line); }
 .segmented button[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); }
 .segmented button:disabled { opacity: 0.45; }
-.blast-body { display: flex; gap: 22px; align-items: flex-start; margin-top: 10px; }
+.blast-body { display: flex; gap: 28px; align-items: flex-start; margin-top: 16px; flex-wrap: wrap; }
 .blast-ring { flex: none; }
 .blast-codebase { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
 .blast-halo { fill: var(--risk); fill-opacity: 0.3; stroke: var(--risk); stroke-opacity: 0.5; }
 .blast-core { fill: var(--risk); }
-.blast-facts { flex: 1; min-width: 0; }
+.blast-facts { flex: 1; min-width: 280px; }
 .blast-scope { margin: 0 0 8px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .blast-score { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
 .blast-score > span:first-child { font-size: 22px; font-weight: 600; }
@@ -456,10 +459,10 @@ dialog:has(.tag-editor) { width: min(680px, calc(100vw - 32px)); }
 .blast-summary { margin: 6px 0; }
 .blast-reasons { margin: 4px 0 8px; padding-left: 18px; color: var(--muted); }
 .blast-dependents summary { cursor: pointer; color: var(--muted); }
-.blast-dependents ul { margin: 6px 0; padding-left: 18px; max-height: 160px; overflow: auto; }
+.blast-dependents ul { margin: 6px 0; padding-left: 18px; }
 .blast-dependents code { font: 12px var(--mono); }
 .blast-dependents span { color: var(--muted); }
 .blast-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
 .blast-actions small { color: var(--muted); }
-.blast-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 0; color: var(--muted); font-size: 11px; }
+.blast-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: auto 0 0; padding-top: 16px; color: var(--muted); font-size: 11px; }
 .blast-legend > span { display: inline-flex; align-items: center; gap: 5px; }

@@ -175,5 +175,5 @@ test('the Blast radius action sends the measured change and returns the raw repl
   assert.match(prompt, /^Estimate the blast radius of this change: ridge compared with main \(1 commit\)\./);
   assert.match(prompt, /- routes\.js \(2 changed lines\)/);
   assert.match(prompt, /\+export const north = 9\.2;/);
-  assert.match((await run(undefined)).message, /Start this action from the Blast radius panel/);
+  assert.match((await run(undefined)).message, /Start this action from the Blast radius tab/);
 });

@@ -21,16 +21,16 @@ PNG, JPEG, WebP, GIF and BMP previews support up to 24 MiB per file and 16 megap
 
 ## See how far a change reaches
 
-Choose **Blast radius** in the toolbar to see how much of the codebase a change touches and how risky it is. The outer circle stands for every tracked text file. The solid circle is the share of lines the change adds or removes. The lighter halo adds the files that depend on the change. Each circle's area matches its share, so a small change stays small. The color shows the agent's risk score: green for very low (0–19), yellow-green for low, yellow for moderate (40–59), orange for elevated and red for high (80–100). Next to the graph are the score, percentages, line and file counts, the agent's reasons and each dependent file.
+Switch to the **Blast radius** tab at the bottom of the review pane to see how much of the codebase a change touches and how risky it is. It takes the place of the diff until you choose the **Diff** tab, which keeps your place. The outer circle stands for every tracked text file. The solid circle is the share of lines the change adds or removes. The lighter halo adds the files that depend on the change. Each circle's area matches its share, so a small change stays small. The color shows the agent's risk score: green for very low (0–19), yellow-green for low, yellow for moderate (40–59), orange for elevated and red for high (80–100). Next to the graph are the score, percentages, line and file counts, the agent's reasons and each dependent file.
 
-![The Blast radius panel shows the uncommitted route change touching 1.4% of the codebase and reaching 3.4%, with a moderate risk of 46 and the two files that depend on it](docs/screenshots/generated/blast-radius.png)
+![The Blast radius tab fills the review pane and shows the uncommitted route change touching 1.4% of the codebase and reaching 3.4%, with a moderate risk of 46 and the two files that depend on it](docs/screenshots/generated/blast-radius.png)
 
-- Switch between **Hunk**, **File**, **Commit**, **Branch**, **Working changes** and **Revisions**. The panel opens on **Branch**, which compares your branch with the main branch from where they split. **Working changes** covers everything you haven't committed, including untracked files. **Revisions** measures the two revisions chosen in **Compare revisions**.
-- Choose **Blast radius** on a hunk, or in the History header for a commit or revision comparison, to open the panel at that level.
+- Switch between **Hunk**, **File**, **Commit**, **Branch**, **Working changes** and **Revisions**. The tab starts on **Branch**, which compares your branch with the main branch from where they split. **Working changes** covers everything you haven't committed, including untracked files. **Revisions** measures the two revisions chosen in **Compare revisions**.
+- Choose **Blast radius** on a hunk, or in the History header for a commit or revision comparison, to open the tab at that level.
 - Git measures the change and the codebase. **Analyze** asks your coding agent which files depend on the change and how risky it is. The agent only reads the repository, and its progress appears in the agent bar.
 - Graphs are kept in memory and in the `blast-cache` folder inside Git Warden's settings folder. Returning to a change shows its graph without asking the agent again, even after a restart. Editing the code, switching agents or editing the prompt makes a new graph. **Analyze again** asks the agent anyway.
-- A graph takes about 4 KB for a hunk and about 60 KB for a large branch. The cache holds up to 100 MB, which is about 1,700 large branch graphs. Past that, the oldest graphs are dropped first from both memory and disk. The panel shows how much the cache holds. To clear it, quit Git Warden and delete the folder.
-- The dot on the toolbar button takes the color of the branch's latest graph.
+- A graph takes about 4 KB for a hunk and about 60 KB for a large branch. The cache holds up to 100 MB, which is about 1,700 large branch graphs. Past that, the oldest graphs are dropped first from both memory and disk. The tab shows how much the cache holds. To clear it, quit Git Warden and delete the folder.
+- The dot on the tab takes the color of the branch's latest graph.
 
 ## Wipe between two versions of text
 
@@ -57,7 +57,7 @@ The **Agent** menu runs one-click actions with a coding agent CLI installed on y
 - **Draft commit message** appears under the commit form. It sends the staged diff and your recent commit subjects to the agent and fills in the summary and description.
 - **Commit with an empty summary** to let the agent write the message. If nothing is staged, every change is staged first and the agent writes the message for all of them. Git Warden commits with that message right away. If you type a summary, **Commit** works as usual and doesn’t use the agent.
 - **Explain conflict** appears on each conflicted file. The agent gets the conflicted sections with a few lines around them, or all three versions if the markers are gone. It explains what each side changed and how to combine them, without editing anything.
-- **Blast radius** runs from the [Blast radius panel](#see-how-far-a-change-reaches). It sends the change, the changed files and a description of what was measured, and expects a JSON reply with a risk score, reasons and dependent files.
+- **Blast radius** runs from the [Blast radius tab](#see-how-far-a-change-reaches). It sends the change, the changed files and a description of what was measured, and expects a JSON reply with a risk score, reasons and dependent files.
 - **Explain hunk** and **Revise hunk** appear on each hunk in **Changes**. Explain also appears on hunks in **History** and revision comparisons, and shows the agent’s answer above the diff. Revise asks what to change, then lets the agent edit only those lines. It appears on unstaged hunks, and the edit shows up as a normal unstaged change.
 
 ![The agent resolved the guide conflict and its output sits above the merge, with the combined text in the Working result](docs/screenshots/generated/agent.png)

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleHelp,
-  CloudDownload, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
+  CloudDownload, FileDiff, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
   History, Layers3, Plus, Radar, RefreshCw, Search, Settings2, Sparkles, TriangleAlert, X,
 } from 'lucide-react';
 import type {
@@ -18,7 +18,7 @@ import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
 import { AgentBar, AgentButtons, AgentMenu, AgentStatus, conflictInputs, editsFiles, hunkInputs } from './agent';
 import type { AgentRunView } from './agent';
-import { BlastBadge, blastLevels, BlastPanel } from './blast';
+import { blastLevels, BlastPanel, ReviewTabs } from './blast';
 import type { BlastChoice, BlastState } from './blast';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
@@ -759,11 +759,12 @@ function App() {
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
     !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
+  // Whether the review pane shows the Blast radius tab instead of the Diff tab.
   const [blastOpen, setBlastOpen] = useState(false);
   const [blastLevel, setBlastLevel] = useState<BlastLevel>('branch');
   const [blastHunk, setBlastHunk] = useState<{ repo: string; change: Change; hunk: string; comparison?: Comparison }>();
   const [blastState, setBlastState] = useState<BlastState>();
-  // The cached risk of each repository's branch, which colors the toolbar button.
+  // The cached risk of each repository's branch, which colors the Blast radius tab.
   const [branchRisk, setBranchRisk] = useState<Record<string, number | undefined>>({});
   const blastChoices = blastLevels.map(({ level, label }): BlastChoice => {
     const pick = (target?: BlastTarget, reason?: string) => ({ level, label, target, reason });
@@ -944,6 +945,7 @@ function App() {
     findJump.current = true;
   }
   function openFind() {
+    setBlastOpen(false);
     setFind(state => ({ ...state, open: true }));
     requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
   }
@@ -1402,16 +1404,11 @@ function App() {
               onClick={() => ask('Publish branch', 'publish', [{ label: 'Remote', options: remotes, value: destination?.remote }], { branch: active.branch })}><ArrowUp size={15} /> Publish</button>}
             <button onClick={() => setShowRemotes(true)}>Remotes</button>
           </div>
-          <BlastBadge risk={repo ? branchRisk[repo] : undefined} open={blastOpen}
-            toggle={() => blastOpen ? setBlastOpen(false) : openBlast('branch')} />
           <AgentMenu catalog={agentCatalog} snapshot={active} running={agentRunning} reload={loadAgents} start={startAgent}
             edit={() => void api.editAgentActions().catch(failure => setError(message(failure)))} />
         </div>
         {agentRun && <AgentBar run={agentRun} cancel={() => repo && void api.cancelAgentAction(repo)} undo={undoAgent}
           dismiss={() => setAgentRuns(runs => { const next = { ...runs }; if (repo) delete next[repo]; return next; })} />}
-        {blastOpen && <BlastPanel choices={blastChoices} level={blastLevel} choose={setBlastLevel}
-          state={blastState?.key === blastKey ? blastState : undefined} running={agentRunning} agentFound={agentFound}
-          analyze={analyzeBlast} close={() => setBlastOpen(false)} />}
         {active.ahead > 0 && active.behind > 0 && <div className="operation-bar">
           <GitMerge size={17} /><span><strong>Branches diverged.</strong> {active.branch} and {active.upstream}</span>
           <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullMerge' })}>Pull with merge</button>
@@ -1473,6 +1470,8 @@ function App() {
             </>}
           </aside>
           <section className="review-panel" aria-label="Repository review"><HighlightProvider value={{ result: find.open ? findResult : undefined, active: findCurrent }}>
+            {/* The Diff tab stays mounted while Blast radius shows, so its scroll position and previews are kept. */}
+            <div className="review-view" id="review-diff" role="tabpanel" aria-labelledby="review-tab-diff" hidden={blastOpen}>
             {find.open && <FindBar state={find} update={setFind} result={findResult} active={findCurrent} step={stepFind}
               searchable={historyHeader || segments.length > 0} pending={find.query !== findQuery}
               progress={pending ? (scan?.done ?? 0) + ' / ' + allChanges.length + ' files scanned' : undefined} skipped={scan?.skipped} input={findInput} files={fileStatus}
@@ -1525,6 +1524,12 @@ function App() {
                     running={agentRunning} small start={action => startAgent(action, hunkInputs(change, hunk))}
                     only={action => !editsFiles(action) || change.area === 'unstaged' || change.area === 'untracked'} />{blastHunkButton(change, hunk)}</> : undefined}
                   fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
+            </div>
+            {blastOpen && <div className="review-view" id="review-blast" role="tabpanel" aria-labelledby="review-tab-blast">
+              <BlastPanel choices={blastChoices} level={blastLevel} choose={setBlastLevel}
+                state={blastState?.key === blastKey ? blastState : undefined} running={agentRunning} agentFound={agentFound}
+                analyze={analyzeBlast} /></div>}
+            <ReviewTabs blast={blastOpen} show={setBlastOpen} risk={repo ? branchRisk[repo] : undefined} />
           </HighlightProvider></section>
         </main>
       </>}

@@ -118,7 +118,7 @@ export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: Ag
     },
     {
       name: 'Blast radius',
-      description: 'Ask the agent what depends on a change and how risky it is. Runs from the Blast radius panel.',
+      description: 'Ask the agent what depends on a change and how risky it is. Runs from the Blast radius tab.',
       contexts: ['blast'],
       steps: [{ agent: blastPrompt, mode: 'read', output: 'blastRadius' }],
     },
@@ -209,7 +209,7 @@ export function parseCatalog(text: string): { agents: Record<string, AgentComman
 }
 
 const variable = /\{([A-Za-z]+)\}/g;
-/** Values the Blast radius panel passes: what was measured, the changed files and the diff. */
+/** Values the Blast radius tab passes: what was measured, the changed files and the diff. */
 export const blastVariables = ['scope', 'changedFiles', 'diff'] as const;
 const known = new Set(['branch', 'base', 'remote', 'upstream', 'operation', 'conflictedFiles', 'stagedDiff', 'recentCommits', 'repoName', ...blastVariables, ...agentInputs]);
 
@@ -277,7 +277,7 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
       }
       case 'file': case 'hunk': case 'hunkLines': throw new Error('Start this action from a diff hunk or a conflicted file.');
       case 'input': throw new Error('This action needs your instructions. Add an "input" question to it.');
-      case 'scope': case 'changedFiles': case 'diff': throw new Error('Start this action from the Blast radius panel.');
+      case 'scope': case 'changedFiles': case 'diff': throw new Error('Start this action from the Blast radius tab.');
       case 'recentCommits': return line(await tree.run(['log', '-n', '10', '--format=%s'], { allowed: [128] })) || '(no commits yet)';
     }
     throw new Error(`Unknown variable {${name}}.`);

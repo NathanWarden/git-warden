@@ -200,7 +200,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("!!document.querySelector('.agent-bar[data-status=done] .agent-answer')", 'hunk explanation');
   await capture('hunk-agent');
   await click('[aria-label="Dismiss agent result"]');
-  await click('.blast-badge');
+  await click('#review-tab-blast');
   await watch("document.querySelector('.blast-panel .blast-note')?.textContent.includes('is the main branch')", 'blast radius on main');
   await run("[...document.querySelectorAll('.blast-panel .segmented button')].find(b => b.textContent === 'Working changes').click()");
   await watch("document.querySelector('.blast-actions button')?.textContent.includes('Analyze')", 'blast radius measured');
@@ -209,7 +209,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await click('[aria-label="Dismiss agent result"]');
   await click('.blast-dependents summary');
   await capture('blast-radius');
-  await click('[aria-label="Close blast radius"]');
+  await click('#review-tab-diff');
   mkdirSync(join(repo, 'logs'), { recursive: true });
   write('logs/north-pass.log', 'Reached the summit hut\n');
   write('logs/ridge.log', 'Fog on the ridge\n');

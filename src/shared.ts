@@ -123,7 +123,7 @@ export function ignoreSuggestions(paths: string[], base: string) {
 }
 /**
  * Where an agent action appears: the Agent menu, the merge or rebase bar, the commit form, each diff hunk, a conflicted
- * file, or the Blast radius panel.
+ * file, or the Blast radius tab.
  */
 export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk' | 'conflict' | 'blast';
 /** Values the app passes from where an action was started, such as the diff hunk. */
