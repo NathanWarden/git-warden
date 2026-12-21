@@ -5,10 +5,10 @@ import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleHelp,
   CloudDownload, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
-  History, Layers3, Plus, RefreshCw, Search, Settings2, Sparkles, TriangleAlert, X,
+  History, Layers3, Plus, Radar, RefreshCw, Search, Settings2, Sparkles, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, AgentAction, AgentCatalog, AgentInputs, AgentResult, Change, Commit, Hunk, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, AgentAction, AgentCatalog, AgentInputs, AgentResult, BlastLevel, BlastTarget, Change, Comparison, Commit, Hunk, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
@@ -18,6 +18,8 @@ import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
 import { AgentBar, AgentButtons, AgentMenu, AgentStatus, conflictInputs, editsFiles, hunkInputs } from './agent';
 import type { AgentRunView } from './agent';
+import { BlastBadge, blastLevels, BlastPanel } from './blast';
+import type { BlastChoice, BlastState } from './blast';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
 import { compile, conflictSegments, diffSegments, findMatches } from '../search';
@@ -757,6 +759,82 @@ function App() {
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
     !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
+  const [blastOpen, setBlastOpen] = useState(false);
+  const [blastLevel, setBlastLevel] = useState<BlastLevel>('branch');
+  const [blastHunk, setBlastHunk] = useState<{ repo: string; change: Change; hunk: string; comparison?: Comparison }>();
+  const [blastState, setBlastState] = useState<BlastState>();
+  // The cached risk of each repository's branch, which colors the toolbar button.
+  const [branchRisk, setBranchRisk] = useState<Record<string, number | undefined>>({});
+  const blastChoices = blastLevels.map(({ level, label }): BlastChoice => {
+    const pick = (target?: BlastTarget, reason?: string) => ({ level, label, target, reason });
+    const shown = review?.comparison;
+    switch (level) {
+      case 'hunk': return blastHunk?.repo === repo && blastHunk
+        ? pick({ level, change: blastHunk.change, hunk: blastHunk.hunk, comparison: blastHunk.comparison })
+        : pick(undefined, 'Choose Blast radius on a hunk to measure it.');
+      case 'file': return change && change.area !== 'conflict'
+        ? pick({ level, change, comparison: change.area === 'history' ? shown : undefined }) : pick(undefined, 'Select a file to measure it.');
+      case 'commit': return mode === 'history' && commit && !comparison && shown
+        ? pick({ level, comparison: shown }) : pick(undefined, 'Select a commit in History to measure it.');
+      case 'branch': return pick({ level });
+      case 'working': return active?.changes.some(item => item.area !== 'conflict')
+        ? pick({ level }) : pick(undefined, 'There are no uncommitted changes.');
+      case 'range': return mode === 'history' && comparison && shown
+        ? pick({ level, comparison: shown }) : pick(undefined, 'Choose Compare revisions in History to measure two revisions.');
+    }
+  });
+  const blastTarget = blastChoices.find(item => item.level === blastLevel)?.target;
+  const blastKey = JSON.stringify([repo, blastTarget ?? null]);
+  const blastKeyNow = useRef(blastKey);
+  blastKeyNow.current = blastKey;
+  useEffect(() => {
+    if (!blastOpen || !repo || !blastTarget) return;
+    let canceled = false;
+    const id = repo, key = blastKey, target = blastTarget;
+    setBlastState(state => state?.key === key ? { ...state, loading: true } : { key, loading: true });
+    void api.blastRadius(id, target).then(view => {
+      if (canceled) return;
+      setBlastState({ key, view, loading: false });
+      if (target.level === 'branch') setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
+    }, failure => { if (!canceled) setBlastState({ key, error: message(failure), loading: false }); });
+    return () => { canceled = true; };
+    // `active` changes on every refresh, so edits to the working tree are measured again.
+  }, [blastOpen, blastKey, active]);
+  const branchHead = active?.head;
+  useEffect(() => {
+    if (!repo || !branchHead) return;
+    let canceled = false;
+    const id = repo;
+    void api.blastRadius(id, { level: 'branch' }).then(view => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk })); },
+      () => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: undefined })); });
+    return () => { canceled = true; };
+  }, [repo, branchHead]);
+  function openBlast(level: BlastLevel) {
+    setBlastLevel(level);
+    setBlastOpen(true);
+  }
+  const blastFromHunk = useRef((_change: Change, _hunk: Hunk) => {});
+  blastFromHunk.current = (item, hunk) => {
+    if (!repo) return;
+    setBlastHunk({ repo, change: item, hunk: [hunk.header, ...hunk.lines].join('\n'), comparison: item.area === 'history' ? review?.comparison : undefined });
+    openBlast('hunk');
+  };
+  const blastHunkButton = (item: Change, hunk: Hunk) => <button type="button" className="agent-button small" key="blast"
+    title="Show what depends on this hunk and how risky it is" onClick={() => blastFromHunk.current(item, hunk)}><Radar size={13} /> Blast radius</button>;
+  /** Asks the agent for a new estimate of the selected level. Progress shows in the agent bar. */
+  function analyzeBlast() {
+    if (!repo || !blastTarget || (agentRuns[repo] && !agentRuns[repo].result)) return;
+    const id = repo, key = blastKey, target = blastTarget;
+    const finish = (result: AgentResult) => setAgentRuns(runs => runs[id] ? { ...runs, [id]: { ...runs[id], result } } : runs);
+    setAgentRuns(runs => ({ ...runs, [id]: { name: 'Blast radius', steps: [], log: '' } }));
+    void api.analyzeBlastRadius(id, target).then(({ view, run }) => {
+      finish(run);
+      if (!view) return;
+      if (blastKeyNow.current === key) setBlastState({ key, view, loading: false });
+      if (target.level === 'branch') setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
+    }, failure => finish({ status: 'failed', message: message(failure), undo: false }));
+  }
+
   useEffect(() => {
     if (mode === 'history' || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
     let canceled = false;
@@ -1261,9 +1339,9 @@ function App() {
   const startAgentLatest = useRef(startAgent);
   startAgentLatest.current = startAgent;
   // Only actions that do not edit files make sense on a past revision. Kept stable so long reviews do not redraw.
-  const historyHunkActions = useCallback((change: Change, hunk: Hunk) => active && <AgentButtons catalog={agentCatalog}
+  const historyHunkActions = useCallback((change: Change, hunk: Hunk) => active && <><AgentButtons catalog={agentCatalog}
     context="hunk" snapshot={active} running={agentRunning} small only={action => !editsFiles(action)}
-    start={action => startAgentLatest.current(action, hunkInputs(change, hunk))} />, [agentCatalog, agentRunning, active]);
+    start={action => startAgentLatest.current(action, hunkInputs(change, hunk))} />{blastHunkButton(change, hunk)}</>, [agentCatalog, agentRunning, active]);
 
 
   return <div className="shell">
@@ -1324,11 +1402,16 @@ function App() {
               onClick={() => ask('Publish branch', 'publish', [{ label: 'Remote', options: remotes, value: destination?.remote }], { branch: active.branch })}><ArrowUp size={15} /> Publish</button>}
             <button onClick={() => setShowRemotes(true)}>Remotes</button>
           </div>
+          <BlastBadge risk={repo ? branchRisk[repo] : undefined} open={blastOpen}
+            toggle={() => blastOpen ? setBlastOpen(false) : openBlast('branch')} />
           <AgentMenu catalog={agentCatalog} snapshot={active} running={agentRunning} reload={loadAgents} start={startAgent}
             edit={() => void api.editAgentActions().catch(failure => setError(message(failure)))} />
         </div>
         {agentRun && <AgentBar run={agentRun} cancel={() => repo && void api.cancelAgentAction(repo)} undo={undoAgent}
           dismiss={() => setAgentRuns(runs => { const next = { ...runs }; if (repo) delete next[repo]; return next; })} />}
+        {blastOpen && <BlastPanel choices={blastChoices} level={blastLevel} choose={setBlastLevel}
+          state={blastState?.key === blastKey ? blastState : undefined} running={agentRunning} agentFound={agentFound}
+          analyze={analyzeBlast} close={() => setBlastOpen(false)} />}
         {active.ahead > 0 && active.behind > 0 && <div className="operation-bar">
           <GitMerge size={17} /><span><strong>Branches diverged.</strong> {active.branch} and {active.upstream}</span>
           <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullMerge' })}>Pull with merge</button>
@@ -1411,6 +1494,9 @@ function App() {
                   onChange={event => { setSelected(undefined); setParent(Number(event.target.value)); }}>
                   {commit.parents.map((id, index) => <option value={index} key={id}>Parent {index + 1} · {id.slice(0, 8)}</option>)}
                 </select>}
+                <button onClick={() => openBlast(comparison ? 'range' : 'commit')}
+                  title={comparison ? 'Show what depends on these changes and how risky they are' : 'Show what depends on this commit and how risky it is'}>
+                  <Radar size={15} /> Blast radius</button>
                 {commit && <>
                   <button disabled={busy} onClick={() => commitAction('cherryPick', commit)}>Cherry-pick</button>
                   <button disabled={busy} onClick={() => commitAction('revert', commit)}>Revert</button>
@@ -1435,9 +1521,9 @@ function App() {
                   hunkActions={historyHunkActions}
                   viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={revealMatch} /> :
                 <ReviewPane key={imageKey} imageView={imageView} textMode={textMode} setTextMode={setTextMode} change={change} diff={diff} busy={busy} error={diffError}
-                  hunkActions={mode === 'changes' ? (hunk, _index) => <AgentButtons catalog={agentCatalog} context="hunk" snapshot={active}
+                  hunkActions={mode === 'changes' ? (hunk, _index) => <><AgentButtons catalog={agentCatalog} context="hunk" snapshot={active}
                     running={agentRunning} small start={action => startAgent(action, hunkInputs(change, hunk))}
-                    only={action => !editsFiles(action) || change.area === 'unstaged' || change.area === 'untracked'} /> : undefined}
+                    only={action => !editsFiles(action) || change.area === 'unstaged' || change.area === 'untracked'} />{blastHunkButton(change, hunk)}</> : undefined}
                   fileHistory={mode === 'changes' ? fileHistory : undefined} onAction={value => void run(value)} />}
           </HighlightProvider></section>
         </main>

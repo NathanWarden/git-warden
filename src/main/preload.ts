@@ -48,5 +48,7 @@ const api: Warden = {
   cancelAgentAction: id => ipcRenderer.invoke('cancelAgentAction', id),
   undoAgentAction: id => ipcRenderer.invoke('undoAgentAction', id),
   onAgentEvent: callback => subscribe('agentEvent', callback),
+  blastRadius: (...args) => ipcRenderer.invoke('blastRadius', ...args),
+  analyzeBlastRadius: (...args) => ipcRenderer.invoke('analyzeBlastRadius', ...args),
 };
 contextBridge.exposeInMainWorld('warden', api);

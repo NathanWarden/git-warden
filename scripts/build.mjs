@@ -9,6 +9,7 @@ await Promise.all([
       preload: 'src/main/preload.ts',
       git: 'src/main/git.ts',
       agent: 'src/main/agent.ts',
+      blast: 'src/main/blast.ts',
       search: 'src/search.ts',
     },
     bundle: true,

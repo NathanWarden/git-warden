@@ -253,6 +253,8 @@ function exactChange(a: Change, b: Change): boolean {
   return a.path === b.path && a.oldPath === b.oldPath && a.area === b.area && a.status === b.status;
 }
 
+export { checkPath, patchArgs };
+
 export class Worktree {
   constructor(readonly git: Git, readonly repo: Repository, readonly gitPath: string, readonly common: string) {}
 
@@ -667,7 +669,7 @@ export class Worktree {
     return commits;
   }
 
-  private async patch(change: Change, comparison?: Comparison): Promise<string> {
+  async patch(change: Change, comparison?: Comparison): Promise<string> {
     const paths = [change.oldPath, change.path].filter((path): path is string => path !== undefined);
     const args = [...patchArgs];
     if (change.area === 'untracked') {
@@ -720,7 +722,8 @@ export class Worktree {
     return matches;
   }
 
-  private async comparison(value: Comparison): Promise<Comparison> {
+  /** Checks that both revisions are commit IDs and that they exist. */
+  async comparison(value: Comparison): Promise<Comparison> {
     if (!oid.test(value.target) || (value.base !== undefined && !oid.test(value.base))) throw new Error('Invalid comparison.');
     return { target: await this.resolveRef(value.target), base: value.base ? await this.resolveRef(value.base) : undefined };
   }

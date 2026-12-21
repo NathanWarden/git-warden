@@ -57,7 +57,7 @@ async function fixture(t) {
 
 test('the default actions file parses, and bad files name the problem', () => {
   const parsed = parseCatalog(JSON.stringify(defaultCatalog));
-  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Explain conflict', 'Revise hunk']);
+  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
   assert.equal(parsed.agents.claude.name, 'Claude Code');
   assert.throws(() => parseCatalog('{'), /not valid JSON/);
   assert.throws(() => parseCatalog(JSON.stringify({ agents: {}, actions: [] })), /at least one agent/);
@@ -206,10 +206,10 @@ test('adds new built-in actions to an older actions file once', () => {
   const older = JSON.stringify({ agents: defaultCatalog.agents, actions: [action('Update from main'), action('Draft commit message'), custom] });
   // Nothing recorded yet: an older file only gains the actions it lacks that were never offered.
   const upgraded = addNewDefaults(older, first);
-  assert.deepEqual(upgraded.added, ['Explain hunk', 'Explain conflict', 'Revise hunk']);
+  assert.deepEqual(upgraded.added, ['Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
   assert.deepEqual(parseCatalog(upgraded.text).actions.map(item => item.name),
-    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Explain conflict', 'Revise hunk']);
-  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Explain conflict', 'Revise hunk']);
+    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
+  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
   // Once offered, a removed action stays removed.
   assert.deepEqual(addNewDefaults(older, defaultCatalog.actions.map(item => item.name)), { added: [] });
 });

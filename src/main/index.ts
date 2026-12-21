@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import { agentInputs } from '../shared';
 import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
-import type { Action, AgentCatalog, AgentInputs, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
+import { blastCacheLimit, blastResult, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
+import type { Action, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -33,6 +34,9 @@ const settingsFile = () => join(app.getPath('userData'), 'settings.json');
 const actionsFile = () => join(app.getPath('userData'), 'agent-actions.json');
 /** Agent actions in progress, by repository. `backup` is the commit Undo returns to after the run. */
 const agentRuns = new Map<string, { controller: AbortController; done: boolean; backup?: string; name: string }>();
+/** Blast radius estimates, kept in memory and on disk until the oldest are dropped to stay under 100 MB. */
+let blastStore: DiskFifoCache<BlastResult> | undefined;
+const blastCache = () => blastStore ??= new DiskFifoCache(join(app.getPath('userData'), 'blast-cache'), blastCacheLimit, isBlastResult);
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'warden', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
@@ -350,6 +354,21 @@ function readInputs(value: unknown): AgentInputs {
   return inputs;
 }
 
+/** Runs one agent action at a time per repository, so Cancel and Undo know which run they belong to. */
+async function withAgentRun<T extends { backup?: string }>(id: string, name: string, operation: (signal: AbortSignal) => Promise<T>) {
+  if (agentRuns.get(id)?.done === false) throw new Error('An agent action is already running in this repository.');
+  const entry = { controller: new AbortController(), done: false, name, backup: undefined as string | undefined };
+  agentRuns.set(id, entry);
+  try {
+    const result = await operation(entry.controller.signal);
+    entry.backup = result.backup;
+    return result;
+  } finally {
+    entry.done = true;
+    send('refresh', id);
+  }
+}
+
 async function startAgentAction(id: string, name: string, rawInputs?: unknown) {
   const inputs = readInputs(rawInputs);
   const tree = lookup(id);
@@ -357,23 +376,66 @@ async function startAgentAction(id: string, name: string, rawInputs?: unknown) {
   const { agents, actions } = await readActions();
   const action = actions.find(item => item.name === name);
   if (!action) throw new Error('This action is no longer in the actions file.');
-  const entry = { controller: new AbortController(), done: false, name, backup: undefined as string | undefined };
-  agentRuns.set(id, entry);
-  try {
+  const result = await withAgentRun(id, name, async signal => {
     const env = agentEnvironment(await loginPath());
     const { agent } = await pickAgent(agents, settings.agent, env);
-    const result = await runAgentAction({
-      tree, action, agent: agents[agent], env, inputs, signal: entry.controller.signal,
+    return runAgentAction({
+      tree, action, agent: agents[agent], env, inputs, signal,
       emit: (kind, text) => send('agentEvent', { repo: id, kind, text }),
       lock: operation => withRepositoryLock(tree, operation),
     });
-    entry.backup = result.backup;
-    const { backup: _backup, ...reply } = result;
-    return reply;
-  } finally {
-    entry.done = true;
-    send('refresh', id);
-  }
+  });
+  const { backup: _backup, blastReply: _reply, ...reply } = result;
+  return reply;
+}
+
+/** The Blast radius action and the agent that runs it. `salt` changes when either does, so old estimates are not reused. */
+async function blastSetup() {
+  const { agents, actions } = await readActions();
+  const action = actions.find(item => item.contexts.includes('blast') &&
+    item.steps.some(step => 'agent' in step && step.output === 'blastRadius'));
+  if (!action) throw new Error('The actions file has no Blast radius action. Choose Reset agent actions in Settings to restore it.');
+  const env = agentEnvironment(await loginPath());
+  const { agent } = await pickAgent(agents, settings.agent, env);
+  const command = agents[agent];
+  return { action, env, agent: command, salt: JSON.stringify([command.read, command.edit, action.steps, action.variables]) };
+}
+
+async function blastRadius(id: string, target: BlastTarget): Promise<BlastView> {
+  const tree = lookup(id);
+  const { salt } = await blastSetup();
+  const { measure: measured } = await measure(tree, target, salt);
+  const cache = blastCache();
+  return { measure: measured, result: await cache.get(measured.key), cache: cache.stats() };
+}
+
+async function analyzeBlastRadius(id: string, target: BlastTarget): Promise<BlastRun> {
+  const tree = lookup(id);
+  if (agentRuns.get(id)?.done === false) throw new Error('An agent action is already running in this repository.');
+  const { action, env, agent, salt } = await blastSetup();
+  const measurement = await measure(tree, target, salt);
+  const { measure: measured } = measurement;
+  let view: BlastView | undefined;
+  const result = await withAgentRun(id, action.name, async signal => {
+    const done = await runAgentAction({
+      tree, action, agent, env, signal,
+      values: { scope: measured.scope, changedFiles: measurement.files, diff: measurement.diff },
+      emit: (kind, text) => send('agentEvent', { repo: id, kind, text }),
+      lock: operation => withRepositoryLock(tree, operation),
+    });
+    if (done.status !== 'done') return done;
+    try {
+      const estimate = blastResult(done.blastReply ?? '', measurement, await codebase(tree), agent.name);
+      const cache = blastCache();
+      await cache.set(measured.key, estimate);
+      view = { measure: measured, result: estimate, cache: cache.stats() };
+      return done;
+    } catch (error) {
+      return { ...done, status: 'failed' as const, message: (error as Error).message };
+    }
+  });
+  const { backup: _backup, blastReply: _reply, ...run } = result;
+  return { view, run: run as AgentResult };
 }
 
 async function undoAgentAction(id: string) {
@@ -515,6 +577,8 @@ function installRoutes() {
   route('runAgentAction', (id: string, name: string, inputs?: unknown) => startAgentAction(id, name, inputs));
   route('cancelAgentAction', (id: string) => { agentRuns.get(id)?.controller.abort(); });
   route('undoAgentAction', undoAgentAction);
+  route('blastRadius', blastRadius);
+  route('analyzeBlastRadius', analyzeBlastRadius);
   route('action', async (id: string, action: Action) => {
     const tree = lookup(id);
     if (action.name === 'updateRemoteTag' || action.name === 'deleteRemoteTag') {

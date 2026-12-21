@@ -121,8 +121,11 @@ export function ignoreSuggestions(paths: string[], base: string) {
     folders: sharedFolders(paths, base).map(folder => '/' + within(base, folder).split('/').map(escapeIgnore).join('/') + '/'),
   };
 }
-/** Where an agent action appears: the Agent menu, the merge or rebase bar, the commit form, each diff hunk or a conflicted file. */
-export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk' | 'conflict';
+/**
+ * Where an agent action appears: the Agent menu, the merge or rebase bar, the commit form, each diff hunk, a conflicted
+ * file, or the Blast radius panel.
+ */
+export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk' | 'conflict' | 'blast';
 /** Values the app passes from where an action was started, such as the diff hunk. */
 export const agentInputs = ['file', 'hunk', 'hunkLines', 'input'] as const;
 export type AgentInputs = Partial<Record<typeof agentInputs[number], string>>;
@@ -133,9 +136,10 @@ export type AgentStep =
   | { git: string[]; conflicts?: 'allow' }
   /**
    * A prompt sent to the selected agent on standard input. `edit` lets the agent change files; `read` only answers.
-   * `when: 'conflicts'` skips the step when no files are conflicted. `output: 'commitMessage'` fills the commit form.
+   * `when: 'conflicts'` skips the step when no files are conflicted. `output: 'commitMessage'` fills the commit form, and
+   * `output: 'blastRadius'` reads the reply as the JSON that draws the Blast radius graph.
    */
-  | { agent: string; mode?: 'edit' | 'read'; when?: 'always' | 'conflicts'; output?: 'log' | 'commitMessage' };
+  | { agent: string; mode?: 'edit' | 'read'; when?: 'always' | 'conflicts'; output?: 'log' | 'commitMessage' | 'blastRadius' };
 export interface AgentAction {
   name: string; description?: string; contexts: AgentContext[]; requires?: AgentRequirement[];
   /** A question to ask before the action runs. The answer fills `{input}`. */
@@ -199,6 +203,45 @@ export function agentBlocker(action: AgentAction, snapshot: Pick<Snapshot, 'chan
   }
 }
 
+/**
+ * What the Blast radius graph measures: one hunk, one file, one commit, the current branch since it left the main
+ * branch, every uncommitted change, or two revisions chosen in Compare revisions.
+ */
+export type BlastLevel = 'hunk' | 'file' | 'commit' | 'branch' | 'working' | 'range';
+export interface BlastTarget {
+  level: BlastLevel;
+  /** For a file or hunk: the file, with the area it was selected in. */
+  change?: Change;
+  /** For a commit or two revisions, and for a file or hunk selected in History. */
+  comparison?: Comparison;
+  /** For a hunk: its header and lines, as the review pane shows them. */
+  hunk?: string;
+}
+/** A file the agent says depends on the change. */
+export interface BlastDependent { path: string; reason: string; lines: number }
+/** What Git measured about a change, without asking the agent. */
+export interface BlastMeasure {
+  key: string; level: BlastLevel; scope: string;
+  changedFiles: number; changedLines: number;
+  totalFiles: number; totalLines: number;
+}
+/** The agent's estimate for one change, combined with what Git measured. */
+export interface BlastResult {
+  risk: number; summary: string; reasons: string[]; dependents: BlastDependent[];
+  /** Lines in the changed files and the files that depend on them. Never less than the changed lines. */
+  reachLines: number; reachFiles: number;
+  agent: string; createdAt: number;
+}
+export interface BlastCacheStats { entries: number; bytes: number; limit: number }
+export interface BlastView { measure: BlastMeasure; result?: BlastResult; cache: BlastCacheStats }
+export interface BlastRun { view?: BlastView; run: AgentResult }
+
+/** Names for risk scores, from 0–19 (very low) to 80–100 (high). */
+export const riskBands = ['Very low', 'Low', 'Moderate', 'Elevated', 'High'] as const;
+export function riskBand(score: number): number {
+  return Math.max(0, Math.min(riskBands.length - 1, Math.floor(score / 20)));
+}
+
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string; agent?: string }
 export interface Workspace { paths: string[]; activePath: string | null; worktrees?: Record<string, string> }
 export interface Progress { repo?: string; message: string }
@@ -246,4 +289,8 @@ export interface Warden {
   cancelAgentAction(repo: string): Promise<void>;
   undoAgentAction(repo: string): Promise<boolean>;
   onAgentEvent(callback: (event: AgentEvent) => void): () => void;
+  /** Measures a change with Git and returns the cached agent estimate for it, if there is one. */
+  blastRadius(repo: string, target: BlastTarget): Promise<BlastView>;
+  /** Asks the agent for a new estimate and caches it. */
+  analyzeBlastRadius(repo: string, target: BlastTarget): Promise<BlastRun>;
 }

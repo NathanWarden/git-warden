@@ -99,6 +99,10 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   git('config', 'user.name', 'Alex Rivera');
   git('config', 'user.email', 'alex@example.test');
   write('guide.md', '# North Pass\n\nStart at the lake.\n');
+  // Trail data gives the Blast radius graph a codebase large enough to compare a change with.
+  mkdirSync(join(repo, 'data'), { recursive: true });
+  write('data/waypoints.csv', 'trail,waypoint,elevation\n' + Array.from({ length: 400 }, (_, index) =>
+    `north-pass,${index + 1},${1200 + index * 3}`).join('\n') + '\n');
   commit('Start the trail guide');
   git('switch', '-c', 'art');
   await draw(false);
@@ -127,7 +131,11 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   writeFileSync(agentScript, `
     const { readFileSync, writeFileSync } = require('node:fs');
     const prompt = readFileSync(0, 'utf8');
-    if (prompt.startsWith('Explain')) {
+    if (prompt.startsWith('Estimate the blast radius')) {
+      console.log(JSON.stringify({ risk: 46, summary: 'The new distance and climb flow into the trail guide and the summit marker list.',
+        reasons: ['The guide quotes the route distance in prose', 'Adding a summit marker changes what the marker list shows'],
+        dependents: [{ path: 'guide.md', reason: 'Describes the North Pass distance' }, { path: 'src/markers.js', reason: 'Lists the markers this route uses' }] }));
+    } else if (prompt.startsWith('Explain')) {
       console.log('Lengthens the North Pass route from 8.4 to 9.2 km and raises the climb from 610 to 675 m to match the new summit marker.\\n\\nCheck that the trail guide quotes the same distance.');
     } else {
       writeFileSync('guide.md', '# North Pass\\n\\nStart at the lake, then climb the eastern ridge.\\n');
@@ -192,6 +200,16 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("!!document.querySelector('.agent-bar[data-status=done] .agent-answer')", 'hunk explanation');
   await capture('hunk-agent');
   await click('[aria-label="Dismiss agent result"]');
+  await click('.blast-badge');
+  await watch("document.querySelector('.blast-panel .blast-note')?.textContent.includes('is the main branch')", 'blast radius on main');
+  await run("[...document.querySelectorAll('.blast-panel .segmented button')].find(b => b.textContent === 'Working changes').click()");
+  await watch("document.querySelector('.blast-actions button')?.textContent.includes('Analyze')", 'blast radius measured');
+  await click('.blast-actions button');
+  await watch("!!document.querySelector('.blast-score') && !!document.querySelector('.agent-bar[data-status=done]')", 'blast radius result');
+  await click('[aria-label="Dismiss agent result"]');
+  await click('.blast-dependents summary');
+  await capture('blast-radius');
+  await click('[aria-label="Close blast radius"]');
   mkdirSync(join(repo, 'logs'), { recursive: true });
   write('logs/north-pass.log', 'Reached the summit hut\n');
   write('logs/ridge.log', 'Fog on the ridge\n');

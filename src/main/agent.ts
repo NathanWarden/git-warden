@@ -43,6 +43,28 @@ The hunk, as a diff of the current file:
 Edit only {file}, and keep your changes inside or right next to those lines. Do not stage, commit or run any Git \
 command that changes the repository. Finish with one sentence describing what you changed.`;
 
+const blastPrompt = `Estimate the blast radius of this change: {scope}.
+
+Changed files:
+{changedFiles}
+
+Find the code outside these changes that depends on what changed: callers, importers, subclasses, configuration, \
+build scripts, tests and anything else that could behave differently because of it. Read the repository to check. Do \
+not edit any files or run any command that changes the repository.
+
+Then rate the risk that the change breaks something, from 0 (almost no chance) to 100 (very likely to break something \
+important). Weigh how many places depend on it, how central they are, whether behavior changes or only text, data or \
+formatting, and how well tests cover it.
+
+Reply with only a JSON object, with no code fences or commentary, in this form:
+{"risk": 0, "summary": "One or two sentences.", "reasons": ["A short reason"], \
+"dependents": [{"path": "path/from/the/repository/root", "reason": "Why it is affected"}]}
+
+List at most 200 dependents, most affected first, and leave out the changed files themselves.
+
+The change:
+{diff}`;
+
 /** The contents of a new actions file. */
 export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: AgentAction[] } = {
   agents: {
@@ -94,6 +116,12 @@ export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: Ag
       input: 'What should change in this hunk?',
       steps: [{ agent: revisePrompt, mode: 'edit' }],
     },
+    {
+      name: 'Blast radius',
+      description: 'Ask the agent what depends on a change and how risky it is. Runs from the Blast radius panel.',
+      contexts: ['blast'],
+      steps: [{ agent: blastPrompt, mode: 'read', output: 'blastRadius' }],
+    },
   ],
 };
 
@@ -111,7 +139,7 @@ export function addNewDefaults(text: string, offered: string[]): { text?: string
   return { text: JSON.stringify(data, null, 2) + '\n', added: missing.map(action => action.name) };
 }
 
-const contexts: AgentContext[] = ['menu', 'operation', 'commit', 'hunk', 'conflict'];
+const contexts: AgentContext[] = ['menu', 'operation', 'commit', 'hunk', 'conflict', 'blast'];
 const requirements: AgentRequirement[] = ['clean', 'staged', 'conflicts', 'noOperation', 'remote'];
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
@@ -129,7 +157,9 @@ function readStep(value: unknown, where: string): AgentStep {
   const { mode = 'edit', when = 'always', output = 'log' } = value;
   if (mode !== 'edit' && mode !== 'read') throw new Error(`${where}: "mode" must be "edit" or "read".`);
   if (when !== 'always' && when !== 'conflicts') throw new Error(`${where}: "when" must be "always" or "conflicts".`);
-  if (output !== 'log' && output !== 'commitMessage') throw new Error(`${where}: "output" must be "log" or "commitMessage".`);
+  if (output !== 'log' && output !== 'commitMessage' && output !== 'blastRadius') {
+    throw new Error(`${where}: "output" must be "log", "commitMessage" or "blastRadius".`);
+  }
   return { agent: value.agent, mode, when, output };
 }
 
@@ -179,7 +209,9 @@ export function parseCatalog(text: string): { agents: Record<string, AgentComman
 }
 
 const variable = /\{([A-Za-z]+)\}/g;
-const known = new Set(['branch', 'base', 'remote', 'upstream', 'operation', 'conflictedFiles', 'stagedDiff', 'recentCommits', 'repoName', ...agentInputs]);
+/** Values the Blast radius panel passes: what was measured, the changed files and the diff. */
+export const blastVariables = ['scope', 'changedFiles', 'diff'] as const;
+const known = new Set(['branch', 'base', 'remote', 'upstream', 'operation', 'conflictedFiles', 'stagedDiff', 'recentCommits', 'repoName', ...blastVariables, ...agentInputs]);
 
 /** Replaces known `{name}` variables in one pass, so values are never expanded again. Unknown names stay as written. */
 export function fill(template: string, values: Record<string, string>): string {
@@ -188,8 +220,9 @@ export function fill(template: string, values: Record<string, string>): string {
 
 const diffLimit = 120_000;
 
-async function variables(tree: Worktree, action: AgentAction, templates: string[], inputs: AgentInputs): Promise<Record<string, string>> {
-  const fixed: Record<string, string> = { ...action.variables };
+async function variables(tree: Worktree, action: AgentAction, templates: string[], inputs: AgentInputs,
+  values: Record<string, string> = {}): Promise<Record<string, string>> {
+  const fixed: Record<string, string> = { ...action.variables, ...values };
   for (const name of agentInputs) if (typeof inputs[name] === 'string') fixed[name] = inputs[name];
   const wanted = new Set(templates.flatMap(text => [...text.matchAll(variable)].map(match => match[1]))
     .filter(name => known.has(name) || Object.hasOwn(fixed, name)));
@@ -244,6 +277,7 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
       }
       case 'file': case 'hunk': case 'hunkLines': throw new Error('Start this action from a diff hunk or a conflicted file.');
       case 'input': throw new Error('This action needs your instructions. Add an "input" question to it.');
+      case 'scope': case 'changedFiles': case 'diff': throw new Error('Start this action from the Blast radius panel.');
       case 'recentCommits': return line(await tree.run(['log', '-n', '10', '--format=%s'], { allowed: [128] })) || '(no commits yet)';
     }
     throw new Error(`Unknown variable {${name}}.`);
@@ -356,17 +390,20 @@ function startAgent(command: string, prompt: string, cwd: string, env: NodeJS.Pr
 
 export interface AgentRun {
   tree: Worktree; action: AgentAction; agent: AgentCommand; env: NodeJS.ProcessEnv; signal: AbortSignal; inputs?: AgentInputs;
+  /** Values for template variables that the app computed, such as the Blast radius diff. */
+  values?: Record<string, string>;
   emit(kind: 'step' | 'output', text: string): void;
   /** Runs Git commands while no other Git Warden operation changes the repository. */
   lock<T>(operation: () => Promise<T>): Promise<T>;
 }
 
 /** Runs each step of an action in order. `backup` is the commit to return to on Undo. */
-export async function runAgentAction(run: AgentRun): Promise<AgentResult & { backup?: string }> {
+export async function runAgentAction(run: AgentRun): Promise<AgentResult & { backup?: string; blastReply?: string }> {
   const { tree, action, agent, emit, signal } = run;
   let backup: string | undefined;
   let commitMessage: string | undefined;
   let answer: string | undefined;
+  let blastReply: string | undefined;
   let edited = false;
   try {
     const snapshot = await tree.snapshot();
@@ -375,7 +412,8 @@ export async function runAgentAction(run: AgentRun): Promise<AgentResult & { bac
     const changes = action.steps.some(step => 'git' in step || step.mode === 'edit');
     if (changes && action.requires?.includes('clean') && snapshot.head) backup = snapshot.head;
     if (action.input && !run.inputs?.input?.trim()) return { status: 'failed', message: 'Describe what the agent should do.', undo: false };
-    const values = await variables(tree, action, action.steps.flatMap(step => 'git' in step ? step.git : [step.agent]), run.inputs ?? {});
+    const values = await variables(tree, action, action.steps.flatMap(step => 'git' in step ? step.git : [step.agent]),
+      run.inputs ?? {}, run.values);
     for (const step of action.steps) {
       if (signal.aborted) throw new Error('Canceled.');
       if ('git' in step) {
@@ -401,14 +439,17 @@ export async function runAgentAction(run: AgentRun): Promise<AgentResult & { bac
       emit('step', `${agent.name} · ${step.mode === 'read' ? 'reading' : 'editing'}`);
       const reply = await startAgent(step.mode === 'read' ? agent.read : agent.edit, prompt, tree.repo.path, run.env,
         text => emit('output', text), signal);
-      if (step.mode !== 'read') edited = true;
+      if (step.output === 'blastRadius') blastReply = reply;
+      else if (step.mode !== 'read') edited = true;
       else if (step.output !== 'commitMessage') answer = reply.trim() || undefined;
       if (step.output === 'commitMessage') {
         commitMessage = cleanMessage(reply);
         if (!commitMessage) throw new Error('The agent did not reply with a commit message.');
       }
     }
-    return { status: 'done', message: await summary(tree, edited, commitMessage, answer), commitMessage, answer, undo: Boolean(backup), backup };
+    const message = blastReply !== undefined && !edited && !commitMessage && !answer
+      ? 'The blast radius is ready.' : await summary(tree, edited, commitMessage, answer);
+    return { status: 'done', message, commitMessage, answer, blastReply, undo: Boolean(backup), backup };
   } catch (error) {
     const canceled = signal.aborted;
     return {
