@@ -735,3 +735,94 @@ test('searches history in Git by message, author and added or removed text', asy
   assert.deepEqual(await subjects({ kind: 'message', query: 'nothing matches this' }), []);
   await assert.rejects(tree.history(undefined, 150, { kind: 'message', query: 'a\nb' }), /line breaks/);
 });
+
+test('builds escaped ignore suggestions relative to the chosen ignore file', () => {
+  const { escapeIgnore, ignoreSuggestions, rootIgnorePattern, appendIgnore, checkIgnorePatterns } = require('../dist/git.cjs');
+  assert.equal(escapeIgnore('[draft]*?.md'), '\\[draft]\\*\\?.md');
+  assert.equal(escapeIgnore('#notes'), '\\#notes');
+  assert.equal(escapeIgnore('!keep'), '\\!keep');
+  assert.equal(escapeIgnore('space  '), 'space\\ \\ ');
+  assert.deepEqual(ignoreSuggestions(['src/app/debug.log'], ''), {
+    file: ['/src/app/debug.log'], name: ['debug.log'], extension: ['*.log'], folders: ['/src/app/', '/src/'],
+  });
+  assert.deepEqual(ignoreSuggestions(['src/app/a.log', 'src/b.txt'], 'src'), {
+    file: ['/app/a.log', '/b.txt'], name: ['a.log', 'b.txt'], extension: [], folders: [],
+  });
+  assert.deepEqual(ignoreSuggestions(['.env'], '').extension, []);
+  assert.equal(rootIgnorePattern('*.log', 'src'), '/src/**/*.log');
+  assert.equal(rootIgnorePattern('/app/a.log', 'src'), '/src/app/a.log');
+  assert.equal(rootIgnorePattern('build/', 'src'), '/src/**/build/');
+  assert.equal(rootIgnorePattern('!keep.log', 'src'), '!/src/**/keep.log');
+  assert.equal(appendIgnore('', ['a']), 'a\n');
+  assert.equal(appendIgnore('x', ['a', 'x']), 'x\na\n');
+  assert.equal(appendIgnore('x\r\n', ['a', 'a']), 'x\r\na\r\n');
+  assert.equal(appendIgnore('a\n', ['a']), 'a\n');
+  assert.throws(() => checkIgnorePatterns(['a\nb']), /one pattern/);
+  assert.throws(() => checkIgnorePatterns(['  ']), /blank/);
+  assert.throws(() => checkIgnorePatterns(['# x']), /#/);
+  assert.throws(() => checkIgnorePatterns([]), /at least one/);
+});
+
+test('ignores untracked files in the root, a nested .gitignore, or the local exclude file', async t => {
+  const { root, tree, write, command, change } = await fixture(t);
+  await mkdir(join(root, 'src/app'), { recursive: true });
+  await write('src/.gitignore', 'old\r\n');
+  await write('src/app/[x].log', 'x');
+  await write('src/app/other.log', 'y');
+  await write('top.log', 'z');
+  const selected = [await change('src/app/[x].log', 'untracked')];
+  const targets = await tree.ignoreTargets(selected);
+  assert.deepEqual(targets.map(item => item.path), ['.gitignore', 'src/.gitignore', 'local']);
+  assert.equal(targets[0].exists, false);
+
+  const preview = await tree.ignorePreview(selected, { target: 'src/.gitignore', patterns: ['*.log'], untrack: false });
+  assert.deepEqual(preview.hidden.sort(), ['src/app/[x].log', 'src/app/other.log']);
+  assert.deepEqual(preview.unmatched, []);
+  const exact = await tree.ignorePreview(selected, { target: '.gitignore', patterns: ['/src/app/\\[x].log'], untrack: false });
+  assert.deepEqual(exact.hidden, ['src/app/[x].log']);
+  const folder = await tree.ignorePreview(selected, { target: '.gitignore', patterns: ['/src/'], untrack: false });
+  assert.equal(folder.hiddenCount, 3);
+  const miss = await tree.ignorePreview(selected, { target: '.gitignore', patterns: ['nothing'], untrack: false });
+  assert.deepEqual(miss.unmatched, ['src/app/[x].log']);
+
+  await tree.action({ name: 'ignore', changes: selected, ignore: { target: 'src/.gitignore', patterns: ['*.log'], untrack: false } });
+  assert.equal(await readFile(join(root, 'src/.gitignore'), 'utf8'), 'old\r\n*.log\r\n');
+  assert.equal(await change('src/app/other.log', 'untracked'), undefined);
+  assert.ok(await change('top.log', 'untracked'));
+
+  await tree.action({ name: 'ignore', changes: [await change('top.log', 'untracked')],
+    ignore: { target: 'local', patterns: ['/top.log'], untrack: false } });
+  assert.match(await readFile(join(root, '.git/info/exclude'), 'utf8'), /\n\/top\.log\n$/);
+  assert.equal(command('status', '--porcelain', '--untracked-files=all'), '?? src/.gitignore');
+
+  await write('a.txt', 'a');
+  const other = [await change('a.txt', 'untracked')];
+  await assert.rejects(tree.action({ name: 'ignore', changes: other, ignore: { target: 'src/.gitignore', patterns: ['a.txt'], untrack: false } }),
+    /folder that contains/);
+  await assert.rejects(tree.action({ name: 'ignore', changes: other, ignore: { target: '.gitignore', patterns: ['a\nb'], untrack: false } }),
+    /one pattern/);
+});
+
+test('stops tracking selected files only when asked', async t => {
+  const { root, tree, write, command, change } = await fixture(t);
+  await write('settings.json', '{}');
+  await write('keep.json', '{}');
+  command('add', '.');
+  command('commit', '-m', 'init');
+  await write('settings.json', '{"local":true}');
+  await write('keep.json', '{"x":1}');
+  const selected = [await change('settings.json', 'unstaged')];
+  const preview = await tree.ignorePreview(selected, { target: '.gitignore', patterns: ['*.json'], untrack: false });
+  assert.deepEqual(preview.tracked, ['settings.json']);
+  assert.equal(preview.otherTracked, 1);
+  assert.equal(preview.hiddenCount, 0);
+
+  await tree.action({ name: 'ignore', changes: selected, ignore: { target: '.gitignore', patterns: ['/settings.json'], untrack: false } });
+  assert.ok(await change('settings.json', 'unstaged'));
+  const again = [await change('settings.json', 'unstaged')];
+  await tree.action({ name: 'ignore', changes: again, ignore: { target: '.gitignore', patterns: ['/settings.json'], untrack: true } });
+  assert.equal(await readFile(join(root, '.gitignore'), 'utf8'), '/settings.json\n');
+  assert.equal(await readFile(join(root, 'settings.json'), 'utf8'), '{"local":true}');
+  assert.equal(command('diff', '--cached', '--name-status'), 'D\tsettings.json');
+  assert.equal(await change('settings.json', 'untracked'), undefined);
+});

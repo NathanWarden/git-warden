@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
-import type { Action, Change, CommitTags, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
+import type { Action, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
@@ -376,6 +376,8 @@ function installRoutes() {
   route('history', (id: string, path?: string, limit?: number, search?: HistorySearch) => lookup(id).history(path, limit, search));
   route('review', (id: string, target: string, base?: string, parent?: number) => lookup(id).review(target, base, parent));
   route('conflict', (id: string, change: Change) => lookup(id).conflict(change));
+  route('ignoreTargets', (id: string, changes: Change[]) => lookup(id).ignoreTargets(changes));
+  route('ignorePreview', (id: string, changes: Change[], request: IgnoreRequest) => lookup(id).ignorePreview(changes, request));
   route('searchChanges', (id: string, options: FindOptions, comparison?: Comparison) => lookup(id).searchChanges(options, comparison));
   route('credential', (id: string, answer?: string) => {
     if (answer !== undefined && (typeof answer !== 'string' || /[\r\n\0]/.test(answer))) throw new Error('Enter a single line.');
@@ -418,6 +420,17 @@ function installRoutes() {
       } else if (untracked.length) {
         if (!(await confirm(`${deleteTitle}?`, `${list(untracked)}\n\n${deleteDetail}`, 'Delete files', true))) return;
       } else if (!(await confirm(`${discardTitle}?`, `${list(unstaged)}\n\n${discardDetail}`, 'Discard changes', true))) return;
+    }
+    if (action.name === 'ignore' && action.ignore?.untrack === true) {
+      const { tracked } = await tree.ignorePreview(action.changes ?? [], action.ignore);
+      if (tracked.length) {
+        const names = tracked.slice(0, 10);
+        if (tracked.length > names.length) names.push(`… and ${tracked.length - names.length} more`);
+        const files = `${tracked.length} ${tracked.length === 1 ? 'file' : 'files'}`;
+        if (!(await confirm(`Stop tracking ${files} and ignore ${tracked.length === 1 ? 'it' : 'them'}?`,
+          `${names.join('\n')}\n\nThe files stay on this computer. Your next commit removes them from the repository, ` +
+          'and other people lose their copies when they pull that commit.', 'Stop tracking and ignore'))) return false;
+      }
     }
     if (action.name === 'abort' && !(await confirm('Abort the current Git operation?',
       'Git will attempt to restore the state from before the operation. Conflict edits may be lost.', 'Abort operation'))) return;

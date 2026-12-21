@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { app, BrowserWindow, dialog } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
-const { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs');
+const { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const root = process.env.WARDEN_SMOKE_ROOT;
@@ -485,6 +485,26 @@ async function main() {
   pressKey('Enter');
   await watch(`${ready} && !${row('added.png', 'Untracked')}`, 'Ctrl+J deletes an untracked-only selection');
   assert.throws(() => readFileSync(join(repo, 'added.png')), { code: 'ENOENT' });
+
+  mkdirSync(join(repo, 'logs'), { recursive: true });
+  for (const path of ['logs/today.log', 'logs/[old].log', 'keep.txt']) writeFileSync(join(repo, path), 'log\n');
+  await watch(`!!${row('[old].log', 'Untracked')} && !!${row('keep.txt', 'Untracked')}`, 'log files listed');
+  await clickRow('[old].log', '', 'Untracked');
+  await run(`${row('[old].log', 'Untracked')}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 200 }))`);
+  await run("[...document.querySelectorAll('.file-menu button')].find(button => button.textContent === 'Ignore…').click()");
+  const ignoreDialog = "document.querySelector('dialog .ignore-dialog')";
+  await watch(`${ignoreDialog}?.querySelector('.ignore-patterns').value === '/logs/\\\\[old].log' && ${ignoreDialog}.textContent.includes('Hides 1 untracked file')`,
+    'ignore dialog suggests the escaped exact file');
+  await run(`[...${ignoreDialog}.querySelectorAll('.ignore-choice label')].find(label => label.textContent.includes('*.log')).click()`);
+  await watch(`${ignoreDialog}.querySelector('.ignore-patterns').value === '*.log' && ${ignoreDialog}.textContent.includes('Hides 2 untracked files')`,
+    'ignore dialog previews every log file');
+  await run(`${ignoreDialog}.querySelector('.primary').click()`);
+  await watch(`${ready} && !document.querySelector('dialog .ignore-dialog') && !${row('today.log', 'Untracked')} && !!${row('.gitignore', 'Untracked')}`,
+    'ignoring hides the log files');
+  assert.equal(readFileSync(join(repo, '.gitignore'), 'utf8'), '*.log\n');
+  for (const path of ['.gitignore', 'keep.txt']) rmSync(join(repo, path));
+  rmSync(join(repo, 'logs'), { recursive: true });
+  await watch(`${ready} && !${row('.gitignore', 'Untracked')} && !${row('keep.txt', 'Untracked')}`, 'ignore test files removed');
 
   await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('History')).click()");
   await watch("document.body.innerText.includes('Initial files') && !!document.querySelector('.history-files')", 'commit graph and changed files');

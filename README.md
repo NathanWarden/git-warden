@@ -80,8 +80,18 @@ Use the operation bar to continue after resolving conflicts, abort the operation
 ![Side-by-side route edits with both matches for ridge highlighted and the Stage hunk action visible](docs/screenshots/generated/hunks.png)
 
 - Search a diff with **Ctrl+F**. Match case, use a regular expression or limit the file list to matches in names or changes.
-- Shift-click a range or Ctrl-click individual files. Right-click to stage, unstage or discard the selection. Check the confirmation carefully when it includes untracked files to delete.
+- Shift-click a range or Ctrl-click individual files. Right-click to stage, unstage, ignore or discard the selection. Check the confirmation carefully when it includes untracked files to delete.
 - Enter a commit summary and optional description, or amend the latest commit.
+
+### Ignore files
+
+Right-click files and choose **Ignore…** to ignore the exact files, every file with the same name, every file with the same extension, a containing folder or a custom pattern. The dialog previews which untracked files the patterns hide and warns about selected files they miss.
+
+Save patterns to the repository’s root `.gitignore`, to an existing `.gitignore` in a folder that contains the files, or only on this computer in `.git/info/exclude`. Special characters in names are escaped, and patterns the file already has are skipped.
+
+Ignoring doesn’t hide files that Git already tracks. For those, check **Also stop tracking** to remove them from the repository while keeping them on disk. Your next commit deletes them from the repository, and other people lose their copies when they pull it.
+
+![Ignore dialog adding *.log to the root .gitignore and listing the two log files it hides](docs/screenshots/generated/ignore.png)
 
 ### Save work for later
 

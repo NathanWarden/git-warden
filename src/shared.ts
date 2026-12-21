@@ -55,7 +55,7 @@ export type ActionName =
   | 'cherryPick' | 'revert' | 'tag' | 'moveTag' | 'renameTag' | 'updateRemoteTag' | 'deleteRemoteTag' | 'deleteTag'
   | 'stash' | 'stashApply' | 'stashPop' | 'stashDrop'
   | 'addRemote' | 'editRemote' | 'editPushRemote' | 'removeRemote' | 'fetch' | 'pull' | 'pullMerge' | 'pullRebase'
-  | 'publish' | 'push' | 'pushTag' | 'continue' | 'skip' | 'abort' | 'resolve';
+  | 'publish' | 'push' | 'pushTag' | 'continue' | 'skip' | 'abort' | 'resolve' | 'ignore';
 export type TagStatus = 'Pushed' | 'Not pushed' | 'Different on remote' | 'Partially pushed';
 export interface CommitTags {
   subject: string;
@@ -66,6 +66,60 @@ export interface Action {
   expectedTag?: { commit: string; object: string };
   name: ActionName; change?: Change; changes?: Change[]; value?: string; secondary?: string; token?: string;
   hunk?: number; branch?: string; resolution?: 'current' | 'incoming' | 'delete' | 'edit';
+  ignore?: IgnoreRequest;
+}
+/** A file that ignore patterns can be added to. `path` is relative to the worktree, or `local` for .git/info/exclude. */
+export interface IgnoreTarget { path: string; folder: string; exists: boolean; local?: boolean }
+export interface IgnoreRequest { target: string; patterns: string[]; untrack: boolean }
+export interface IgnorePreview {
+  /** Untracked files that the patterns would hide (at most `limit`). */
+  hidden: string[]; hiddenCount: number;
+  /** Selected tracked files the patterns match, which stay visible unless Git stops tracking them. */
+  tracked: string[];
+  /** Selected files the patterns do not match. */
+  unmatched: string[];
+  /** Other tracked files the patterns match, which Git keeps tracking. */
+  otherTracked: number;
+  /** Patterns already present in the target file. */
+  existing: string[];
+}
+export const localIgnoreTarget = 'local';
+
+/** Escapes a literal path segment so that Git ignore rules match only that text. */
+export function escapeIgnore(text: string): string {
+  const escaped = text.replace(/[\\*?[]/g, '\\$&').replace(/^[#!]/, '\\$&');
+  const trailing = /( +)$/.exec(escaped)?.[1].length ?? 0;
+  return trailing ? escaped.slice(0, -trailing) + '\\ '.repeat(trailing) : escaped;
+}
+
+const within = (folder: string, path: string) => folder ? path.slice(folder.length + 1) : path;
+const parentFolder = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+
+/** The folders that contain every path, nearest first, up to (not including) `base`. */
+export function sharedFolders(paths: string[], base: string): string[] {
+  let common = paths.length ? parentFolder(paths[0]) : '';
+  for (const path of paths) {
+    while (common && !path.startsWith(common + '/')) common = parentFolder(common);
+  }
+  const folders: string[] = [];
+  for (let folder = common; folder && folder !== base; folder = parentFolder(folder)) {
+    if (!base || folder.startsWith(base + '/')) folders.push(folder);
+  }
+  return folders;
+}
+
+export type IgnoreKind = 'file' | 'name' | 'extension' | 'folder';
+/** Suggested patterns for an ignore file in `base`, keyed by kind. Folder suggestions are listed nearest first. */
+export function ignoreSuggestions(paths: string[], base: string) {
+  const unique = (values: string[]) => [...new Set(values)];
+  const names = unique(paths.map(path => path.slice(path.lastIndexOf('/') + 1)));
+  const extensions = unique(names.map(name => /^.+\.([^.]+)$/.exec(name)?.[1] ?? ''));
+  return {
+    file: unique(paths.map(path => '/' + within(base, path).split('/').map(escapeIgnore).join('/'))),
+    name: names.map(escapeIgnore),
+    extension: extensions.length === 1 && extensions[0] ? ['*.' + escapeIgnore(extensions[0])] : [],
+    folders: sharedFolders(paths, base).map(folder => '/' + within(base, folder).split('/').map(escapeIgnore).join('/') + '/'),
+  };
 }
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string }
 export interface Workspace { paths: string[]; activePath: string | null; worktrees?: Record<string, string> }
@@ -96,6 +150,8 @@ export interface Warden {
   review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;
   searchChanges(repo: string, options: FindOptions, comparison?: Comparison): Promise<FileMatch[]>;
   conflict(repo: string, change: Change): Promise<Conflict>;
+  ignoreTargets(repo: string, changes: Change[]): Promise<IgnoreTarget[]>;
+  ignorePreview(repo: string, changes: Change[], request: IgnoreRequest): Promise<IgnorePreview>;
   action(repo: string, action: Action): Promise<void | false | string>;
   credential(id: string, answer?: string): Promise<void>;
   confirm(id: string, approved: boolean): Promise<void>;

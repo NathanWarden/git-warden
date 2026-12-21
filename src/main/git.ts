@@ -1,12 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, readdir, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
   Action, Change, Commit, Comparison, Conflict, Diff, FileMatch, FindOptions, HistorySearch, Hunk, Operation, Remote, Repository,
-  Review, Snapshot, Version, NewWorktree, Removal, CommitTags, TagStatus,
+  Review, Snapshot, Version, NewWorktree, Removal, CommitTags, TagStatus, IgnorePreview, IgnoreRequest, IgnoreTarget,
 } from '../shared';
-import { audioMime } from '../shared';
+import { audioMime, escapeIgnore, ignoreSuggestions, localIgnoreTarget, sharedFolders } from '../shared';
+export { escapeIgnore, ignoreSuggestions, sharedFolders };
 import { compile, diffSegments, findMatches } from '../search';
 
 const previewLimit = 24 * 1024 * 1024;
@@ -212,6 +214,39 @@ function argument(value?: string): string {
   const checked = required(value);
   if (checked.startsWith('-')) throw new Error('Git names cannot start with a dash.');
   return checked;
+}
+
+const ignorePreviewLimit = 200;
+
+/** Checks ignore patterns typed or suggested in the dialog: one rule per line, no blank lines or comments. */
+export function checkIgnorePatterns(patterns: unknown): string[] {
+  if (!Array.isArray(patterns) || !patterns.length || patterns.length > 500) throw new Error('Enter at least one pattern.');
+  return patterns.map(pattern => {
+    if (typeof pattern !== 'string' || /[\r\n\0]/.test(pattern) || pattern.length > 4096) throw new Error('Enter one pattern per line.');
+    if (!pattern.trim()) throw new Error('Remove the blank pattern lines.');
+    if (pattern.startsWith('#')) throw new Error('Patterns cannot start with #. Escape it as \\#.');
+    return pattern;
+  });
+}
+
+/** Rewrites a rule from an ignore file in `folder` so it matches the same paths from the worktree root. */
+export function rootIgnorePattern(pattern: string, folder: string): string {
+  if (!folder) return pattern;
+  const negate = pattern.startsWith('!') ? '!' : '';
+  const body = pattern.slice(negate.length);
+  const prefix = '/' + folder.split('/').map(escapeIgnore).join('/') + '/';
+  const anchored = body.replace(/\/$/, '').includes('/');
+  return negate + prefix + (anchored ? body.replace(/^\//, '') : '**/' + body);
+}
+
+/** Appends rules to ignore file text, keeping its line endings and skipping rules it already has. */
+export function appendIgnore(text: string, patterns: string[]): string {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const existing = new Set(text.split(/\r?\n/));
+  const added = [...new Set(patterns)].filter(pattern => !existing.has(pattern));
+  if (!added.length) return text;
+  const separator = text && !text.endsWith('\n') ? eol : '';
+  return text + separator + added.join(eol) + eol;
 }
 
 function exactChange(a: Change, b: Change): boolean {
@@ -746,10 +781,121 @@ export class Worktree {
     return { base, current, incoming, result };
   }
 
+  /** Checks a selection against the current status and returns its unique paths and the ones Git tracks. */
+  private async ignoreSelection(selected?: Change[]) {
+    if (!Array.isArray(selected) || !selected.length) throw new Error('Select a file first.');
+    const { changes } = await this.status();
+    const paths = new Set<string>();
+    const tracked = new Set<string>();
+    for (const item of selected) {
+      checkPath(item.path);
+      if (!changes.some(current => exactChange(current, item))) throw new Error('The selected files changed on disk. Review the refreshed changes.');
+      if (item.area !== 'staged' && item.area !== 'unstaged' && item.area !== 'untracked') throw new Error('Resolve conflicts before ignoring these files.');
+      paths.add(item.path);
+      if (item.area !== 'untracked') tracked.add(item.path);
+    }
+    return { paths: [...paths], tracked: [...tracked], changes };
+  }
+
+  /** The ignore files that may hold rules for every selected path: the root .gitignore, nested ones that exist, and the local exclude file. */
+  async ignoreTargets(selected: Change[]): Promise<IgnoreTarget[]> {
+    const { paths } = await this.ignoreSelection(selected);
+    const root = await this.ignoreFileStats('.gitignore').catch(() => undefined);
+    const targets: IgnoreTarget[] = [{ path: '.gitignore', folder: '', exists: !!root }];
+    for (const folder of sharedFolders(paths, '').reverse()) {
+      const path = folder + '/.gitignore';
+      if ((await this.ignoreFileStats(path).catch(() => undefined))?.isFile()) targets.push({ path, folder, exists: true });
+    }
+    targets.push({ path: localIgnoreTarget, folder: '', exists: true, local: true });
+    return targets;
+  }
+
+  private async ignoreFileStats(path: string) {
+    const stats = await lstat(await this.gitFile(path)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      return undefined;
+    });
+    if (stats && !stats.isFile()) throw new Error(`${path} is not a regular file.`);
+    return stats;
+  }
+
+  private async ignoreFile(selected: Change[], request: IgnoreRequest) {
+    if (!request || typeof request.target !== 'string') throw new Error('Choose where to save the patterns.');
+    const target = (await this.ignoreTargets(selected)).find(item => item.path === request.target);
+    if (!target) throw new Error('Choose an ignore file in a folder that contains every selected file.');
+    if (target.local) {
+      const file = resolve(this.repo.path, line(await this.run(['rev-parse', '--git-path', 'info/exclude'])));
+      if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) throw new Error('The local exclude file is a symbolic link.');
+      return { target, file };
+    }
+    await this.ignoreFileStats(target.path);
+    return { target, file: await this.gitFile(target.path) };
+  }
+
+  async ignorePreview(selected: Change[], request: IgnoreRequest): Promise<IgnorePreview> {
+    const patterns = checkIgnorePatterns(request?.patterns);
+    const { paths, tracked, changes } = await this.ignoreSelection(selected);
+    const { target, file } = await this.ignoreFile(selected, request);
+    const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
+    });
+    const lines = new Set(text.split(/\r?\n/));
+    const folder = await mkdtemp(join(tmpdir(), 'warden-ignore-'));
+    try {
+      // Rules in core.excludesFile lose to every other ignore file, so a path only reports
+      // this file as its source when the new rules decide it.
+      const rules = join(folder, 'exclude');
+      await writeFile(rules, patterns.map(pattern => rootIgnorePattern(pattern, target.folder)).join('\n') + '\n');
+      const untracked = changes.filter(item => item.area === 'untracked').map(item => item.path);
+      const index = nul(await this.run(['ls-files', '-z'], { limit: searchLimit }));
+      const candidates = [...new Set([...untracked, ...index])];
+      const data = candidates.length ? await this.git.run(this.repo.path,
+        ['-c', 'core.excludesFile=' + rules, 'check-ignore', '-v', '-z', '--stdin', '--no-index'],
+        { input: candidates.join('\0') + '\0', allowed: [1], limit: searchLimit }) : Buffer.alloc(0);
+      const fields = data.toString('utf8').split('\0');
+      const matched = new Set<string>();
+      for (let item = 0; item + 3 < fields.length; item += 4) {
+        // A line the target already has decides the match from that file instead.
+        const source = fields[item], pattern = fields[item + 2];
+        const ours = source === rules || (resolve(this.repo.path, source) === file && patterns.includes(pattern));
+        if (ours && !pattern.startsWith('!')) matched.add(fields[item + 3]);
+      }
+      const hidden = untracked.filter(path => matched.has(path));
+      return {
+        hidden: hidden.slice(0, ignorePreviewLimit), hiddenCount: hidden.length,
+        tracked: tracked.filter(path => matched.has(path)),
+        unmatched: paths.filter(path => !matched.has(path)),
+        otherTracked: index.filter(path => matched.has(path) && !tracked.includes(path)).length,
+        existing: patterns.filter(pattern => lines.has(pattern)),
+      };
+    } finally { await rm(folder, { recursive: true, force: true }); }
+  }
+
+  private async ignore(selected: Change[] | undefined, request: IgnoreRequest | undefined, run: (args: string[], options?: RunOptions) => Promise<Buffer>) {
+    if (!selected || !request) throw new Error('Select a file first.');
+    const patterns = checkIgnorePatterns(request.patterns);
+    const preview = await this.ignorePreview(selected, request);
+    const { file } = await this.ignoreFile(selected, request);
+    const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
+    });
+    const next = appendIgnore(text, patterns);
+    if (next !== text) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, next);
+    }
+    if (request.untrack === true && preview.tracked.length) {
+      await run(['rm', '--cached', '--quiet', '--pathspec-from-file=-', '--pathspec-file-nul'],
+        { input: preview.tracked.join('\0') + '\0' });
+    }
+  }
+
   async action(action: Action, progress?: (message: string) => void): Promise<void> {
     const { name, change, value, secondary } = action;
     const run = (args: string[], options?: RunOptions) => this.run(args, { progress, ...options });
-    if (action.changes !== undefined && name !== 'stage' && name !== 'unstage' && name !== 'discard') {
+    if (action.changes !== undefined && name !== 'stage' && name !== 'unstage' && name !== 'discard' && name !== 'ignore') {
       throw new Error('This action applies to one file.');
     }
     switch (name) {
@@ -845,6 +991,7 @@ export class Worktree {
         }
         throw new Error('This action is unavailable for the selected file.');
       }
+      case 'ignore': return this.ignore(action.changes, action.ignore, run);
       case 'commit': await run(['commit', '-m', required(value)]); return;
       case 'amend': await run(['commit', '--amend', ...(value?.trim() ? ['-m', value] : ['--no-edit'])]); return;
       case 'createBranch': {

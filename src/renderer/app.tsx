@@ -14,6 +14,8 @@ import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RepositoryTabs } from './tabs';
+import { Modal } from './modal';
+import { IgnoreDialog } from './ignore';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
 import { compile, conflictSegments, diffSegments, findMatches } from '../search';
@@ -31,7 +33,7 @@ const fileKey = (change: Pick<Change, 'area' | 'path'>) => JSON.stringify([chang
 const message = (error: unknown) => error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : String(error);
 type Mode = 'changes' | 'history';
 type OpenMode = 'open' | 'init' | 'clone';
-type FileAction = 'stage' | 'unstage' | 'discard';
+type FileAction = 'stage' | 'unstage' | 'discard' | 'ignore';
 const isWorktreeFile = (area: Change['area']) => area === 'unstaged' || area === 'untracked';
 interface FileSelection { keys: Set<string>; current?: string; anchor?: string; version: number }
 interface FileMenuPosition { key: string; trigger: HTMLButtonElement; x: number; y: number }
@@ -44,24 +46,6 @@ const choices = (values: string[]) => values.map(value => ({ name: value.replace
 function sameAudioSide(previous: Version, next: Version) {
   if (previous.kind === 'audio' && next.kind === 'audio') return previous.hash === next.hash && previous.mime === next.mime;
   return previous.kind === next.kind && previous.size === next.size;
-}
-
-function Modal({ title, onCancel, children, initialFocus, descriptionId }: {
-  title: string; onCancel: () => void; children: ReactNode;
-  initialFocus?: RefObject<HTMLButtonElement | null>; descriptionId?: string;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (node && !node.open) node.showModal();
-    initialFocus?.current?.focus();
-    return () => { if (node?.open) node.close(); };
-  }, [initialFocus]);
-  return <dialog ref={ref} aria-label={title} aria-describedby={descriptionId}
-    onCancel={event => { event.preventDefault(); onCancel(); }}>
-    <div className="modal-title"><h2>{title}</h2><button className="icon" aria-label="Close dialog" onClick={onCancel}><X size={18} /></button></div>
-    {children}
-  </dialog>;
 }
 
 function ConfirmationModal({ prompt, finish }: { prompt: Confirmation; finish: (approved: boolean) => void }) {
@@ -299,6 +283,7 @@ function FileMenu({ position, area, discardLabel, onClose, onAction }: {
     }}>
     {area === 'staged' ? <button role="menuitem" onClick={() => invoke('unstage')}>Unstage <kbd>Ctrl+T</kbd></button>
       : <button role="menuitem" onClick={() => invoke('stage')}>Stage <kbd>Ctrl+T</kbd></button>}
+    <button role="menuitem" onClick={() => invoke('ignore')}>Ignore…</button>
     {isWorktreeFile(area) && <button role="menuitem" className="danger" onClick={() => invoke('discard')}>
       {discardLabel} <kbd>Ctrl+J</kbd>
     </button>}
@@ -485,6 +470,7 @@ function App() {
   const [showRemotes, setShowRemotes] = useState(false);
   const [tagCommit, setTagCommit] = useState<string>();
   const [showStashes, setShowStashes] = useState(false);
+  const [ignoring, setIgnoring] = useState<Change[]>();
   const [prompts, setPrompts] = useState<Credentials[]>([]);
   const [confirmations, setConfirmations] = useState<Confirmation[]>([]);
   const [summary, setSummary] = useState('');
@@ -721,7 +707,7 @@ function App() {
     return saved;
   }, [readingKey]);
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
-    !busy && !creating && !removal && !form && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
+    !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
   useEffect(() => {
     if (mode === 'history' || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
@@ -1013,7 +999,7 @@ function App() {
         }
       }
       if (!command) return;
-      if (creating || removal || tagCommit) return;
+      if (creating || removal || tagCommit || ignoring) return;
       if (key === 'o') { event.preventDefault(); open('open'); }
       if (key === 'r') { event.preventDefault(); if (repo) void refresh(repo); }
       if (!fileActionsAvailable || event.defaultPrevented || event.repeat || event.altKey || event.shiftKey ||
@@ -1098,6 +1084,7 @@ function App() {
     const id = repo;
     const version = fileSelection.version;
     const files = [...selectedFiles];
+    if (name === 'ignore') { setError(''); setIgnoring(files); return; }
     const current = files.findIndex(item => fileKey(item) === currentKey);
     if (current > 0) files.unshift(...files.splice(current, 1));
     void run({ name, changes: files }, () => {
@@ -1358,6 +1345,8 @@ function App() {
         setShowRemotes(false); ask('Add remote', 'addRemote', [{ label: 'Name', value: 'origin' }, { label: 'URL or local path' }]);
       }}><Plus size={15} /> Add remote</button></div>
     </Modal>}
+    {ignoring && repo && <IgnoreDialog repo={repo} changes={ignoring} busy={busy} error={error}
+      run={run} close={() => setIgnoring(undefined)} />}
     {showStashes && active && <Modal title="Stashes" onCancel={() => setShowStashes(false)}>
       <div className="manage-list">{active.stashes.map(stash => <div key={stash.id}>
         <span><strong>{stash.subject}</strong><small>{stash.id}</small></span>

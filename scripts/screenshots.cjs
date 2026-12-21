@@ -1,4 +1,4 @@
-const { mkdirSync, writeFileSync } = require('node:fs');
+const { mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -169,6 +169,20 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("!!document.querySelector('mark.find-current')", 'matches');
   await capture('hunks');
   await click('[aria-label="Close find"]');
+  mkdirSync(join(repo, 'logs'), { recursive: true });
+  write('logs/north-pass.log', 'Reached the summit hut\n');
+  write('logs/ridge.log', 'Fog on the ridge\n');
+  await select('north-pass.log');
+  await run(`[...document.querySelectorAll('.file-row')].find(b => b.textContent.includes('north-pass.log'))
+    .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 300 }))`);
+  await run("[...document.querySelectorAll('.file-menu button')].find(b => b.textContent === 'Ignore…').click()");
+  await watch("!!document.querySelector('.ignore-dialog .ignore-choice')", 'ignore dialog');
+  await run("[...document.querySelectorAll('.ignore-choice label')].find(l => l.textContent.includes('*.log')).click()");
+  await watch("document.querySelector('.ignore-preview')?.textContent.includes('Hides 2 untracked files')", 'ignore preview');
+  await capture('ignore', 'dialog[open]');
+  await click('.ignore-dialog .modal-actions button');
+  rmSync(join(repo, 'logs'), { recursive: true });
+  await watch("![...document.querySelectorAll('.file-row')].some(b => b.textContent.includes('.log'))", 'logs removed');
   await click('.branch-context');
   await watch("document.querySelectorAll('.tree-choice').length === 2", 'worktrees');
   await capture('worktrees', '.worktrees .popover', true);
