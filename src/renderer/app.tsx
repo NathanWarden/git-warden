@@ -438,7 +438,34 @@ function Welcome({ settings, open, pick, busy }: {
   </main>;
 }
 
+/** Closes open toolbar menus when the pointer or focus moves outside them, or on Escape. */
+function useMenuDismissal() {
+  useEffect(() => {
+    function dismiss(event: Event) {
+      for (const menu of document.querySelectorAll<HTMLDetailsElement>('details.menu[open]')) {
+        if (!menu.contains(event.target as Node)) menu.open = false;
+      }
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      const menu = (event.target as HTMLElement).closest?.<HTMLDetailsElement>('details.menu[open]');
+      if (!menu) return;
+      menu.open = false;
+      menu.querySelector('summary')?.focus();
+    }
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, []);
+}
+
 function App() {
+  useMenuDismissal();
   const [settings, setSettings] = useState(initialSettings);
   const [session, setSession] = useState<TabSession>({ tabs: [], activePath: null });
   const sessionRef = useRef(session);

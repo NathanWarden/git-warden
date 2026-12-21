@@ -562,7 +562,12 @@ async function main() {
   await setControl('.tag-remote', 'secondary');
   await tagState('Not pushed');
   await run(`${editor}.querySelector('.modal-actions button').click()`);
-  await run("document.querySelector('.repo-toolbar details.menu:not(.worktrees) summary').click()");
+  const branchMenu = "document.querySelector('.repo-toolbar details.menu:not(.worktrees)')";
+  await run(`${branchMenu}.querySelector('summary').click()`);
+  await watch(`${branchMenu}.open`, 'branch menu opens');
+  await run("document.querySelector('.sync-actions').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))");
+  await watch(`!${branchMenu}.open`, 'clicking outside closes the branch menu');
+  await run(`${branchMenu}.querySelector('summary').click()`);
   await run(`${tagButton('.repo-toolbar')}.click()`);
   await tagState('Pushed');
   const deleteTag = () => run(`${editor}.querySelector('.danger').click()`);
