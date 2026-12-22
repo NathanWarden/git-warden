@@ -89,6 +89,10 @@ async function measure() {
     const gpu = await app.getGPUInfo('complete');
     const compositing = app.getGPUFeatureStatus().gpu_compositing;
     if (compositing !== 'enabled') console.warn('Hardware compositing unavailable:', compositing);
+    // The first Windows counter enumeration can take several seconds on a cold start.
+    if (child?.pid) {
+      for (let attempt = 0; attempt < 80 && !samples.length && child.exitCode === null; attempt++) await delay(100);
+    }
     stage('home');
     await snapshot('home');
     stage('list');
@@ -139,7 +143,7 @@ async function measure() {
       await delay(Math.max(0, closed + seconds * 1000 - Date.now() - 1100));
       await snapshot('idle' + seconds);
     }
-    const peak = summary(samples, true);
+    const peak = summary(samples.filter(sample => sample.stage !== 'startup'), true);
     if (!samples.length) console.warn('No Windows process counters. Reporting heap and DOM measurements only.');
     console.log('Memory in MiB, OS counters sampled separately from heap');
     console.table(rows);

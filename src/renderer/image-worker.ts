@@ -97,14 +97,28 @@ async function decode(bytes?: Uint8Array) {
   const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: header.mime }), {
     imageOrientation: 'from-image', colorSpaceConversion: 'default',
   });
-  checkSize(bitmap.width, bitmap.height);
   return { bitmap, animated: header.animated };
 }
 
-function pixels(bitmap: ImageBitmap | undefined, width: number, height: number) {
-  const ctx = new OffscreenCanvas(width, height).getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })!;
-  if (bitmap) ctx.drawImage(bitmap, 0, 0);
-  return ctx.getImageData(0, 0, width, height).data;
+// Reuse one software surface for both decodes. Only the source arrays survive the readback.
+function readPair(before?: ImageBitmap, after?: ImageBitmap): PixelPair {
+  const oldSize: [number, number] = [before?.width ?? 0, before?.height ?? 0];
+  const newSize: [number, number] = [after?.width ?? 0, after?.height ?? 0];
+  const width = Math.max(oldSize[0], newSize[0]), height = Math.max(oldSize[1], newSize[1]);
+  checkSize(width, height);
+  const scratch = new OffscreenCanvas(width, height);
+  const context = scratch.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })!;
+  function read(bitmap?: ImageBitmap) {
+    if (!bitmap) return new Uint8ClampedArray(width * height * 4);
+    context.clearRect(0, 0, width, height);
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(0, 0, width, height).data;
+  }
+  try {
+    return { before: read(before), after: read(after), width, height, oldSize, newSize };
+  } finally {
+    scratch.width = scratch.height = 0;
+  }
 }
 
 interface PixelPair {
@@ -248,13 +262,17 @@ function render(pair: PixelPair, request: PreviewRequest, inversion: boolean) {
 }
 
 async function compare({ before: beforeBytes, after: afterBytes }: Input) {
-  const [before, after] = await Promise.all([decode(beforeBytes), decode(afterBytes)]);
-  const oldSize: [number, number] = [before?.bitmap.width ?? 0, before?.bitmap.height ?? 0];
-  const newSize: [number, number] = [after?.bitmap.width ?? 0, after?.bitmap.height ?? 0];
-  const width = Math.max(oldSize[0], newSize[0]), height = Math.max(oldSize[1], newSize[1]);
-  checkSize(width, height);
-  const pair = { before: pixels(before?.bitmap, width, height), after: pixels(after?.bitmap, width, height),
-    width, height, oldSize, newSize };
+  const before = await decode(beforeBytes);
+  let after: Awaited<ReturnType<typeof decode>>;
+  let pair: PixelPair;
+  try {
+    after = await decode(afterBytes);
+    pair = readPair(before?.bitmap, after?.bitmap);
+  } finally {
+    before?.bitmap.close();
+    after?.bitmap.close();
+  }
+  const { width, height, oldSize, newSize } = pair;
   const inverted = hasColorInversion(pair);
   const info: ImageInfo = { width, height, oldSize, newSize, changed: countChanges(pair), inverted,
     animated: [!!before?.animated, !!after?.animated] };

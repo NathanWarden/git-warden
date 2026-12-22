@@ -226,6 +226,25 @@ async function main() {
     assert.deepEqual(result.dims, dimensions, name);
     if (after) assert.equal(result.animated, animated, name);
   }
+  // A one-pixel preview must still flag the single edit in the second source pixel.
+  const reducedMask = await run(`
+    new Promise((resolve, reject) => {
+      const worker = new Worker('./image-worker.js', { type: 'module' });
+      const bytes = base64 => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+      worker.onerror = () => reject(new Error('Preview worker failed'));
+      worker.onmessage = ({ data }) => {
+        if (data.error) { worker.terminate(); reject(new Error(data.error)); return; }
+        if (data.frames) {
+          worker.terminate();
+          resolve([...data.frames[2].data]);
+        } else {
+          worker.postMessage({ mode: 'exact', region: { x: 0, y: 0, width: 1, height: 1, fullWidth: 1, fullHeight: 1 } });
+        }
+      };
+      worker.postMessage({ before: bytes(${JSON.stringify(pixels.png)}), after: bytes(${JSON.stringify(pixels.changed)}) });
+    })
+  `);
+  assert.deepEqual(reducedMask, [252, 192, 83, 255], 'a reduced exact mask preserves a single edited pixel');
   for (const [sample, expected] of [[bad.toString('base64'), /too large/], ['YQ==', /unsupported/]]) {
     const error = await run(`
       new Promise(resolve => {
@@ -372,8 +391,12 @@ async function main() {
     return c.width < 2401 && c.height <= 901 && c.style.left !== '0%' &&
       c.getContext('2d').getImageData(c.width - 1, c.height - 1, 1, 1).data[0] === 255;
   })()`, 'panning reveals the final full-resolution pixel');
+  await run("window.retiredPreview = [...document.querySelectorAll('.image-panels canvas')]; true");
   unlinkSync(join(repo, 'wide.png'));
   await watch("!document.querySelector('.file-row[title=\"wide.png\"]')", 'wide image removed');
+  await watch("window.retiredPreview.length === 2 && window.retiredPreview.every(c => !c.width && !c.height)",
+    'unmounted canvases release their backing surfaces');
+  await run("delete window.retiredPreview");
   const beforeAudio = 'document.querySelector(\'audio[aria-label="Before audio"]\')';
   const afterAudio = 'document.querySelector(\'audio[aria-label="After audio"]\')';
   await selectFile('sound.wav');

@@ -293,6 +293,15 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
     };
   }, [result, mode, scale, zoom]);
 
+  // React clears the refs on unmount. Capture this comparison's surfaces while they are attached.
+  useLayoutEffect(() => {
+    if (!result) return;
+    const surfaces = canvases.current.slice();
+    return () => {
+      for (const canvas of surfaces) if (canvas) canvas.width = canvas.height = 0;
+    };
+  }, [result]);
+
   useEffect(() => { Object.assign(view, { zoom, wipe }); }, [view, zoom, wipe]);
   useEffect(() => {
     if (result) viewports.current.forEach(node => node?.scrollTo(view.left ?? 0, view.top ?? 0));
