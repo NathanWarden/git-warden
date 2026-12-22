@@ -148,11 +148,12 @@ const plural = (count: number, word: string) => `${count.toLocaleString('en-US')
 
 /** Lines Git counts as text in each tracked file of the working tree, so the graph can compare a change with it. */
 export interface Codebase { lines: Map<string, number>; totalLines: number; totalFiles: number }
-const codebases = new Map<string, { at: number; value: Promise<Codebase> }>();
+const codebases = new WeakMap<Worktree, Promise<Codebase>>();
+export function forgetCodebase(tree: Worktree) { codebases.delete(tree); }
 
 export function codebase(tree: Worktree): Promise<Codebase> {
-  const cached = codebases.get(tree.repo.path);
-  if (cached && Date.now() - cached.at < 10_000) return cached.value;
+  const cached = codebases.get(tree);
+  if (cached) return cached;
   const value = tree.run(['grep', '-z', '-I', '-c', '-e', ''], { allowed: [1], limit: 256 * 1024 * 1024 }).then(data => {
     const lines = new Map<string, number>();
     let totalLines = 0;
@@ -166,8 +167,9 @@ export function codebase(tree: Worktree): Promise<Codebase> {
     }
     return { lines, totalLines, totalFiles: lines.size };
   });
-  codebases.set(tree.repo.path, { at: Date.now(), value });
-  value.catch(() => codebases.delete(tree.repo.path));
+  codebases.set(tree, value);
+  const expire = () => { if (codebases.get(tree) === value) codebases.delete(tree); };
+  value.then(() => setTimeout(expire, 10_000).unref(), expire);
   return value;
 }
 
@@ -201,6 +203,16 @@ async function mainBranch(tree: Worktree, branch: string, chosen?: string): Prom
     if (refs.includes(`refs/heads/${candidate}`)) return { name: candidate, ref: `refs/heads/${candidate}` };
   }
   throw new Error('Could not find the main branch to compare with.');
+}
+
+/** The branch badge only needs the two commit IDs used to key a saved graph. */
+export async function branchKey(tree: Worktree, remote: string | undefined, salt: string) {
+  const branch = line(await tree.run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowed: [1] }));
+  if (!branch) return;
+  const main = await mainBranch(tree, branch, remote);
+  const head = line(await tree.run(['rev-parse', '--verify', 'HEAD']));
+  const fork = line(await tree.run(['merge-base', head, main.ref], { allowed: [1] }));
+  if (fork && fork !== head) return hash(1, 'branch', [fork, head], salt);
 }
 
 /** Reads an untracked file to count its lines, or returns undefined when it is binary or too large to read. */

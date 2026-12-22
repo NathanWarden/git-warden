@@ -30,7 +30,7 @@ Switch to the **Blast radius** tab at the bottom of the review pane to see how m
 - Git measures the change and the codebase. **Analyze** asks your coding agent which files depend on the change and how risky it is. The agent only reads the repository, and its progress appears in the agent bar.
 - Graphs are kept in memory and in the `blast-cache` folder inside Git Warden's settings folder. Returning to a change shows its graph without asking the agent again, even after a restart. Editing the code, switching agents or editing the prompt makes a new graph. **Analyze again** asks the agent anyway.
 - A graph takes about 4 KB for a hunk and about 60 KB for a large branch. The cache holds up to 100 MB, which is about 1,700 large branch graphs. Past that, the oldest graphs are dropped first from both memory and disk. The tab shows how much the cache holds. To clear it, quit Git Warden and delete the folder.
-- The dot on the tab takes the color of the branch's latest graph.
+- The dot uses the saved risk for the current branch comparison. Git Warden waits until you open Blast radius to count lines and measure the diff.
 
 ![The Branch level comparing main with upstream/main, with upstream chosen under Compare with](docs/screenshots/generated/blast-remote.png)
 

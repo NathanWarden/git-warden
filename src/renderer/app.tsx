@@ -817,10 +817,10 @@ function App() {
     if (!repo || !branchHead) return;
     let canceled = false;
     const id = repo;
-    void api.blastRadius(id, { level: 'branch', remote: blastRemote }).then(view => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk })); },
+    void api.branchRisk(id, blastRemote).then(risk => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: risk })); },
       () => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: undefined })); });
     return () => { canceled = true; };
-  }, [repo, branchHead, blastRemote]);
+  }, [repo, branchHead, active?.branch, active?.upstream, active?.refsVersion, blastRemote]);
   function openBlast(level: BlastLevel) {
     setBlastLevel(level);
     setBlastOpen(true);

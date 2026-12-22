@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const test = require('node:test');
 const { Git } = require('../dist/git.cjs');
 const { defaultCatalog, runAgentAction } = require('../dist/agent.cjs');
-const { blastCacheLimit, blastResult, codebase, DiskFifoCache, estimateSize, FifoCache, isBlastResult, measure, parseBlastReply } = require('../dist/blast.cjs');
+const { branchKey, forgetCodebase, blastCacheLimit, blastResult, codebase, DiskFifoCache, estimateSize, FifoCache, isBlastResult, measure, parseBlastReply } = require('../dist/blast.cjs');
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -197,4 +197,20 @@ test('the Blast radius action sends the measured change and returns the raw repl
   assert.match(prompt, /- routes\.js \(2 changed lines\)/);
   assert.match(prompt, /\+export const north = 9\.2;/);
   assert.match((await run(undefined)).message, /Start this action from the Blast radius tab/);
+});
+
+test('branch badge finds a saved graph without loading the working tree or patch', async t => {
+  const { tree, work } = await fixture(t);
+  const { measure: graph } = await measure(tree, { level: 'branch' }, 'salt');
+  const previous = codebase(tree);
+  forgetCodebase(tree);
+  assert.notEqual(await codebase(tree), await previous);
+  const run = tree.run.bind(tree);
+  tree.run = (args, options) => {
+    assert.ok(!['status', 'diff', 'grep'].includes(args[0]));
+    return run(args, options);
+  };
+  assert.equal(await branchKey(tree, undefined, 'salt'), graph.key);
+  git(work, 'branch', '-f', 'main', 'HEAD');
+  assert.equal(await branchKey(tree, undefined, 'salt'), undefined);
 });

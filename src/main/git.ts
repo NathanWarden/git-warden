@@ -408,13 +408,13 @@ export class Worktree {
 
   async snapshot(): Promise<Snapshot> {
     const [status, refs, rawRemotes, stashes, operation] = await Promise.all([
-      this.status(), this.run(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']),
+      this.status(), this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', 'refs/heads', 'refs/remotes', 'refs/tags']),
       this.remotes(), this.run(['stash', 'list', '--format=%gd%x00%gs%x00']), this.operation(),
     ]);
-    const refNames = line(refs).split('\n').filter(ref => ref && !(ref.startsWith('refs/remotes/') && ref.endsWith('/HEAD')));
+    const refNames = line(refs).split('\n').map(row => row.split('\0')[0]).filter(ref => ref && !(ref.startsWith('refs/remotes/') && ref.endsWith('/HEAD')));
     const fields = nul(stashes).map((field, index) => index % 2 === 0 ? field.trim() : field);
     return {
-      repo: this.repo, ...status, operation,
+      repo: this.repo, ...status, operation, refsVersion: createHash('sha256').update(refs).digest('hex'),
       branches: refNames.filter(ref => ref.startsWith('refs/heads/')).map(ref => ref.slice(11)), refs: refNames,
       remotes: rawRemotes.map(remote => ({ ...remote, fetch: redact(remote.fetch), push: redact(remote.push) })),
       pushTarget: await this.destination(status.branch, rawRemotes),

@@ -14,7 +14,7 @@ export interface Remote { name: string; fetch: string; push: string }
 export interface Operation { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; canSkip: boolean }
 export interface Snapshot {
   repo: Repository; branch: string; head?: string; upstream?: string; ahead: number; behind: number;
-  changes: Change[]; branches: string[]; refs: string[]; remotes: Remote[];
+  refsVersion: string; changes: Change[]; branches: string[]; refs: string[]; remotes: Remote[];
   pushTarget?: { remote: string; ref: string }; stashes: { id: string; subject: string }[];
   operation?: Operation;
 }
@@ -296,6 +296,7 @@ export interface Warden {
   undoAgentAction(repo: string): Promise<boolean>;
   onAgentEvent(callback: (event: AgentEvent) => void): () => void;
   /** Measures a change with Git and returns the cached agent estimate for it, if there is one. */
+  branchRisk(repo: string, remote?: string): Promise<number | undefined>;
   blastRadius(repo: string, target: BlastTarget): Promise<BlastView>;
   /** Asks the agent for a new estimate and caches it. */
   analyzeBlastRadius(repo: string, target: BlastTarget): Promise<BlastRun>;

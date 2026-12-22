@@ -48,6 +48,7 @@ const api: Warden = {
   cancelAgentAction: id => ipcRenderer.invoke('cancelAgentAction', id),
   undoAgentAction: id => ipcRenderer.invoke('undoAgentAction', id),
   onAgentEvent: callback => subscribe('agentEvent', callback),
+  branchRisk: (...args) => ipcRenderer.invoke('branchRisk', ...args),
   blastRadius: (...args) => ipcRenderer.invoke('blastRadius', ...args),
   analyzeBlastRadius: (...args) => ipcRenderer.invoke('analyzeBlastRadius', ...args),
 };

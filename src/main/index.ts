@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import { agentInputs } from '../shared';
 import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
-import { blastCacheLimit, blastResult, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
+import { blastCacheLimit, blastResult, branchKey, forgetCodebase, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
 import type { Action, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
@@ -271,7 +271,8 @@ async function restoreRepository(path: string, owner: BrowserWindow) {
 }
 
 function closeRepository(id: string) {
-  repos.get(id)?.stop();
+  const entry = repos.get(id);
+  if (entry) { entry.stop(); forgetCodebase(entry.tree); }
   repos.delete(id);
 }
 
@@ -577,6 +578,11 @@ function installRoutes() {
   route('runAgentAction', (id: string, name: string, inputs?: unknown) => startAgentAction(id, name, inputs));
   route('cancelAgentAction', (id: string) => { agentRuns.get(id)?.controller.abort(); });
   route('undoAgentAction', undoAgentAction);
+  route('branchRisk', async (id: string, remote?: string) => {
+    const tree = lookup(id);
+    const key = await branchKey(tree, remote, (await blastSetup()).salt);
+    return key ? (await blastCache().get(key))?.risk : undefined;
+  });
   route('blastRadius', blastRadius);
   route('analyzeBlastRadius', analyzeBlastRadius);
   route('action', async (id: string, action: Action) => {
