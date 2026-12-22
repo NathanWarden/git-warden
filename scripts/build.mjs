@@ -23,6 +23,7 @@ await Promise.all([
     entryPoints: { app: 'src/renderer/app.tsx', 'image-worker': 'src/renderer/image-worker.ts' },
     bundle: true,
     format: 'esm',
+    minify: process.argv.includes('--production'),
     target: 'es2022',
     jsx: 'automatic',
     outdir: 'dist',

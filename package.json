@@ -10,8 +10,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron-forge start",
-    "package": "npm run build && electron-forge package",
-    "make": "npm run build && electron-forge make",
+    "package": "npm run build -- --production && electron-forge package",
+    "make": "npm run build -- --production && electron-forge make",
     "check": "tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.cjs",
     "smoke": "npm run build && node scripts/run-smoke.cjs",
