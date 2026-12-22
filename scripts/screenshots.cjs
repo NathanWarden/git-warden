@@ -129,7 +129,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   git('add', 'north-pass.png');
   write('arrival.wav', wav(6));
   write('src/routes.js', route.replace('8.4', '9.2').replace('610', '675').replace("'ridge'", "'ridge', 'summit'"));
-  // A stand-in for the agent CLI, run by Electron as Node, keeps the captures reproducible.
+  // Use the runner's Node executable so agent detection finds the stand-in on Windows.
   const agentScript = join(root, 'agent.cjs');
   writeFileSync(agentScript, `
     const { readFileSync, writeFileSync } = require('node:fs');
@@ -145,9 +145,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
       console.log('guide.md: kept the lake start from main and the ridge climb from this branch.');
     }
   `);
-  const agentCommand = process.platform === 'win32'
-    ? `set "ELECTRON_RUN_AS_NODE=1" && "${process.execPath}" "${agentScript}"`
-    : `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(process.execPath)} ${JSON.stringify(agentScript)}`;
+  const agentCommand = `"${process.env.WARDEN_SMOKE_NODE}" "${agentScript}"`;
   writeFileSync(join(root, 'profile', 'agent-actions.json'), JSON.stringify({
     agents: { claude: { name: 'Claude Code', edit: agentCommand, read: agentCommand } },
     actions: require('../dist/agent.cjs').defaultCatalog.actions,

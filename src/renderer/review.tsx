@@ -3,7 +3,8 @@ import type { ReactNode } from 'react';
 import { ChevronsLeftRight, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
-import type { PixelDiffMode } from './image-worker';
+import type { ImageInfo, PixelDiffMode, PreviewReply, PreviewRequest } from './image-worker';
+import { previewRegion } from './image-geometry';
 import { Marked, useActiveRow } from './find';
 import { Windowed } from './windowed';
 import { conflictId, headerId, hunkRows, rowId } from '../search';
@@ -195,122 +196,124 @@ export function ImageModeProvider({ children }: { children: React.ReactNode }) {
   return <ImageMode.Provider value={[mode, changeMode]}>{children}</ImageMode.Provider>;
 }
 
-interface ImageRender { mode: PixelDiffMode; inverted: boolean }
-interface ImageResult extends ImageRender {
-  frames: [ImageBitmap | undefined, ImageBitmap | undefined, ImageBitmap];
-  width: number; height: number; oldSize: [number, number]; newSize: [number, number];
-  changed: number; animated: [boolean, boolean];
-}
-
 export interface ImageView { zoom?: number; wipe: number; left?: number; top?: number }
 
 function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
-  const [result, setResult] = useState<ImageResult>();
+  const [result, setResult] = useState<ImageInfo>();
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(view.zoom);
   const [fit, setFit] = useState(1);
   const [mode, changeMode] = useContext(ImageMode)!;
   const [wipe, setWipe] = useState(view.wipe);
-  const [rendered, setRendered] = useState<ImageRender>();
-  const selectedMode = useRef<ImageDiffMode>(mode);
-  const drawnMode = useRef<ImageDiffMode>(undefined);
-  const workerRef = useRef<Worker>(null);
+  const [rendered, setRendered] = useState<PreviewRequest>();
+  const scale = Math.max(0.001, zoom ?? fit);
   const canvases = useRef<(HTMLCanvasElement | null)[]>([]);
   const viewports = useRef<(HTMLDivElement | null)[]>([]);
+  const request = useRef<(value: PreviewRequest) => void>(() => {});
   const drag = useRef<{ x: number; y: number; left: number; top: number } | undefined>(undefined);
+
   useEffect(() => {
     const worker = new Worker(new URL('./image-worker.js', import.meta.url), { type: 'module' });
-    workerRef.current = worker;
-    let loaded: ImageResult | undefined;
     setResult(undefined);
     setRendered(undefined);
     setError('');
-
-    worker.onmessage = ({ data }: MessageEvent<ImageResult | (ImageRender & { bitmap: ImageBitmap }) | { error: string }>) => {
+    let busy = false;
+    let queued: PreviewRequest | undefined;
+    let previous = '';
+    // Keep just the newest pending view during a drag or a burst of resize events.
+    function send(value: PreviewRequest) {
+      busy = true;
+      worker.postMessage(value);
+    }
+    request.current = value => {
+      const key = JSON.stringify(value);
+      if (previous === key) return;
+      previous = key;
+      if (busy) queued = value;
+      else send(value);
+    };
+    worker.onmessage = ({ data }: MessageEvent<ImageInfo | PreviewReply | { error: string }>) => {
       if ('error' in data) {
         setError(data.error);
         worker.terminate();
-      } else if ('bitmap' in data) {
-        if (data.mode === selectedMode.current) {
-          const canvas = canvases.current[2];
-          const context = canvas?.getContext('2d');
-          if (canvas && context) {
-            context.clearRect(0, 0, canvas.width, canvas.height);
-            context.drawImage(data.bitmap, 0, 0);
-            drawnMode.current = data.mode;
-            setRendered({ mode: data.mode, inverted: data.inverted });
-          }
-        }
-        data.bitmap.close();
-      } else {
-        loaded = data;
-        setResult(data);
-      }
+      } else if ('frames' in data) {
+        const { region, mode } = data;
+        const { x, y, width, height, fullWidth, fullHeight } = region;
+        canvases.current.forEach((canvas, index) => {
+          if (!canvas) return;
+          if (canvas.width !== width) canvas.width = width;
+          if (canvas.height !== height) canvas.height = height;
+          Object.assign(canvas.style, { left: x / fullWidth * 100 + '%', top: y / fullHeight * 100 + '%',
+            width: width / fullWidth * 100 + '%', height: height / fullHeight * 100 + '%' });
+          const frame = data.frames[index];
+          if (frame) canvas.getContext('2d')!.putImageData(frame, 0, 0);
+        });
+        setRendered({ region, mode });
+        busy = false;
+        if (queued) { send(queued); queued = undefined; }
+      } else setResult(data);
     };
     worker.onerror = () => setError('The image preview could not be generated.');
-    worker.postMessage({ before: diff.before.bytes, after: diff.after.bytes,
-      mode: selectedMode.current === 'wipe' ? 'exact' : selectedMode.current });
+    worker.postMessage({ before: diff.before.bytes, after: diff.after.bytes });
     return () => {
-      workerRef.current = null;
+      request.current = () => {};
       worker.terminate();
-      loaded?.frames.forEach(bitmap => bitmap?.close());
     };
   }, [diff]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!result) return;
-    result.frames.forEach((bitmap, index) => {
-      const context = canvases.current[index]?.getContext('2d');
-      if (bitmap && context) context.drawImage(bitmap, 0, 0);
-      bitmap?.close();
-    });
-    drawnMode.current = result.mode;
-    setRendered({ mode: result.mode, inverted: result.inverted });
     const node = viewports.current.find(Boolean);
     if (!node) return;
-    // Allow half a wipe handle on each side, plus 2px for grid rounding.
     const handleWidth = parseFloat(getComputedStyle(node).getPropertyValue('--wipe-handle-size'));
-    const observer = new ResizeObserver(() => setFit(Math.min(1, (node.clientWidth - handleWidth - 2) / result.width,
-      (node.clientHeight - 16) / result.height)));
+    function update() {
+      if (!node || !result || !node.clientWidth || !node.clientHeight) return;
+      const next = Math.max(0.001, Math.min(1, (node.clientWidth - handleWidth - 2) / result.width,
+        (node.clientHeight - 16) / result.height));
+      setFit(next);
+      if (zoom === undefined && next !== scale) return;
+      const region = previewRegion(result.width, result.height, scale, devicePixelRatio,
+        node.scrollLeft, node.scrollTop, node.clientWidth, node.clientHeight);
+      request.current({ region, mode });
+    }
+    let media: MediaQueryList;
+    function densityChanged() {
+      media = matchMedia('(resolution: ' + devicePixelRatio + 'dppx)');
+      media.addEventListener('change', densityChanged, { once: true });
+      update();
+    }
+    densityChanged();
+    const observer = new ResizeObserver(update);
     observer.observe(node);
-    return () => observer.disconnect();
-  }, [result]);
+    node.addEventListener('scroll', update);
+    return () => {
+      observer.disconnect();
+      media.removeEventListener('change', densityChanged);
+      node.removeEventListener('scroll', update);
+    };
+  }, [result, mode, scale, zoom]);
 
-  useEffect(() => {
-    Object.assign(view, { zoom, wipe });
-  }, [view, zoom, wipe]);
+  useEffect(() => { Object.assign(view, { zoom, wipe }); }, [view, zoom, wipe]);
   useEffect(() => {
     if (result) viewports.current.forEach(node => node?.scrollTo(view.left ?? 0, view.top ?? 0));
   }, [result, view]);
 
   useLayoutEffect(() => {
-    selectedMode.current = mode;
-    if (mode === 'wipe') setRendered(undefined);
-  }, [mode]);
-
-  useEffect(() => {
-    if (result && mode !== 'wipe' && mode !== drawnMode.current) workerRef.current?.postMessage({ render: mode });
-  }, [mode, result]);
-
-  useEffect(() => {
-    if (mode !== 'wipe' || !result) return;
-    const context = canvases.current[2]?.getContext('2d');
+    if (mode !== 'wipe' || !rendered || rendered.mode !== 'wipe') return;
+    const [before, after, output] = canvases.current;
+    const context = output?.getContext('2d');
     if (!context) return;
-    const [before, after] = canvases.current;
-    const split = Math.round(result.width * wipe / 100);
-    const leftWidth = Math.min(before?.width ?? 0, split);
-    const rightWidth = (after?.width ?? 0) - split;
-    context.clearRect(0, 0, result.width, result.height);
-    if (before && leftWidth > 0) context.drawImage(before, 0, 0, leftWidth, before.height, 0, 0, leftWidth, before.height);
-    if (after && rightWidth > 0) context.drawImage(after, split, 0, rightWidth, after.height, split, 0, rightWidth, after.height);
-    drawnMode.current = 'wipe';
-  }, [mode, result, wipe]);
+    const { width, height, x, fullWidth } = rendered.region;
+    const split = Math.min(width, Math.max(0, Math.round(fullWidth * wipe / 100) - x));
+    context.clearRect(0, 0, width, height);
+    if (before && split) context.drawImage(before, 0, 0, split, height, 0, 0, split, height);
+    if (after && split < width) context.drawImage(after, split, 0, width - split, height, split, 0, width - split, height);
+  }, [mode, rendered, wipe]);
 
   if (error) return <Empty title="Image preview unavailable" detail={error + ' ' + fileDetails(diff)} />;
   if (!result) return <Empty title="Comparing images…" />;
-  const scale = Math.max(0.001, zoom ?? fit);
   const dimensions = [result.oldSize, result.newSize, [result.width, result.height]];
-  const pending = mode !== 'wipe' && rendered?.mode !== mode;
+  const pending = rendered?.mode !== mode;
   return <div className="image-review">
     <div className="image-tools">
       <span>{result.changed ? result.changed.toLocaleString() + ' changed pixels' : 'No visual change'}</span>
@@ -330,10 +333,10 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
       </div>
     </div>
     <div className="image-panels">{['Before', 'After', 'Diff'].map((title, index) => <section key={title}>
-      <header><strong>{title}</strong>{result.frames[index] && <span>
+      <header><strong>{title}</strong>{dimensions[index][0] > 0 && <span>
         {dimensions[index].join(' × ') + (result.animated[index] ? ' · first frame' : '')}
       </span>}</header>
-      {result.frames[index] ? <div ref={node => { viewports.current[index] = node; }} className="image-viewport" tabIndex={0}
+      {dimensions[index][0] > 0 ? <div ref={node => { viewports.current[index] = node; }} className="image-viewport" tabIndex={0}
         aria-label={title + ' image viewport'} onScroll={event => {
           const { scrollLeft, scrollTop } = event.currentTarget;
           view.left = scrollLeft;
@@ -353,11 +356,11 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
           if (start) event.currentTarget.scrollTo(start.left + start.x - event.clientX, start.top + start.y - event.clientY);
         }} onPointerUp={() => { drag.current = undefined; }} onPointerCancel={() => { drag.current = undefined; }}>
         <div className="image-stage">
-          <div className="image-frame">
-            <canvas ref={node => { canvases.current[index] = node; }} width={result.width} height={result.height}
-              style={{ width: result.width * scale, height: result.height * scale,
-                visibility: index === 2 && pending ? 'hidden' : undefined }} aria-label={title + ' image'} />
-            {index === 2 && mode === 'wipe' && <>
+          <div className="image-frame" style={{ width: result.width * scale, height: result.height * scale }}>
+            <canvas ref={node => { canvases.current[index] = node; }}
+              style={{ position: 'absolute', visibility: !rendered || (index === 2 && pending) ? 'hidden' : undefined }}
+              aria-label={title + ' image'} />
+            {index === 2 && mode === 'wipe' && !pending && <>
               <input className="image-wipe-control" type="range" min={0} max={100} value={wipe}
                 aria-label="Before and after wipe" aria-valuetext={`${wipe}% before, ${100 - wipe}% after`}
                 onChange={event => setWipe(event.target.valueAsNumber)} />
@@ -372,9 +375,9 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
     {mode !== 'wipe' && <div className="image-legend" role="status">
       <span className="legend-added">Added area</span><span className="legend-removed">Removed area</span>
       {pending ? <span>Updating diff…</span> : mode === 'magnitude' ? <span>Brighter pixels changed more</span> :
-        <><span className="legend-modified">{rendered?.inverted ? 'Remaining change' : 'Modified pixel'}</span>
-          {mode === 'inversion' && result.frames[0] && result.frames[1] &&
-            <span>{rendered?.inverted ? 'Color inversion compensated' : 'No color inversion detected. Showing exact changes.'}</span>}</>}
+        <><span className="legend-modified">{mode === 'inversion' && result.inverted ? 'Remaining change' : 'Modified pixel'}</span>
+          {mode === 'inversion' && result.oldSize[0] > 0 && result.newSize[0] > 0 &&
+            <span>{mode === 'inversion' && result.inverted ? 'Color inversion compensated' : 'No color inversion detected. Showing exact changes.'}</span>}</>}
     </div>}
   </div>;
 }

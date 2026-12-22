@@ -10,7 +10,7 @@ The trail badge below switched from light to dark. An exact comparison marks eve
 
 ![The two North Pass badges and a diff highlighting the new trees in yellow](docs/screenshots/generated/images.png)
 
-- Zoom or scroll the synchronized **Before**, **After** and **Diff** panels in Changes or History.
+- Zoom or scroll the synchronized **Before**, **After** and **Diff** panels in Changes or History. Git Warden counts changes at full resolution and draws the visible area at your display scale. Choose **Actual size** to inspect individual pixels.
 - Choose **Exact pixel mask** to see every changed pixel or **Change magnitude** to see how much each pixel changed. **Inversion-adjusted** uses the exact mask when it detects no inversion.
 
 Image comparisons start in **Before / after wipe**. Drag the divider to compare the same area. Git Warden remembers your last **Diff mode** across Changes and History, even after a restart.

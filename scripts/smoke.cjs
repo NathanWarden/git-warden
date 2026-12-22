@@ -216,7 +216,6 @@ async function main() {
         worker.onmessage = ({data}) => {
           worker.terminate();
           resolve({ error: data.error, changed: data.changed, dims: data.newSize, animated: data.animated?.[1] });
-          data.frames?.forEach(frame => frame?.close());
         };
         const bytes = base64 => base64 ? Uint8Array.from(atob(base64), char => char.charCodeAt(0)) : undefined;
         worker.postMessage({ before: bytes(` + JSON.stringify(before) + String.raw`), after: bytes(` + JSON.stringify(after) + String.raw`) });
@@ -350,6 +349,31 @@ async function main() {
       [presentSide + ' image', 'Diff image']);
   }
   const selectFile = file => run(`[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes(${JSON.stringify(file)})).click()`);
+  const wide = await run(`(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2401;
+    canvas.height = 901;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ff0000';
+    context.fillRect(2400, 900, 1, 1);
+    return canvas.toDataURL().split(',')[1];
+  })()`);
+  writeFileSync(join(repo, 'wide.png'), Buffer.from(wide, 'base64'));
+  await watch("!!document.querySelector('.file-row[title=\"wide.png\"]')", 'wide image listed');
+  await selectFile('wide.png');
+  const wideCanvas = "document.querySelector('canvas[aria-label=\"After image\"]')";
+  await watch(`${wideCanvas}?.width > 0 && ${wideCanvas}.width < 2401 && !${wideCanvas}.style.visibility &&
+    document.querySelector('.image-tools')?.textContent.includes((2401 * 901).toLocaleString() + ' changed pixels')`, 'fit backing dimensions and full count');
+  await run("document.querySelector('button[title=\"Actual size\"]').click()");
+  await watch(`${wideCanvas}.closest('.image-frame').clientWidth === 2401`, 'full size frame');
+  await run(`${wideCanvas}.closest('.image-viewport').scrollTo(99999, 99999)`);
+  await watch(`(() => {
+    const c = ${wideCanvas};
+    return c.width < 2401 && c.height <= 901 && c.style.left !== '0%' &&
+      c.getContext('2d').getImageData(c.width - 1, c.height - 1, 1, 1).data[0] === 255;
+  })()`, 'panning reveals the final full-resolution pixel');
+  unlinkSync(join(repo, 'wide.png'));
+  await watch("!document.querySelector('.file-row[title=\"wide.png\"]')", 'wide image removed');
   const beforeAudio = 'document.querySelector(\'audio[aria-label="Before audio"]\')';
   const afterAudio = 'document.querySelector(\'audio[aria-label="After audio"]\')';
   await selectFile('sound.wav');

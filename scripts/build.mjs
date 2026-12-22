@@ -12,6 +12,7 @@ await Promise.all([
       blast: 'src/main/blast.ts',
       search: 'src/search.ts',
       refresh: 'src/renderer/refresh.ts',
+      'image-geometry': 'src/renderer/image-geometry.ts',
     },
     bundle: true,
     platform: 'node',

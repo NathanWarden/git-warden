@@ -1,6 +1,13 @@
+import type { PreviewRegion } from './image-geometry';
 interface ImageHeader { width: number; height: number; mime: string; animated: boolean }
 export type PixelDiffMode = 'inversion' | 'exact' | 'magnitude';
-interface Input { before?: Uint8Array; after?: Uint8Array; mode?: PixelDiffMode }
+interface Input { before?: Uint8Array; after?: Uint8Array }
+export interface ImageInfo {
+  width: number; height: number; changed: number; inverted: boolean;
+  oldSize: [number, number]; newSize: [number, number]; animated: [boolean, boolean];
+}
+export interface PreviewRequest { region: PreviewRegion; mode: PixelDiffMode | 'wipe' }
+export interface PreviewReply extends PreviewRequest { frames: (ImageData | undefined)[] }
 
 const pixelLimit = 16_000_000;
 const axisLimit = 16_384;
@@ -126,57 +133,121 @@ function hasColorInversion({ before, after }: PixelPair) {
   return inverted > comparable / 2;
 }
 
-function render(pair: PixelPair, mode: PixelDiffMode) {
+function different(before: Uint8ClampedArray, after: Uint8ClampedArray, index: number) {
+  const a = before[index + 3], b = after[index + 3];
+  return a !== b || (a !== 0 && (before[index] !== after[index] ||
+    before[index + 1] !== after[index + 1] || before[index + 2] !== after[index + 2]));
+}
+
+function countChanges(pair: PixelPair) {
   const { before, after, width, height, oldSize, newSize } = pair;
-  const inverted = mode === 'inversion' && hasColorInversion(pair);
-  const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext('2d')!;
-  // Reuse at most one MiB of output pixels regardless of the image height.
-  const rows = Math.min(height, Math.floor(262144 / width));
-  const stripe = new ImageData(width, rows);
-  const data = stripe.data;
   let changed = 0;
-  for (let row = 0; row < height; row++) {
-    for (let column = 0; column < width; column++) {
-      const index = 4 * (row * width + column);
-      const out = index % data.length;
-      const existsBefore = column < oldSize[0] && row < oldSize[1];
-      const existsAfter = column < newSize[0] && row < newSize[1];
-      const a = before[index + 3], b = after[index + 3];
-      const different = a !== b || (a !== 0 && (
-        before[index] * a !== after[index] * b ||
-        before[index + 1] * a !== after[index + 1] * b ||
-        before[index + 2] * a !== after[index + 2] * b
-      ));
-      if (existsBefore !== existsAfter || different) changed++;
-      if (existsBefore !== existsAfter) {
-        const color = existsAfter ? [58, 218, 163] : [255, 116, 135];
-        data[out] = color[0];
-        data[out + 1] = color[1];
-        data[out + 2] = color[2];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if ((x < oldSize[0] && y < oldSize[1]) !== (x < newSize[0] && y < newSize[1]) ||
+          different(before, after, 4 * (y * width + x))) changed++;
+    }
+  }
+  return changed;
+}
+
+// Average premultiplied colors in each preview cell, preserving transparent padding on resized images.
+function sourceFrame(source: Uint8ClampedArray, stride: number, region: PreviewRegion, height: number) {
+  const frame = new ImageData(region.width, region.height);
+  const data = frame.data;
+  const fullSize = stride === region.fullWidth && height === region.fullHeight;
+  for (let row = 0; row < region.height; row++) {
+    const y = region.y + row;
+    if (fullSize) {
+      const start = 4 * (stride * y + region.x);
+      data.set(source.subarray(start, start + region.width * 4), row * region.width * 4);
+      continue;
+    }
+    const top = Math.floor(y * height / region.fullHeight), bottom = Math.floor((y + 1) * height / region.fullHeight);
+    for (let column = 0; column < region.width; column++) {
+      const x = region.x + column;
+      const left = Math.floor(x * stride / region.fullWidth), right = Math.floor((x + 1) * stride / region.fullWidth);
+      let red = 0, green = 0, blue = 0, alpha = 0;
+      for (let j = top; j < bottom; j++) {
+        for (let i = 4 * (j * stride + left), end = i + 4 * (right - left); i < end; i += 4) {
+          const a = source[i + 3];
+          red += source[i] * a;
+          green += source[i + 1] * a;
+          blue += source[i + 2] * a;
+          alpha += a;
+        }
+      }
+      if (!alpha) continue;
+      const out = 4 * (row * region.width + column);
+      data[out] = red / alpha;
+      data[out + 1] = green / alpha;
+      data[out + 2] = blue / alpha;
+      data[out + 3] = alpha / ((right - left) * (bottom - top));
+    }
+  }
+  return frame;
+}
+
+// Keep the strongest difference in a cell so isolated edits remain visible at fit scale.
+function differenceFrame(pair: PixelPair, request: PreviewRequest, inverted: boolean, base: ImageData | undefined) {
+  const { before, after, width, height, oldSize, newSize } = pair;
+  const { region, mode } = request;
+  const frame = new ImageData(region.width, region.height);
+  const data = frame.data;
+  for (let row = 0; row < region.height; row++) {
+    const y = row + region.y;
+    const top = Math.floor(y * height / region.fullHeight), bottom = Math.floor((y + 1) * height / region.fullHeight);
+    for (let column = 0; column < region.width; column++) {
+      const x = column + region.x;
+      const left = Math.floor(x * width / region.fullWidth), right = Math.floor((x + 1) * width / region.fullWidth);
+      const out = 4 * (row * region.width + column);
+      let strength = 0, area = 0, alpha = 0;
+      for (let j = top; j < bottom; j++) {
+        for (let i = left; i < right; i++) {
+          const inOld = i < oldSize[0] && j < oldSize[1];
+          const inNew = i < newSize[0] && j < newSize[1];
+          if (inOld !== inNew) { area = inNew ? 1 : -1; continue; }
+          const index = 4 * (j * width + i);
+          if (mode === 'magnitude') {
+            strength = Math.max(strength, rgbDistance(before, after, index, false));
+            alpha = Math.max(alpha, before[index + 3], after[index + 3]);
+          } else if (inverted) {
+            strength = Math.max(strength, Math.min(1, (rgbDistance(before, after, index, true) - 18) / 62));
+          } else if (different(before, after, index)) strength = 1;
+        }
+      }
+      if (area) {
+        data[out] = area > 0 ? 58 : 255;
+        data[out + 1] = area > 0 ? 218 : 116;
+        data[out + 2] = area > 0 ? 163 : 135;
         data[out + 3] = 255;
       } else if (mode === 'magnitude') {
-        data[out] = data[out + 1] = data[out + 2] = rgbDistance(before, after, index, false);
-        data[out + 3] = Math.max(a, b);
-      } else {
-        const base = inverted ? before : after;
-        const gray = 0.2126 * base[index] + 0.7152 * base[index + 1] + 0.0722 * base[index + 2];
-        const strength = inverted ? Math.min(1, Math.max(0, (rgbDistance(before, after, index, true) - 18) / 62))
-          : Number(different);
+        data[out] = data[out + 1] = data[out + 2] = strength;
+        data[out + 3] = alpha;
+      } else if (base) {
+        const colors = base.data;
+        const gray = 0.2126 * colors[out] + 0.7152 * colors[out + 1] + 0.0722 * colors[out + 2];
         data[out] = gray + (252 - gray) * strength;
         data[out + 1] = gray + (192 - gray) * strength;
         data[out + 2] = gray + (83 - gray) * strength;
-        data[out + 3] = Math.max(a, b) * 0.55 * (1 - strength) + 255 * strength;
+        data[out + 3] = colors[out + 3] * 0.55 * (1 - strength) + 255 * strength;
       }
     }
-    if ((row + 1) % rows === 0 || row + 1 === height) {
-      context.putImageData(stripe, 0, row - row % rows);
-    }
   }
-  return { bitmap: canvas.transferToImageBitmap(), changed, inverted, mode };
+  return frame;
 }
 
-async function compare({ before: beforeBytes, after: afterBytes, mode = 'exact' }: Input) {
+function render(pair: PixelPair, request: PreviewRequest, inversion: boolean) {
+  const { region, mode } = request;
+  const inverted = mode === 'inversion' && inversion;
+  const before = pair.oldSize[0] ? sourceFrame(pair.before, pair.width, region, pair.height) : undefined;
+  const after = pair.newSize[0] ? sourceFrame(pair.after, pair.width, region, pair.height) : undefined;
+  const diff = mode === 'wipe' ? undefined : differenceFrame(pair, request, inverted, inverted ? before : after);
+  const frames = [before, after, diff];
+  self.postMessage({ ...request, frames }, { transfer: frames.flatMap(frame => frame ? [frame.data.buffer] : []) });
+}
+
+async function compare({ before: beforeBytes, after: afterBytes }: Input) {
   const [before, after] = await Promise.all([decode(beforeBytes), decode(afterBytes)]);
   const oldSize: [number, number] = [before?.bitmap.width ?? 0, before?.bitmap.height ?? 0];
   const newSize: [number, number] = [after?.bitmap.width ?? 0, after?.bitmap.height ?? 0];
@@ -184,28 +255,22 @@ async function compare({ before: beforeBytes, after: afterBytes, mode = 'exact' 
   checkSize(width, height);
   const pair = { before: pixels(before?.bitmap, width, height), after: pixels(after?.bitmap, width, height),
     width, height, oldSize, newSize };
-  const { bitmap, changed, inverted } = render(pair, mode);
-  const frames = [before?.bitmap, after?.bitmap, bitmap];
-  self.postMessage({ frames, width, height, oldSize, newSize, changed, inverted, mode,
-    animated: [before?.animated, after?.animated] }, { transfer: frames.filter(frame => frame !== undefined) });
-  return pair;
+  const inverted = hasColorInversion(pair);
+  const info: ImageInfo = { width, height, oldSize, newSize, changed: countChanges(pair), inverted,
+    animated: [!!before?.animated, !!after?.animated] };
+  self.postMessage(info);
+  return { pair, inverted };
 }
 
-if (typeof self !== 'undefined') {
-  let pair: PixelPair | undefined;
-  self.onmessage = async ({ data }: MessageEvent<Input | { render: PixelDiffMode }>) => {
-    try {
-      if ('render' in data) {
-        if (!pair) return;
-        const { bitmap, mode, inverted } = render(pair, data.render);
-        self.postMessage({ bitmap, mode, inverted }, { transfer: [bitmap] });
-      } else {
-        pair = await compare(data);
-      }
-    } catch (error) {
-      self.postMessage({
-        error: error instanceof RangeError ? 'The image header is incomplete or corrupt.' : (error as Error).message,
-      });
-    }
-  };
-}
+let source: Awaited<ReturnType<typeof compare>> | undefined;
+self.onmessage = async ({ data }: MessageEvent<Input | PreviewRequest>) => {
+  try {
+    if ('region' in data) {
+      if (source) render(source.pair, data, source.inverted);
+    } else source = await compare(data);
+  } catch (error) {
+    self.postMessage({
+      error: error instanceof RangeError ? 'The image header is incomplete or corrupt.' : (error as Error).message,
+    });
+  }
+};
