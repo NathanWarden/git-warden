@@ -121,14 +121,19 @@ export function parseStatus(data: Buffer) {
   return result;
 }
 
-function parseChanges(data: Buffer): Change[] {
+type BlobPair = { before: string; after: string; oldMode: string; mode: string };
+interface ReviewIndex { comparison: Comparison; entries: Map<string, BlobPair> }
+
+function parseChanges(data: Buffer, entries: Map<string, BlobPair>): Change[] {
   const fields = nul(data);
   const changes: Change[] = [];
   for (let index = 0; index < fields.length;) {
-    const status = fields[index++];
+    const [oldMode, mode, before, after, status] = fields[index++].slice(1).split(' ');
     const first = fields[index++];
     const renamed = /^[RC]/.test(status);
-    changes.push({ status, path: renamed ? fields[index++] : first, oldPath: renamed ? first : undefined, area: 'history' });
+    const path = renamed ? fields[index++] : first;
+    entries.set(JSON.stringify([first, path]), { oldMode, mode, before, after });
+    changes.push({ status, path, oldPath: renamed ? first : undefined, area: 'history' });
   }
   return changes;
 }
@@ -256,6 +261,8 @@ function exactChange(a: Change, b: Change): boolean {
 export { checkPath, patchArgs };
 
 export class Worktree {
+  private reviewIndex?: ReviewIndex;
+
   constructor(readonly git: Git, readonly repo: Repository, readonly gitPath: string, readonly common: string) {}
 
   run(args: string[], options?: RunOptions) {
@@ -393,23 +400,53 @@ export class Worktree {
     return remote === upstreamRemote && merge?.startsWith('refs/heads/') ? merge : 'refs/heads/' + branch;
   }
 
-  private async destination(branch: string, remotes: Remote[]): Promise<Snapshot['pushTarget']> {
+  private async destinations() {
+    const data = await this.run(['config', '-z', '--get-regexp',
+      '^(branch\\..*\\.(remote|merge|pushremote)|remote\\.pushdefault)$'], { allowed: [1] });
+    const values = new Map<string, string>();
+    for (const field of nul(data)) {
+      const split = field.indexOf('\n');
+      if (split >= 0) values.set(field.slice(0, split), field.slice(split + 1));
+    }
+    return values;
+  }
+
+  private async destination(branch: string, remotes: Remote[], config?: Map<string, string>): Promise<Snapshot['pushTarget']> {
     if (!branch || branch === '(detached)') return;
-    const [pushRemote, defaultRemote, upstreamRemote] = await Promise.all([
-      this.configuration('branch.' + branch + '.pushRemote'), this.configuration('remote.pushDefault'),
-      this.configuration('branch.' + branch + '.remote'),
-    ]);
+    const values = config ?? await this.destinations();
+    const prefix = 'branch.' + branch + '.';
+    const pushRemote = values.get(prefix + 'pushremote');
+    const defaultRemote = values.get('remote.pushdefault');
+    const upstreamRemote = values.get(prefix + 'remote');
+    const merge = values.get(prefix + 'merge');
     const remote = pushRemote ?? defaultRemote ?? upstreamRemote ??
       (remotes.length === 1 ? remotes[0].name : remotes.find(item => item.name === 'origin')?.name);
     if (remote && remotes.some(item => item.name === remote)) {
-      return { remote, ref: await this.remoteBranch(branch, remote) };
+      return { remote, ref: remote === upstreamRemote && merge?.startsWith('refs/heads/') ? merge : 'refs/heads/' + branch };
     }
   }
 
+  private async remoteSummary(): Promise<Remote[]> {
+    const rows = line(await this.run(['remote', '-v']));
+    if (!rows) return [];
+    const result = new Map<string, Remote>();
+    for (const row of rows.split('\n')) {
+      const match = /^([^\t]+)\t(.*) \((fetch|push)\)$/.exec(row);
+      // Older Git versions and partial clones can add extra annotations.
+      if (!match) return this.remotes();
+      const [, name, url, kind] = match;
+      const item = result.get(name) ?? { name, fetch: '', push: '' };
+      if (kind === 'fetch') item.fetch ||= url;
+      else item.push ||= url;
+      result.set(name, item);
+    }
+    return [...result.values()];
+  }
+
   async snapshot(): Promise<Snapshot> {
-    const [status, refs, rawRemotes, stashes, operation] = await Promise.all([
+    const [status, refs, rawRemotes, stashes, operation, config] = await Promise.all([
       this.status(), this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', 'refs/heads', 'refs/remotes', 'refs/tags']),
-      this.remotes(), this.run(['stash', 'list', '--format=%gd%x00%gs%x00']), this.operation(),
+      this.remoteSummary(), this.run(['stash', 'list', '--format=%gd%x00%gs%x00']), this.operation(), this.destinations(),
     ]);
     const refNames = line(refs).split('\n').map(row => row.split('\0')[0]).filter(ref => ref && !(ref.startsWith('refs/remotes/') && ref.endsWith('/HEAD')));
     const fields = nul(stashes).map((field, index) => index % 2 === 0 ? field.trim() : field);
@@ -417,7 +454,7 @@ export class Worktree {
       repo: this.repo, ...status, operation, refsVersion: createHash('sha256').update(refs).digest('hex'),
       branches: refNames.filter(ref => ref.startsWith('refs/heads/')).map(ref => ref.slice(11)), refs: refNames,
       remotes: rawRemotes.map(remote => ({ ...remote, fetch: redact(remote.fetch), push: redact(remote.push) })),
-      pushTarget: await this.destination(status.branch, rawRemotes),
+      pushTarget: await this.destination(status.branch, rawRemotes, config),
       stashes: fields.filter((field, index) => index % 2 === 0 && field).map((id, index) => ({ id, subject: fields[index * 2 + 1] })),
     };
   }
@@ -644,10 +681,14 @@ export class Worktree {
     const baseline = base ? await this.resolveRef(base) : bases[parent];
     const emptyTree = baseline ?? line(await this.run(['hash-object', '-t', 'tree', '--stdin'], { input: '' }));
     const [changes, message] = await Promise.all([
-      this.run(['diff', '--name-status', '-z', '--find-renames', emptyTree, tip, '--']),
+      this.run(['diff', '--raw', '--no-abbrev', '-z', '--find-renames', emptyTree, tip, '--']),
       this.run(['show', '-s', '--format=%B', tip]),
     ]);
-    return { comparison: { base: baseline, target: tip }, changes: parseChanges(changes), message: line(message) };
+    const comparison = { base: baseline, target: tip };
+    const entries = new Map<string, BlobPair>();
+    const files = parseChanges(changes, entries);
+    this.reviewIndex = { comparison, entries };
+    return { comparison, changes: files, message: line(message) };
   }
 
   async history(path?: string, limit = 150, search?: HistorySearch): Promise<Commit[]> {
@@ -663,12 +704,15 @@ export class Worktree {
       else if (search.kind === 'changes') args.push('--regexp-ignore-case', '-S' + query);
       else throw new Error('Unknown history search.');
     }
-    const status = await this.status();
-    if (!status.head) return [];
     if (path) args.push('--follow');
     args.push('HEAD', '--');
     if (path) args.push(path);
-    const records = (await this.run(args)).toString('utf8').split('\0');
+    const log = await this.run(args).catch(async error => {
+      if (error instanceof GitError && error.code === 128 &&
+          !(await this.run(['rev-parse', '--verify', '--quiet', 'HEAD'], { allowed: [1] })).length) return Buffer.alloc(0);
+      throw error;
+    });
+    const records = log.toString('utf8').split('\0');
     const commits: Commit[] = [];
     let lanes: string[] = [];
     for (let index = 0; index + 5 < records.length; index += 6) {
@@ -742,17 +786,57 @@ export class Worktree {
     return { target: await this.resolveRef(value.target), base: value.base ? await this.resolveRef(value.base) : undefined };
   }
 
+  /** Use only IDs from the last Git review. Never accept blob IDs from the renderer. */
+  private async reviewVersions(pair: BlobPair, previous: string, path: string): Promise<[Version, Version]> {
+    const result: [Version, Version] = [missing, missing];
+    const sides = [
+      { id: pair.before, mode: pair.oldMode, path: previous, index: 0 },
+      { id: pair.after, mode: pair.mode, path, index: 1 },
+    ].filter(side => {
+      if (side.mode === '160000') result[side.index] = { kind: 'binary', size: 0 };
+      return side.mode !== '160000' && side.mode !== '000000';
+    });
+    if (!sides.length) return result;
+    const info = line(await this.run(['cat-file', '--batch-check=%(objectsize)'], {
+      input: sides.map(side => side.id + '\n').join(''),
+    })).split('\n');
+    const small = sides.filter((side, index) => {
+      const size = Number(info[index]);
+      if (!Number.isSafeInteger(size)) throw new Error('Could not read the reviewed blob.');
+      if (size <= previewLimit) return true;
+      result[side.index] = { kind: 'large', size };
+      return false;
+    });
+    if (!small.length) return result;
+    const data = await this.run(['cat-file', '--batch'], {
+      input: small.map(side => side.id + '\n').join(''), limit: previewLimit * small.length + 256,
+    });
+    let offset = 0;
+    for (const side of small) {
+      const end = data.indexOf(10, offset);
+      const [id, type, size] = data.toString('ascii', offset, end).split(' ');
+      if (id !== side.id || type !== 'blob' || end + 1 + Number(size) >= data.length) throw new Error('Incomplete blob data.');
+      offset = end + 1;
+      result[side.index] = version(data.subarray(offset, offset + Number(size)), side.mode === '120000' ? side.path + '.symlink' : side.path);
+      offset += Number(size) + 1;
+    }
+    return result;
+  }
+
   async diff(change: Change, input?: Comparison): Promise<Diff> {
     checkPath(change.path);
     if (change.oldPath !== undefined) checkPath(change.oldPath);
     if (input && change.area !== 'history') throw new Error('Invalid comparison view.');
-    const comparison = input ? await this.comparison(input) : undefined;
-    let pair: Promise<Version>[];
     const previous = change.oldPath ?? change.path;
+    const index = this.reviewIndex;
+    const blobs = input && index && input.base === index.comparison.base && input.target === index.comparison.target
+      ? index.entries.get(JSON.stringify([previous, change.path])) : undefined;
+    const comparison = blobs ? index!.comparison : input ? await this.comparison(input) : undefined;
+    let pair: Promise<Version>[] = [];
     switch (change.area) {
       case 'history':
         if (!comparison) throw new Error('Select a comparison.');
-        pair = [this.entry(comparison.base, previous, -1), this.entry(comparison.target, change.path)];
+        if (!blobs) pair = [this.entry(comparison.base, previous, -1), this.entry(comparison.target, change.path)];
         break;
       case 'staged': {
         const { head } = await this.status();
@@ -763,7 +847,7 @@ export class Worktree {
       case 'untracked': pair = [Promise.resolve(missing), this.working(change.path)]; break;
       default: throw new Error('Select a file to review.');
     }
-    const [before, after] = await Promise.all(pair);
+    const [before, after] = blobs ? await this.reviewVersions(blobs, previous, change.path) : await Promise.all(pair);
     const kinds = [before.kind, after.kind];
     const unavailableAudio = (value: Version, path: string) =>
       (value.kind === 'lfs' || value.kind === 'large') && audioMime(path);
