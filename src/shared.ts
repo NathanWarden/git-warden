@@ -272,11 +272,12 @@ export interface Warden {
   snapshot(repo: string): Promise<Snapshot>;
   commitTags(repo: string, commit: string): Promise<CommitTags>;
   tagStatus(repo: string, remote: string, tags: CommitTags['tags']): Promise<Record<string, TagStatus>>;
-  diff(repo: string, change: Change, comparison?: Comparison): Promise<Diff>;
-  history(repo: string, path?: string, limit?: number, search?: HistorySearch): Promise<Commit[]>;
-  review(repo: string, target: string, base?: string, parent?: number): Promise<Review>;
-  searchChanges(repo: string, options: FindOptions, comparison?: Comparison): Promise<FileMatch[]>;
-  conflict(repo: string, change: Change): Promise<Conflict>;
+  cancelRead(token: string): Promise<void>;
+  diff(repo: string, change: Change, comparison?: Comparison, token?: string): Promise<Diff>;
+  history(repo: string, path?: string, limit?: number, search?: HistorySearch, token?: string): Promise<Commit[]>;
+  review(repo: string, target: string, base?: string, parent?: number, token?: string): Promise<Review>;
+  searchChanges(repo: string, options: FindOptions, comparison?: Comparison, token?: string): Promise<FileMatch[]>;
+  conflict(repo: string, change: Change, token?: string): Promise<Conflict>;
   ignoreTargets(repo: string, changes: Change[]): Promise<IgnoreTarget[]>;
   ignorePreview(repo: string, changes: Change[], request: IgnoreRequest): Promise<IgnorePreview>;
   action(repo: string, action: Action): Promise<void | false | string>;

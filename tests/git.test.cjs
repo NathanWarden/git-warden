@@ -900,3 +900,14 @@ test('stops tracking selected files only when asked', async t => {
   assert.equal(command('diff', '--cached', '--name-status'), 'D\tsettings.json');
   assert.equal(await change('settings.json', 'untracked'), undefined);
 });
+
+test('aborting a read leaves other requests on the same repository usable', async t => {
+  const { tree } = await fixture(t);
+  const controller = new AbortController();
+  const read = tree.forRead(controller.signal);
+  const pending = read.status();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await assert.rejects(read.history(), { name: 'AbortError' });
+  assert.deepEqual(await tree.history(), []);
+});

@@ -31,6 +31,7 @@ export function redact(value: string): string {
 }
 
 interface RunOptions {
+  signal?: AbortSignal;
   input?: string | Buffer;
   allowed?: number[];
   limit?: number;
@@ -47,9 +48,10 @@ export class Git {
       if (/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/.test(key)) delete env[key];
     }
     return new Promise((accept, reject) => {
+      options.signal?.throwIfAborted();
       const child = spawn(this.executable, ['--no-pager', ...args], {
         cwd, env: { ...env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', ...this.environment, ...options.env },
-        windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+        signal: options.signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       });
       const chunks: Buffer[] = [];
       let size = 0, stderr = '', bounded = false;
@@ -261,12 +263,20 @@ function exactChange(a: Change, b: Change): boolean {
 export { checkPath, patchArgs };
 
 export class Worktree {
-  private reviewIndex?: ReviewIndex;
+  private readonly cache: { reviewIndex?: ReviewIndex } = {};
+  private signal?: AbortSignal;
+
+  /** A read gets its own signal while sharing immutable review metadata. */
+  forRead(signal: AbortSignal): Worktree {
+    const tree = new Worktree(this.git, this.repo, this.gitPath, this.common);
+    Object.assign(tree, { cache: this.cache, signal });
+    return tree;
+  }
 
   constructor(readonly git: Git, readonly repo: Repository, readonly gitPath: string, readonly common: string) {}
 
   run(args: string[], options?: RunOptions) {
-    return this.git.run(this.repo.path, ['--literal-pathspecs', '-c', 'color.ui=false', ...args], options);
+    return this.git.run(this.repo.path, ['--literal-pathspecs', '-c', 'color.ui=false', ...args], { ...options, signal: this.signal });
   }
 
   async worktrees() {
@@ -486,7 +496,7 @@ export class Worktree {
     }
     if (!stats.isFile()) return { kind: 'binary', size: 0 };
     if (stats.size > previewLimit) return { kind: 'large', size: stats.size };
-    return version(await readFile(target), path);
+    return version(await readFile(target, { signal: this.signal }), path);
   }
 
   private async blob(spec: string, path: string): Promise<Version> {
@@ -687,7 +697,7 @@ export class Worktree {
     const comparison = { base: baseline, target: tip };
     const entries = new Map<string, BlobPair>();
     const files = parseChanges(changes, entries);
-    this.reviewIndex = { comparison, entries };
+    this.cache.reviewIndex = { comparison, entries };
     return { comparison, changes: files, message: line(message) };
   }
 
@@ -828,7 +838,7 @@ export class Worktree {
     if (change.oldPath !== undefined) checkPath(change.oldPath);
     if (input && change.area !== 'history') throw new Error('Invalid comparison view.');
     const previous = change.oldPath ?? change.path;
-    const index = this.reviewIndex;
+    const index = this.cache.reviewIndex;
     const blobs = input && index && input.base === index.comparison.base && input.target === index.comparison.target
       ? index.entries.get(JSON.stringify([previous, change.path])) : undefined;
     const comparison = blobs ? index!.comparison : input ? await this.comparison(input) : undefined;

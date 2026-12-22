@@ -285,7 +285,20 @@ async function restoreRepository(path: string, owner: BrowserWindow) {
   return root;
 }
 
+const reads = new Map<string, { id: string; controller: AbortController }>();
+
+async function readRepository<T>(id: string, token: string | undefined, read: (tree: Worktree) => Promise<T>) {
+  const tree = lookup(id);
+  if (!token) return read(tree);
+  if (typeof token !== 'string' || reads.has(token)) throw new Error('Invalid read token.');
+  const controller = new AbortController();
+  reads.set(token, { id, controller });
+  try { return await read(tree.forRead(controller.signal)); }
+  finally { reads.delete(token); }
+}
+
 function closeRepository(id: string) {
+  for (const read of reads.values()) if (read.id === id) read.controller.abort();
   const entry = repos.get(id);
   if (entry) { entry.stop(); forgetCodebase(entry.tree); }
   repos.delete(id);
@@ -556,13 +569,19 @@ function installRoutes() {
   });
   route('commitTags', (id: string, commit: string) => lookup(id).commitTags(commit));
   route('tagStatus', (id: string, remote: string, tags: CommitTags['tags']) => lookup(id).tagStatus(remote, tags));
-  route('diff', (id: string, change: Change, comparison?: Comparison) => lookup(id).diff(change, comparison));
-  route('history', (id: string, path?: string, limit?: number, search?: HistorySearch) => lookup(id).history(path, limit, search));
-  route('review', (id: string, target: string, base?: string, parent?: number) => lookup(id).review(target, base, parent));
-  route('conflict', (id: string, change: Change) => lookup(id).conflict(change));
+  route('cancelRead', (token: string) => { reads.get(token)?.controller.abort(); });
+  route('diff', (id: string, change: Change, comparison?: Comparison, token?: string) =>
+    readRepository(id, token, tree => tree.diff(change, comparison)));
+  route('history', (id: string, path?: string, limit?: number, search?: HistorySearch, token?: string) =>
+    readRepository(id, token, tree => tree.history(path, limit, search)));
+  route('review', (id: string, target: string, base?: string, parent?: number, token?: string) =>
+    readRepository(id, token, tree => tree.review(target, base, parent)));
+  route('conflict', (id: string, change: Change, token?: string) =>
+    readRepository(id, token, tree => tree.conflict(change)));
   route('ignoreTargets', (id: string, changes: Change[]) => lookup(id).ignoreTargets(changes));
   route('ignorePreview', (id: string, changes: Change[], request: IgnoreRequest) => lookup(id).ignorePreview(changes, request));
-  route('searchChanges', (id: string, options: FindOptions, comparison?: Comparison) => lookup(id).searchChanges(options, comparison));
+  route('searchChanges', (id: string, options: FindOptions, comparison?: Comparison, token?: string) =>
+    readRepository(id, token, tree => tree.searchChanges(options, comparison)));
   route('credential', (id: string, answer?: string) => {
     if (answer !== undefined && (typeof answer !== 'string' || /[\r\n\0]/.test(answer))) throw new Error('Enter a single line.');
     pending.get(id)?.(answer);
@@ -700,6 +719,7 @@ function createWindow() {
     for (const answer of pending.values()) answer();
     for (const item of repos.values()) item.stop();
     repos.clear();
+    for (const read of reads.values()) read.controller.abort();
     for (const run of agentRuns.values()) run.controller.abort();
     agentRuns.clear();
     window = undefined;

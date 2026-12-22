@@ -26,6 +26,7 @@ const api: Warden = {
   snapshot: id => ipcRenderer.invoke('snapshot', id),
   commitTags: (id, commit) => ipcRenderer.invoke('commitTags', id, commit),
   tagStatus: (...args) => ipcRenderer.invoke('tagStatus', ...args),
+  cancelRead: token => ipcRenderer.invoke('cancelRead', token),
   diff: (...args) => ipcRenderer.invoke('diff', ...args),
   history: (...args) => ipcRenderer.invoke('history', ...args),
   review: (...args) => ipcRenderer.invoke('review', ...args),

@@ -1,3 +1,4 @@
+import { startRead } from './read';
 import { coordinateRefresh, RecentViews } from './refresh';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode, RefObject } from 'react';
@@ -736,13 +737,10 @@ function App() {
   const [fileSearch, setFileSearch] = useState<{ context: string; key: string; keys?: Set<string>; error?: string }>();
   useEffect(() => {
     if (!fileFilter || !repo || !active || mode === 'history') return;
-    let canceled = false;
-    const done = (value: { keys?: Set<string>; error?: string }) => {
-      if (!canceled) setFileSearch({ context: fileSearchContext, key: fileSearchKey, ...value });
-    };
-    void api.searchChanges(repo, findOptions, searchComparison).then(
+    const done = (value: { keys?: Set<string>; error?: string }) =>
+      setFileSearch({ context: fileSearchContext, key: fileSearchKey, ...value });
+    return startRead(token => api.searchChanges(repo, findOptions, searchComparison, token),
       matches => done({ keys: new Set(matches.map(fileKey)) }), failure => done({ error: message(failure) }));
-    return () => { canceled = true; };
   }, [fileFilter, fileSearchKey, Boolean(active)]);
   const fileResult = fileFilter && fileSearch?.context === fileSearchContext ? fileSearch : undefined;
   const fileKeys = fileResult?.keys;
@@ -856,21 +854,16 @@ function App() {
 
   useEffect(() => {
     if (mode === 'history' || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
-    let canceled = false;
     setDiffError(undefined);
-    if (change.area === 'conflict') {
-      void api.conflict(repo, change).then(value => { if (!canceled) setConflict(value); },
-        failure => { if (!canceled) setDiffError(message(failure)); });
-    } else {
-      void api.diff(repo, change).then(value => {
-        if (!canceled) setDiff(previous => {
-          if (previous?.kind === 'audio' && value.kind === 'audio' &&
-            sameAudioSide(previous.before, value.before) && sameAudioSide(previous.after, value.after)) return previous;
-          return value;
-        });
-      }, failure => { if (!canceled) setDiffError(message(failure)); });
-    }
-    return () => { canceled = true; };
+    const failed = (failure: unknown) => setDiffError(message(failure));
+    if (change.area === 'conflict') return startRead(token => api.conflict(repo, change, token), setConflict, failed);
+    return startRead(token => api.diff(repo, change, undefined, token), value => {
+      setDiff(previous => {
+        if (previous?.kind === 'audio' && value.kind === 'audio' &&
+          sameAudioSide(previous.before, value.before) && sameAudioSide(previous.after, value.after)) return previous;
+        return value;
+      });
+    }, failed);
   }, [repo, revision, changeSignature, comparisonKey, mode]);
 
   useEffect(() => { setDiff(undefined); setConflict(undefined); }, [repo, selectionKey, comparisonKey]);
@@ -889,27 +882,21 @@ function App() {
   }, [historySearchKey]);
   useEffect(() => {
     if (!repo || !active || mode !== 'history') return;
-    let canceled = false;
     setHistoryLoading(true);
-    void api.history(repo, historyPath, historyLimit, historySearch).then(items => {
-      if (canceled) return;
+    return startRead(token => api.history(repo, historyPath, historyLimit, historySearch, token), items => {
       setHistory(items);
       if (!comparison) setCommit(existing => items.find(item => item.id === existing?.id) ?? items[0]);
-    }, failure => { if (!canceled) setError(message(failure)); }).finally(() => { if (!canceled) setHistoryLoading(false); });
-    return () => { canceled = true; };
+    }, failure => setError(message(failure)), () => setHistoryLoading(false));
   }, [repo, Boolean(active), mode, historyPath, historyLimit, head, active?.branch, active?.refsVersion, historySearchKey]);
 
   const commitId = commit?.id;
   useEffect(() => {
     if (!repo || !active || mode !== 'history') return;
     if (!commitId && !comparison) { setReview(undefined); return; }
-    let canceled = false;
     const target = comparison?.[1] ?? commitId!;
     setReview(undefined);
-    void api.review(repo, target, comparison?.[0], parent).then(value => {
-      if (!canceled) setReview(value);
-    }, failure => { if (!canceled) setError(message(failure)); });
-    return () => { canceled = true; };
+    return startRead(token => api.review(repo, target, comparison?.[0], parent, token), setReview,
+      failure => setError(message(failure)));
   }, [repo, Boolean(active), mode, commitId, parent, comparison]);
 
   const conflictKey = JSON.stringify([identity, change?.path]);

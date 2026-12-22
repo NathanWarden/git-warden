@@ -24,6 +24,7 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
     if (!repo || !review) return;
     const pending = new Map<string, Promise<Preview>>();
     const visible = new Map<string, Preview>();
+    const tokens = new Map<string, string>();
     // A fast scroll can replace the viewport queue before earlier Git reads finish.
     const load = async (change: Change, canceled: () => boolean): Promise<Preview> => {
       while (pending.size >= 4 && !pending.has(change.path)) {
@@ -34,14 +35,20 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
       if (cached) return cached;
       const existing = pending.get(change.path);
       if (existing) return existing;
-      const request = window.warden.diff(repo, change, review.comparison)
+      const token = crypto.randomUUID();
+      tokens.set(change.path, token);
+      const request = window.warden.diff(repo, change, review.comparison, token)
         .then(diff => ({ diff }), error => ({ error: String(error) }))
-        .finally(() => pending.delete(change.path));
+        .finally(() => { pending.delete(change.path); tokens.delete(change.path); });
       pending.set(change.path, request);
       return request;
     };
-    return { load, visible, changes: review.changes };
+    return { load, visible, tokens, changes: review.changes };
   }, [repo, review]);
+
+  useEffect(() => () => {
+    source?.tokens.forEach(token => void window.warden.cancelRead(token));
+  }, [source]);
 
   const search = useMemo(() => source && options.query && !header.error ? { source, options, header } : undefined,
     [source, options.query, options.regex, options.caseSensitive, header]);
