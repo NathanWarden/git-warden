@@ -571,9 +571,16 @@ async function main() {
   await watch(`${historyFiles}.options.length === 2 && document.querySelectorAll('.history-file .text-diff').length === 2`, 'filter history files');
   await run("document.querySelector('[aria-label=\"Only show files with matches\"]').click()");
   await run("document.querySelector('[aria-label=\"Close find\"]').click()");
-  const tagButton = selector => `[...document.querySelectorAll('${selector} button')].find(b => b.textContent === 'Edit Tags')`;
   const editor = "document.querySelector('.tag-editor')";
-  await run(`${tagButton('.file-actions')}.click()`);
+  // Canceling a remote action refreshes tag status and briefly disables the buttons.
+  const clickTagButton = (label, scope = '.tag-editor') => watch(`(() => {
+    const button = [...document.querySelectorAll('${scope} button')]
+      .find(item => item.textContent === ${JSON.stringify(label)});
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  })()`, label + ' available');
+  await clickTagButton('Edit Tags', '.file-actions');
   await watch(`${editor}?.textContent.includes('No local tags')`, 'empty tag editor');
   await setControl('.tag-editor input', 'smoke-v1');
   await run(`${editor}.querySelector('form button').click()`);
@@ -591,7 +598,7 @@ async function main() {
   await run("document.querySelector('.sync-actions').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))");
   await watch(`!${branchMenu}.open`, 'clicking outside closes the branch menu');
   await run(`${branchMenu}.querySelector('summary').click()`);
-  await run(`${tagButton('.repo-toolbar')}.click()`);
+  await clickTagButton('Edit Tags', '.repo-toolbar');
   await tagState('Pushed');
   await run(`${editor}.querySelector('.modal-actions button').click()`);
   const startBranch = command('branch', '--show-current').trim();
@@ -624,7 +631,7 @@ async function main() {
   assert.equal(command('rev-parse', 'HEAD').trim(), startHead);
   for (let index = 1; index <= 8; index++) command('branch', '-D', 'listed/' + index);
   await run(`${branchMenu}.querySelector('summary').click()`);
-  await run(`${tagButton('.repo-toolbar')}.click()`);
+  await clickTagButton('Edit Tags', '.repo-toolbar');
   await tagState('Pushed');
   const deleteTag = () => run(`${editor}.querySelector('.danger').click()`);
   await deleteTag();
@@ -641,18 +648,13 @@ async function main() {
   const oldCommit = command('commit-tree', 'HEAD^{tree}', '-m', 'Earlier release').trim();
   command('tag', 'move-me', oldCommit);
   command('push', 'origin', 'refs/tags/move-me');
-  await until(() => run(`(() => {
-    const button = ${tagButton('.file-actions')};
-    if (!button || button.disabled) return false;
-    button.click();
-    return true;
-  })()`), 'tag editor available after deletion');
+  await clickTagButton('Edit Tags', '.file-actions');
   await watch(`${editor}?.querySelector('.move-tag select')?.options.length === 2`, 'tag on another commit');
   await setControl('.move-tag select', 'refs/tags/move-me:' + oldCommit);
   await run(`${editor}.querySelector('.move-tag button').click()`);
   await tagState('Different on remote');
   const updateTag = async () => {
-    await run(`${editor}.querySelector('.manage-list button').click()`);
+    await clickTagButton('Update remote tag');
     await waitForConfirmation('Update remote tag?');
     assert.ok(await run(`${confirmation}.textContent.includes('${oldCommit.slice(0, 12)}')`));
   };
@@ -666,7 +668,7 @@ async function main() {
   await tagState('Pushed');
   assert.equal(command('--git-dir', join(root, 'origin.git'), 'rev-parse', 'move-me'), command('rev-parse', 'HEAD'));
   const deleteRemote = async () => {
-    await run(`[...${editor}.querySelectorAll('button')].find(button => button.textContent === 'Delete from remote').click()`);
+    await clickTagButton('Delete from remote');
     await waitForConfirmation('Delete remote tag?');
     assert.ok(await run(`${confirmation}.textContent.includes('Delete move-me from origin')`));
   };
