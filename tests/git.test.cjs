@@ -911,3 +911,30 @@ test('aborting a read leaves other requests on the same repository usable', asyn
   await assert.rejects(read.history(), { name: 'AbortError' });
   assert.deepEqual(await tree.history(), []);
 });
+
+test('snapshot and history reads stay within their process budgets', async t => {
+  const { tree, write, command } = await fixture(t);
+  for (const name of ['origin', 'secondary']) command('remote', 'add', name, '../' + name);
+  command('config', 'branch.main.remote', 'secondary');
+  command('config', 'branch.main.merge', 'refs/heads/trunk');
+  for (const value of ['first', 'second']) {
+    await write('read.txt', value + '\n');
+    command('add', '.');
+    command('commit', '-m', value);
+  }
+  const run = tree.run.bind(tree);
+  const calls = [];
+  tree.run = (args, options) => { calls.push(args[0]); return run(args, options); };
+  const snapshot = await tree.snapshot();
+  assert.deepEqual(snapshot.pushTarget, { remote: 'secondary', ref: 'refs/heads/trunk' });
+  assert.ok(calls.length <= 5, calls.join(', '));
+  calls.length = 0;
+  await tree.history();
+  assert.deepEqual(calls, ['log']);
+  const review = await tree.review('HEAD');
+  calls.length = 0;
+  const diff = await tree.diff(review.changes[0], review.comparison);
+  assert.equal(diff.kind, 'text');
+  assert.ok(calls.length <= 3, calls.join(', '));
+  assert.deepEqual(diff.hunks[0].lines, ['-first', '+second']);
+});

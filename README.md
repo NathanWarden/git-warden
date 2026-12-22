@@ -194,9 +194,12 @@ Open an existing repository, clone into an empty folder, or initialize a new rep
 npm run check
 npm test
 npm run smoke
+npm run benchmark
 npm run package
 npm run make
 ```
+
+`npm run benchmark` reports Git process counts and median times over five runs in a temporary repository with two remotes and 100 modified files. It measures a repository refresh, commit history, one text preview and a search across the commit.
 
 The Git and agent tests use disposable local repositories and a stand-in agent script. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npm run smoke -- --ozone-platform=headless`.
 
