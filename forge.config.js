@@ -2,6 +2,7 @@ module.exports = {
   packagerConfig: {
     asar: true,
     executableName: 'git-warden',
+    appCopyright: 'Copyright © 2026 Nathan Warden',
     ignore: [/^\/(src|tests|scripts|docs|\.github)(\/|$)/],
   },
   makers: [

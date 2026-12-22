@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "A desktop Git client with text and image review",
   "author": "Git Warden contributors",
+  "license": "MIT",
   "private": true,
   "main": "dist/main.cjs",
   "scripts": {

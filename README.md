@@ -203,3 +203,7 @@ The Git and agent tests use disposable local repositories and a stand-in agent s
 `npm run package` builds the runnable app in `out/`. Run `npm run make` on each target OS for distribution. Electron Forge writes a Windows Squirrel installer, a macOS DMG, or a Debian package under `out/make/`. Linux packaging requires `fakeroot` and `dpkg-deb`. The desktop workflow builds and checks all three platforms. Signing and notarization credentials can be configured for public distribution.
 
 See [Updating the README screenshots](docs/screenshots/README.md) to regenerate the examples with a disposable repository.
+
+## License
+
+Git Warden is available under the [MIT License](LICENSE). Copyright © 2026 Nathan Warden.
