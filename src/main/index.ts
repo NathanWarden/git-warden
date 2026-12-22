@@ -294,7 +294,10 @@ async function readRepository<T>(id: string, token: string | undefined, read: (t
   const controller = new AbortController();
   reads.set(token, { id, controller });
   try { return await read(tree.forRead(controller.signal)); }
-  finally { reads.delete(token); }
+  catch (error) {
+    // Only an explicitly disposed renderer request can ignore its result.
+    if (controller.signal.reason !== 'disposed') throw error;
+  } finally { reads.delete(token); }
 }
 
 function closeRepository(id: string) {
@@ -569,7 +572,7 @@ function installRoutes() {
   });
   route('commitTags', (id: string, commit: string) => lookup(id).commitTags(commit));
   route('tagStatus', (id: string, remote: string, tags: CommitTags['tags']) => lookup(id).tagStatus(remote, tags));
-  route('cancelRead', (token: string) => { reads.get(token)?.controller.abort(); });
+  route('cancelRead', (token: string) => { reads.get(token)?.controller.abort('disposed'); });
   route('diff', (id: string, change: Change, comparison?: Comparison, token?: string) =>
     readRepository(id, token, tree => tree.diff(change, comparison)));
   route('history', (id: string, path?: string, limit?: number, search?: HistorySearch, token?: string) =>

@@ -1,107 +1,30 @@
-import { spawn } from 'node:child_process';
+import { loadHistory, parseChanges } from './history';
+import type { BlobPair, ReviewIndex } from './history';
+import { GitError, GitProcess, previewLimit, redact } from './git-process';
+import type { RunOptions } from './git-process';
+import { patchArgs, patchPath, splitPatch } from './patch';
+export { GitError, redact } from './git-process';
+export { patchFiles, splitPatch, unquotePath } from './patch';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
-  Action, Change, Commit, Comparison, Conflict, Diff, FileMatch, FindOptions, HistorySearch, Hunk, Operation, Remote, Repository,
+  Action, Change, Commit, Comparison, Conflict, Diff, FileMatch, FindOptions, HistorySearch, Operation, Remote, Repository,
   Review, Snapshot, Version, NewWorktree, Removal, CommitTags, TagStatus, IgnorePreview, IgnoreRequest, IgnoreTarget,
 } from '../shared';
 import { audioMime, escapeIgnore, ignoreSuggestions, localIgnoreTarget, sharedFolders } from '../shared';
 export { escapeIgnore, ignoreSuggestions, sharedFolders };
 import { compile } from '../search';
 
-const previewLimit = 24 * 1024 * 1024;
 const imagePath = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
 const missing: Version = { kind: 'missing', size: 0 };
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const nul = (data: Buffer) => data.toString('utf8').split('\0').filter(Boolean);
 const line = (data: Buffer) => data.toString('utf8').replace(/\r?\n$/, '');
-const patchArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-indent-heuristic',
-  '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--unified=3', '--inter-hunk-context=0', '--patch'];
 const searchLimit = 256 * 1024 * 1024;
 
-export class GitError extends Error {
-  constructor(readonly code: number, message: string) { super(message); }
-}
-
-export function redact(value: string): string {
-  return value.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1[credentials]@')
-    .replace(/([?&](?:token|access_token|password|key|secret)=)[^&#\s]+/gi, '$1[redacted]');
-}
-
-interface RunOptions {
-  signal?: AbortSignal;
-  onLine?: (line: string) => void;
-  input?: string | Buffer;
-  allowed?: number[];
-  limit?: number;
-  progress?: (message: string) => void;
-  env?: NodeJS.ProcessEnv;
-}
-
-export class Git {
-  constructor(readonly executable = 'git', readonly environment: NodeJS.ProcessEnv = {}) {}
-
-  run(cwd: string, args: string[], options: RunOptions = {}): Promise<Buffer> {
-    const env = { ...process.env };
-    for (const key of Object.keys(env)) {
-      if (/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/.test(key)) delete env[key];
-    }
-    return new Promise((accept, reject) => {
-      options.signal?.throwIfAborted();
-      const child = spawn(this.executable, ['--no-pager', ...args], {
-        cwd, env: { ...env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', ...this.environment, ...options.env },
-        signal: options.signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      const chunks: Buffer[] = [];
-      let size = 0, stderr = '', bounded = false;
-      child.on('error', (error: NodeJS.ErrnoException) => reject(error.code === 'ENOENT'
-        ? new Error('Git could not start. Choose an installed Git executable in Settings.') : error));
-      let partial = '';
-      if (options.onLine) child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk: Buffer | string) => {
-        if (typeof chunk === 'string') {
-          size += Buffer.byteLength(chunk);
-          if (size > (options.limit ?? previewLimit)) {
-            if (!bounded) { bounded = true; child.kill(); }
-            return;
-          }
-          const lines = chunk.split('\n');
-          lines[0] = partial + lines[0];
-          partial = lines.pop()!;
-          for (const value of lines) options.onLine!(value);
-          return;
-        }
-        size += chunk.length;
-        if (size <= (options.limit ?? previewLimit)) chunks.push(chunk);
-        else if (!bounded) { bounded = true; child.kill(); }
-      });
-      child.stderr.on('data', (chunk: Buffer) => {
-        const output = redact(chunk.toString());
-        stderr = (stderr + output).slice(-16_384);
-        if (options.progress) {
-          const last = output.split(/[\r\n]/).filter(Boolean).at(-1);
-          if (last) options.progress(last);
-        }
-      });
-      child.stdin.on('error', (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EPIPE') reject(error);
-      });
-      child.stdin.end(options.input);
-      child.on('close', code => {
-        if (partial && !bounded) options.onLine?.(partial);
-        if (bounded) reject(new Error('Git output is too large to preview.'));
-        else if (code !== null && (code === 0 || options.allowed?.includes(code))) accept(Buffer.concat(chunks));
-        else {
-          const stdout = options.progress ? redact(Buffer.concat(chunks).toString().slice(-16_384)).trim() : '';
-          reject(new GitError(code ?? -1, [stdout, stderr.trim()].filter(Boolean).join('\n') ||
-            'Git stopped before completing the operation.'));
-        }
-      });
-    });
-  }
-
+export class Git extends GitProcess {
   async open(path: string): Promise<Worktree> {
     const root = await realpath(line(await this.run(path, ['rev-parse', '--show-toplevel'])));
     const gitPath = await realpath(line(await this.run(root, ['rev-parse', '--absolute-git-dir'])));
@@ -137,74 +60,6 @@ export function parseStatus(data: Buffer) {
     }
   }
   return result;
-}
-
-type BlobPair = { before: string; after: string; oldMode: string; mode: string };
-interface ReviewIndex { comparison: Comparison; entries: Map<string, BlobPair> }
-
-function parseChanges(data: Buffer, entries: Map<string, BlobPair>): Change[] {
-  const fields = nul(data);
-  const changes: Change[] = [];
-  for (let index = 0; index < fields.length;) {
-    const [oldMode, mode, before, after, status] = fields[index++].slice(1).split(' ');
-    const first = fields[index++];
-    const renamed = /^[RC]/.test(status);
-    const path = renamed ? fields[index++] : first;
-    entries.set(JSON.stringify([first, path]), { oldMode, mode, before, after });
-    changes.push({ status, path, oldPath: renamed ? first : undefined, area: 'history' });
-  }
-  return changes;
-}
-
-/** Decodes a path that Git quoted C-style because it holds special or non-ASCII characters. */
-export function unquotePath(value: string): string {
-  if (!value.startsWith('"') || !value.endsWith('"') || value.length < 2) return value;
-  const bytes: number[] = [];
-  const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
-  for (let index = 1; index < value.length - 1; index++) {
-    const character = value[index];
-    if (character !== '\\') { bytes.push(...Buffer.from(character)); continue; }
-    const next = value[++index];
-    if (/[0-7]/.test(next)) { bytes.push(parseInt(value.slice(index, index + 3), 8)); index += 2; }
-    else bytes.push(escapes[next] ?? next.charCodeAt(0));
-  }
-  return Buffer.from(bytes).toString('utf8');
-}
-
-function patchPath(value: string, prefix: string): string | undefined {
-  const path = unquotePath(value.replace(/\t$/, ''));
-  if (path === '/dev/null') return undefined;
-  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
-}
-
-/** Splits a multi-file patch into the hunks of each file, keyed by its new path (old path for deletions). */
-export function patchFiles(patch: string): { path: string; hunks: Hunk[] }[] {
-  const files: { from?: string; to?: string; hunks: Hunk[] }[] = [];
-  for (const value of patch.replace(/\n$/, '').split('\n')) {
-    if (/^diff --(?:git|cc|combined) /.test(value)) { files.push({ hunks: [] }); continue; }
-    const current = files.at(-1);
-    if (!current) continue;
-    if (!current.hunks.length && value.startsWith('--- ')) current.from = patchPath(value.slice(4), 'a/');
-    else if (!current.hunks.length && value.startsWith('+++ ')) current.to = patchPath(value.slice(4), 'b/');
-    else if (value.startsWith('@@')) current.hunks.push({ header: value, lines: [] });
-    else current.hunks.at(-1)?.lines.push(value);
-  }
-  return files.flatMap(({ from, to, hunks }) => {
-    const path = to ?? from;
-    return path !== undefined && hunks.length ? [{ path, hunks }] : [];
-  });
-}
-
-export function splitPatch(patch: string): { prefix: string; hunks: Hunk[] } {
-  const lines = patch.replace(/\n$/, '').split('\n');
-  const first = lines.findIndex(value => value.startsWith('@@ '));
-  if (first < 0) return { prefix: patch, hunks: [] };
-  const hunks: Hunk[] = [];
-  for (const value of lines.slice(first)) {
-    if (value.startsWith('@@ ')) hunks.push({ header: value, lines: [] });
-    else hunks.at(-1)?.lines.push(value);
-  }
-  return { prefix: lines.slice(0, first).join('\n') + '\n', hunks };
 }
 
 function version(data: Buffer, path: string): Version {
@@ -717,40 +572,9 @@ export class Worktree {
     return { comparison, changes: files, message: line(message) };
   }
 
-  async history(path?: string, limit = 150, search?: HistorySearch): Promise<Commit[]> {
+  async history(path?: string, limit?: number, search?: HistorySearch): Promise<Commit[]> {
     if (path !== undefined) checkPath(path);
-    const args = ['log', '--topo-order', '-z', '--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s',
-      '-n', String(Math.max(1, Math.min(1000, Math.trunc(limit) || 150)))];
-    const query = search?.query.trim();
-    if (search && query) {
-      if (query.includes('\0') || query.includes('\n')) throw new Error('Search text cannot contain line breaks.');
-      // Plain text, ignoring case. -S finds commits that change how often the text occurs, so it was added or removed.
-      if (search.kind === 'message') args.push('--regexp-ignore-case', '--fixed-strings', '--grep=' + query);
-      else if (search.kind === 'author') args.push('--regexp-ignore-case', '--fixed-strings', '--author=' + query);
-      else if (search.kind === 'changes') args.push('--regexp-ignore-case', '-S' + query);
-      else throw new Error('Unknown history search.');
-    }
-    if (path) args.push('--follow');
-    args.push('HEAD', '--');
-    if (path) args.push(path);
-    const log = await this.run(args).catch(async error => {
-      if (error instanceof GitError && error.code === 128 &&
-          !(await this.run(['rev-parse', '--verify', '--quiet', 'HEAD'], { allowed: [1] })).length) return Buffer.alloc(0);
-      throw error;
-    });
-    const records = log.toString('utf8').split('\0');
-    const commits: Commit[] = [];
-    let lanes: string[] = [];
-    for (let index = 0; index + 5 < records.length; index += 6) {
-      const [id, parentsRaw, author, date, refs, subject] = records.slice(index, index + 6);
-      const parents = parentsRaw.split(' ').filter(Boolean);
-      if (!lanes.includes(id)) lanes.push(id);
-      const lane = lanes.indexOf(id);
-      const from = [...lanes];
-      lanes.splice(lane, 1, ...parents.filter(parent => !lanes.includes(parent)));
-      commits.push({ id, parents, author, date, refs, subject, lane, from, to: [...lanes] });
-    }
-    return commits;
+    return loadHistory(this, path, limit, search);
   }
 
   async patch(change: Change, comparison?: Comparison): Promise<string> {
