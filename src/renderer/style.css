@@ -176,6 +176,9 @@ button[data-alternate]::after {
   width: 100%; display: flex; justify-content: flex-start; text-align: left; border: 1px solid transparent; background: transparent;
 }
 .file-row { min-height: 40px; padding: 5px 8px; margin-top: 2px; }
+.file-list .windowed { display: flow-root; }
+.windowed .file-row { height: 44px; }
+.code-scroll .windowed td { height: 22px; padding-block: 0; line-height: 22px; }
 .file-row > svg { color: var(--muted); }
 .file-row[aria-pressed="true"], .commit-row[aria-current="true"] { background: var(--accent-bg); color: var(--text); }
 .file-row[aria-current="true"], .commit-row[aria-current="true"] { border-color: color-mix(in srgb, var(--accent), transparent 70%); }

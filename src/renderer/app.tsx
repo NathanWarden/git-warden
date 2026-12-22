@@ -1,3 +1,4 @@
+import { Windowed } from './windowed';
 import { startRead } from './read';
 import { coordinateRefresh, RecentViews } from './refresh';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -330,7 +331,7 @@ function FileList({ changes, current, selection, actionsAvailable, onSelect, onA
       const group = isWorktreeFile(area) ? worktreeFiles : files;
       return files.length ? <section key={area}>
         <h3>{areaNames[area]} <span>{files.length}</span></h3>
-        {files.map(change => {
+        <Windowed rows={files}>{change => {
           const key = fileKey(change);
           const directory = change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
           return <button key={key} className="file-row" aria-current={key === current ? 'true' : undefined}
@@ -353,7 +354,7 @@ function FileList({ changes, current, selection, actionsAvailable, onSelect, onA
               aria-label={{ A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', '?': 'Untracked' }[change.status[0]] ?? change.status}>
               {change.area === 'conflict' ? '!' : change.status[0]}</span>
           </button>;
-        })}
+        }}</Windowed>
       </section> : null;
     })}
     {menu && menuChange && actionsAvailable && <FileMenu position={menu} area={menuChange.area}
@@ -910,8 +911,8 @@ function App() {
   }
   const shownConflict = change?.area === 'conflict' ? conflict : undefined;
   const shownDiff = change && change.area !== 'conflict' && !diffError ? diff : undefined;
-  const segments = useMemo(() => mode === 'history' ? [] : shownConflict ? conflictSegments(shownConflict)
-    : shownDiff?.kind === 'text' ? diffSegments(shownDiff.hunks) : [], [mode, shownConflict, shownDiff]);
+  const segments = useMemo(() => !find.open || mode === 'history' ? [] : shownConflict ? conflictSegments(shownConflict)
+    : shownDiff?.kind === 'text' ? diffSegments(shownDiff.hunks) : [], [find.open, mode, shownConflict, shownDiff]);
   const localMatches = useMemo(() => findMatches(find.open ? segments : [], findOptions),
     [find.open, segments, findQuery, find.caseSensitive, find.regex]);
   const findResult = mode === 'history' ? scan ? { ...headerMatches, total: scan.total, capped: scan.capped } : headerMatches : localMatches;

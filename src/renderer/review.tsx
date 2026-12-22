@@ -1,10 +1,11 @@
-import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronsLeftRight, File, FileAudio, FileCode2, FileImage, FileWarning, Minus, Plus, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 import type { PixelDiffMode } from './image-worker';
-import { Marked } from './find';
+import { Marked, useActiveRow } from './find';
+import { Windowed } from './windowed';
 import { conflictId, headerId, hunkRows, rowId } from '../search';
 import type { TextRow } from '../search';
 
@@ -62,7 +63,9 @@ export function useTextMode(): [TextDiffMode, (mode: TextDiffMode) => void] {
 function WipeCode({ index, values, wipe, setWipe }: {
   index: number; values: TextRow[]; wipe: number; setWipe: (value: number) => void;
 }) {
-  const rows = pairs(values);
+  const rows = useMemo(() => pairs(values), [values]);
+  const active = useActiveRow(index);
+  const current = active >= 0 ? rows.findIndex(pair => pair.some(row => row?.index === active)) : -1;
   const drag = useRef<HTMLDivElement>(null);
   function move(event: React.PointerEvent) {
     const rect = drag.current?.getBoundingClientRect();
@@ -71,14 +74,14 @@ function WipeCode({ index, values, wipe, setWipe }: {
   return <div className="wipe-code" ref={drag}>
     {(['before', 'after'] as const).map((layer, side) => <table key={layer} aria-label={side ? 'After text' : 'Before text'}
       className={'wipe-layer wipe-' + layer} style={{ clipPath: side ? `inset(0 0 0 ${wipe}%)` : `inset(0 ${100 - wipe}% 0 0)` }}>
-      <tbody>{rows.map((pair, row) => {
+      <Windowed table rows={rows} active={current}>{(pair, row) => {
         const item = pair[side];
         return <tr className={item?.side ?? 'gap'} key={row}>
           <td className="line-number">{side ? item?.after : item?.before}</td>
           <td className="marker">{marker(item)}</td>
           <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
         </tr>;
-      })}</tbody>
+      }}</Windowed>
     </table>)}
     <input className="text-wipe-control" type="range" min={0} max={100} value={wipe}
       aria-label="Before and after text wipe" aria-valuetext={`${wipe}% before, ${100 - wipe}% after`}
@@ -92,7 +95,9 @@ function WipeCode({ index, values, wipe, setWipe }: {
 }
 
 function SplitCode({ index, values }: { index: number; values: TextRow[] }) {
-  const rows = pairs(values);
+  const rows = useMemo(() => pairs(values), [values]);
+  const active = useActiveRow(index);
+  const current = active >= 0 ? rows.findIndex(pair => pair.some(row => row?.index === active)) : -1;
   const panes = useRef<(HTMLDivElement | null)[]>([]);
   // Keep both versions at the same horizontal position so aligned rows stay comparable.
   function sync(event: React.UIEvent<HTMLDivElement>) {
@@ -103,15 +108,26 @@ function SplitCode({ index, values }: { index: number; values: TextRow[] }) {
   }
   return <div className="split-panes">{(['Before', 'After'] as const).map((title, side) =>
     <div className="split-pane" key={title} ref={node => { panes.current[side] = node; }} onScroll={sync}>
-      <table aria-label={title + ' text'} className="split-code"><tbody>{rows.map((pair, row) => {
+      <table aria-label={title + ' text'} className="split-code"><Windowed table rows={rows} active={current}>{(pair, row) => {
         const item = pair[side];
         return <tr className={item?.side ?? 'gap'} key={row}>
           <td className="line-number">{side ? item?.after : item?.before}</td>
           <td className="marker">{marker(item)}</td>
           <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
         </tr>;
-      })}</tbody></table>
+      }}</Windowed></table>
     </div>)}</div>;
+}
+
+function UnifiedCode({ index, values }: { index: number; values: TextRow[] }) {
+  return <table aria-label="Unified diff" className="unified-code">
+    <Windowed table rows={values} active={useActiveRow(index)}>{row =>
+      <tr className={row.side} key={row.index}>
+        <td className="line-number">{row.before}</td><td className="line-number">{row.after}</td>
+        <td className="marker">{marker(row)}</td><td><code><Marked id={rowId(index, row.index)} text={row.text} /></code></td>
+      </tr>}
+    </Windowed>
+  </table>;
 }
 
 /** Extra controls for one hunk, such as agent actions. */
@@ -141,8 +157,9 @@ function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
     document.fonts?.ready.then(measure);
     return () => { current = false; node.style.removeProperty('--wipe-width'); };
   }, [diff, mode]);
+  const rows = useMemo(() => diff.hunks.map(hunkRows), [diff.hunks]);
   return diff.hunks.length ? <div className="text-diff" ref={root}>{diff.hunks.map((hunk, index) => {
-    const values = hunkRows(hunk);
+    const values = rows[index];
     return <section className="hunk" key={index} aria-label={'Hunk ' + (index + 1)}>
       <div className="hunk-header"><code><Marked id={headerId(index)} text={hunk.header} /></code><span className="hunk-actions">
         {hunkActions?.(hunk, index)}{diff.token &&
@@ -151,12 +168,7 @@ function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
         })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</span></div>
       <div className="code-scroll">{mode === 'wipe' ? <WipeCode index={index} values={values} wipe={wipe} setWipe={setWipe} />
         : mode === 'split' ? <SplitCode index={index} values={values} />
-        : <table aria-label="Unified diff" className="unified-code"><tbody>
-        {values.map(row => <tr className={row.side} key={row.index}>
-          <td className="line-number">{row.before}</td><td className="line-number">{row.after}</td>
-          <td className="marker">{marker(row)}</td><td><code><Marked id={rowId(index, row.index)} text={row.text} /></code></td>
-        </tr>)}
-      </tbody></table>}</div>
+        : <UnifiedCode index={index} values={values} />}</div>
     </section>;
   })}</div> : <Empty title="No text hunks" detail="This change may affect a filename, file mode, or empty file." />;
 }

@@ -376,10 +376,23 @@ async function main() {
   })()`, 'every hunk of a file has the same wipe width');
   const textWipe = "document.querySelector('.text-wipe-control')?.value";
   assert.equal(await run(textWipe), '50');
-  writeFileSync(join(repo, 'brand new.txt'), 'brand new\n');
+  writeFileSync(join(repo, 'brand new.txt'), 'brand new\n' + 'middle\n'.repeat(2000) + 'last visible line\n');
   await watch("[...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('brand new.txt'))", 'new text file listed');
   await selectFile('brand new.txt');
   await watch(`document.querySelector('.text-diff')?.textContent.includes('brand new') && ${textWipe} === '0'`, 'new file starts the text wipe on the left');
+  await watch("document.querySelector('.windowed') && document.querySelectorAll('.wipe-after tr').length < 300", 'bounded rows in a long hunk');
+  await run("document.querySelector('.text-diff').scrollTop = 999999");
+  await watch("document.querySelector('.wipe-after').textContent.includes('last visible line')", 'last row of a long diff');
+  await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
+  await watch("document.activeElement === document.querySelector('.find-bar input')", 'find bar opened and focused');
+  await run(`(() => {
+    const input = document.querySelector('.find-bar input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'brand new');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await watch("document.querySelector('.text-diff mark.find-current')?.textContent === 'brand new' && document.querySelector('.text-diff').scrollTop < 200", 'find jumps to an offscreen row');
+  await run("document.querySelector('.find-bar input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await watch("!document.querySelector('.find-bar')", 'close long diff search');
   unlinkSync(join(repo, 'brand new.txt'));
   await watch("![...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('brand new.txt'))", 'new text file removed');
   await selectFile('notes.txt');
