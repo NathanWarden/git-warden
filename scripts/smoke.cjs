@@ -641,7 +641,12 @@ async function main() {
   const oldCommit = command('commit-tree', 'HEAD^{tree}', '-m', 'Earlier release').trim();
   command('tag', 'move-me', oldCommit);
   command('push', 'origin', 'refs/tags/move-me');
-  await run(`${tagButton('.file-actions')}.click()`);
+  await until(() => run(`(() => {
+    const button = ${tagButton('.file-actions')};
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  })()`), 'tag editor available after deletion');
   await watch(`${editor}?.querySelector('.move-tag select')?.options.length === 2`, 'tag on another commit');
   await setControl('.move-tag select', 'refs/tags/move-me:' + oldCommit);
   await run(`${editor}.querySelector('.move-tag button').click()`);
@@ -1004,7 +1009,7 @@ async function main() {
   assert.equal(await run("document.querySelector('#working-result').value"), 'external edit');
   assert.ok(inActive('ls-files', '--unmerged').length);
 
-  // A stand-in agent resolves the conflict. Electron runs it as Node, so the test needs no agent CLI.
+  // Use the test runner's Node executable so agent detection can find it on every platform.
   const agentScript = join(root, 'agent.cjs');
   writeFileSync(agentScript, `
     const { readFileSync, writeFileSync } = require('node:fs');
@@ -1021,9 +1026,7 @@ async function main() {
       console.log('Resolved ' + files.join(', '));
     }
   `);
-  const agentCommand = process.platform === 'win32'
-    ? `set "ELECTRON_RUN_AS_NODE=1" && "${process.execPath}" "${agentScript}"`
-    : `ELECTRON_RUN_AS_NODE=1 ${JSON.stringify(process.execPath)} ${JSON.stringify(agentScript)}`;
+  const agentCommand = `"${process.env.WARDEN_SMOKE_NODE}" "${agentScript}"`;
   writeFileSync(join(profile, 'agent-actions.json'), JSON.stringify({
     agents: { standIn: { name: 'Stand-in agent', edit: agentCommand, read: agentCommand } },
     actions: require('../dist/agent.cjs').defaultCatalog.actions,

@@ -4,8 +4,8 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const electron = require('electron');
 
-// The app saves resolved paths, so resolve links such as macOS /var -> /private/var up front.
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'warden-desktop-')));
+// Match fs.promises.realpath in the app, including Windows short names and macOS symlinks.
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'warden-desktop-')));
 try {
   const screenshots = process.argv[2] === '--screenshots';
   const args = [...process.argv.slice(screenshots ? 3 : 2), join(__dirname, 'smoke.cjs')];
@@ -13,6 +13,7 @@ try {
     env: {
       ...process.env,
       WARDEN_SMOKE_ROOT: root,
+      WARDEN_SMOKE_NODE: process.execPath,
       WARDEN_SCREENSHOTS: screenshots ? '1' : '0',
       WARDEN_SMOKE_RESTART: '0',
       GIT_CONFIG_GLOBAL: join(root, 'gitconfig'),

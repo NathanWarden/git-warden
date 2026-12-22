@@ -27,6 +27,13 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: Configure Electron sandbox on Linux
+        if: runner.os == 'Linux'
+        run: |
+          # Loading Electron downloads its binary on first use.
+          node -e "require('electron')"
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - name: Desktop smoke test on Linux
         if: runner.os == 'Linux'
         run: npm run smoke -- --ozone-platform=headless
