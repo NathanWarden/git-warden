@@ -5,6 +5,7 @@ import type { BlastLevel, BlastTarget, Change, Commit, Comparison, Hunk, Review,
 import { blastLevels } from './blast';
 import type { BlastChoice, BlastState } from './blast';
 import type { useAgentRuns } from './agent-runs';
+import { startRead } from './read';
 import { message } from './message';
 
 export function useBlastRadius(active: Snapshot | undefined, mode: string, change: Change | undefined,
@@ -49,25 +50,20 @@ export function useBlastRadius(active: Snapshot | undefined, mode: string, chang
   blastKeyNow.current = blastKey;
   useEffect(() => {
     if (!blastOpen || !repo || !blastTarget) return;
-    let canceled = false;
     const id = repo, key = blastKey, target = blastTarget;
     setBlastState(state => state?.key === key ? { ...state, loading: true } : { key, loading: true });
-    void api.blastRadius(id, target).then(view => {
-      if (canceled) return;
+    return startRead(token => api.blastRadius(id, target, token), view => {
       setBlastState({ key, view, loading: false });
       if (target.level === 'branch') setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
-    }, failure => { if (!canceled) setBlastState({ key, error: message(failure), loading: false }); });
-    return () => { canceled = true; };
+    }, failure => setBlastState({ key, error: message(failure), loading: false }));
     // `active` changes on every refresh, so edits to the working tree are measured again.
   }, [blastOpen, blastKey, active]);
   const branchHead = active?.head;
   useEffect(() => {
     if (!repo || !branchHead) return;
-    let canceled = false;
     const id = repo;
-    void api.branchRisk(id, blastRemote).then(risk => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: risk })); },
-      () => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: undefined })); });
-    return () => { canceled = true; };
+    const show = (risk?: number) => setBranchRisk(risks => ({ ...risks, [id]: risk }));
+    return startRead(token => api.branchRisk(id, blastRemote, token), show, () => show());
   }, [repo, branchHead, active?.branch, active?.upstream, active?.refsVersion, blastRemote]);
   function openBlast(level: BlastLevel) {
     setBlastLevel(level);

@@ -831,6 +831,8 @@ function App() {
     if (!tab) return;
     const tabs = latest.tabs.filter(item => item !== tab);
     saveSession({ tabs, activePath: path === latest.activePath ? tabs.at(-1)?.path ?? null : latest.activePath });
+    const id = tab.repository?.id ?? path;
+    if (agentRuns[id]?.result && !agentRuns[id].result.undo) dismissRun(id);
     const owner = JSON.stringify([tab.repository?.id ?? path, tab.repository?.identity]);
     views.current.delete(owner);
     for (const cache of [positions.current, imageViews.current, reading.current]) {

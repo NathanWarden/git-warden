@@ -148,28 +148,39 @@ const plural = (count: number, word: string) => `${count.toLocaleString('en-US')
 
 /** Lines Git counts as text in each tracked file of the working tree, so the graph can compare a change with it. */
 export interface Codebase { lines: Map<string, number>; totalLines: number; totalFiles: number }
-const codebases = new WeakMap<Worktree, Promise<Codebase>>();
-export function forgetCodebase(tree: Worktree) { codebases.delete(tree); }
+interface Counts { value: Promise<Codebase>; timer?: NodeJS.Timeout; signal?: AbortSignal }
+const codebases = new WeakMap<Worktree['repo'], Counts>();
+
+export function forgetCodebase(tree: Worktree) {
+  clearTimeout(codebases.get(tree.repo)?.timer);
+  codebases.delete(tree.repo);
+}
 
 export function codebase(tree: Worktree): Promise<Codebase> {
-  const cached = codebases.get(tree);
-  if (cached) return cached;
-  const value = tree.run(['grep', '-z', '-I', '-c', '-e', ''], { allowed: [1], limit: 256 * 1024 * 1024 }).then(data => {
-    const lines = new Map<string, number>();
-    let totalLines = 0;
-    for (const entry of data.toString('utf8').split('\n')) {
+  const key = tree.repo;
+  const cached = codebases.get(key);
+  // Reuse completed counts, but never make an agent depend on a cancelable UI request.
+  if (cached && (!cached.signal || cached.signal === tree.signal)) return cached.value;
+  const lines = new Map<string, number>();
+  let totalLines = 0;
+  const value = tree.run(['grep', '-z', '-I', '-c', '-e', ''], {
+    allowed: [1], limit: 256 * 1024 * 1024,
+    onLine(entry) {
       const split = entry.lastIndexOf('\0');
-      if (split < 0) continue;
+      if (split < 0) return;
       const count = Number(entry.slice(split + 1));
-      if (!Number.isFinite(count)) continue;
+      if (!Number.isFinite(count)) return;
       lines.set(entry.slice(0, split), count);
       totalLines += count;
-    }
-    return { lines, totalLines, totalFiles: lines.size };
-  });
-  codebases.set(tree, value);
-  const expire = () => { if (codebases.get(tree) === value) codebases.delete(tree); };
-  value.then(() => setTimeout(expire, 10_000).unref(), expire);
+    },
+  }).then(() => ({ lines, totalLines, totalFiles: lines.size }));
+  const counts: Counts = { value, signal: tree.signal };
+  codebases.set(key, counts);
+  const expire = () => { if (codebases.get(key) === counts) codebases.delete(key); };
+  value.then(() => {
+    counts.signal = undefined;
+    if (codebases.get(key) === counts) counts.timer = setTimeout(expire, 10_000).unref();
+  }, expire);
   return value;
 }
 

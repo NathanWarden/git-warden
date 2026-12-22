@@ -304,6 +304,8 @@ function closeRepository(id: string) {
   for (const read of reads.values()) if (read.id === id) read.controller.abort();
   const entry = repos.get(id);
   if (entry) { entry.stop(); forgetCodebase(entry.tree); }
+  const agent = agentRuns.get(id);
+  if (agent?.done && !agent.backup) agentRuns.delete(id);
   repos.delete(id);
 }
 
@@ -433,8 +435,7 @@ async function blastSetup() {
   return { action, env, agent: command, salt: JSON.stringify([command.read, command.edit, action.steps, action.variables]) };
 }
 
-async function blastRadius(id: string, target: BlastTarget): Promise<BlastView> {
-  const tree = lookup(id);
+async function blastRadius(tree: Worktree, target: BlastTarget): Promise<BlastView> {
   const { salt } = await blastSetup();
   const { measure: measured } = await measure(tree, target, salt);
   const cache = blastCache();
@@ -618,12 +619,13 @@ function installRoutes() {
   route('runAgentAction', (id: string, name: string, inputs?: unknown) => startAgentAction(id, name, inputs));
   route('cancelAgentAction', (id: string) => { agentRuns.get(id)?.controller.abort(); });
   route('undoAgentAction', undoAgentAction);
-  route('branchRisk', async (id: string, remote?: string) => {
-    const tree = lookup(id);
-    const key = await branchKey(tree, remote, (await blastSetup()).salt);
-    return key ? (await blastCache().get(key))?.risk : undefined;
-  });
-  route('blastRadius', blastRadius);
+  route('branchRisk', (id: string, remote?: string, token?: string) =>
+    readRepository(id, token, async tree => {
+      const key = await branchKey(tree, remote, (await blastSetup()).salt);
+      return key ? (await blastCache().get(key))?.risk : undefined;
+    }));
+  route('blastRadius', (id: string, target: BlastTarget, token?: string) =>
+    readRepository(id, token, tree => blastRadius(tree, target)));
   route('analyzeBlastRadius', analyzeBlastRadius);
   route('action', async (id: string, action: Action) => {
     const tree = lookup(id);

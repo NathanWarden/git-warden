@@ -297,8 +297,8 @@ export interface Warden {
   undoAgentAction(repo: string): Promise<boolean>;
   onAgentEvent(callback: (event: AgentEvent) => void): () => void;
   /** Measures a change with Git and returns the cached agent estimate for it, if there is one. */
-  branchRisk(repo: string, remote?: string): Promise<number | undefined>;
-  blastRadius(repo: string, target: BlastTarget): Promise<BlastView>;
+  branchRisk(repo: string, remote?: string, token?: string): Promise<number | undefined>;
+  blastRadius(repo: string, target: BlastTarget, token?: string): Promise<BlastView>;
   /** Asks the agent for a new estimate and caches it. */
   analyzeBlastRadius(repo: string, target: BlastTarget): Promise<BlastRun>;
 }

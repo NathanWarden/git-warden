@@ -134,20 +134,16 @@ function exactChange(a: Change, b: Change): boolean {
 export { checkPath, patchArgs };
 
 export class Worktree {
-  private readonly cache: { reviewIndex?: ReviewIndex } = {};
-  private signal?: AbortSignal;
-
   /** A read gets its own signal while sharing immutable review metadata. */
   forRead(signal: AbortSignal): Worktree {
-    const tree = new Worktree(this.git, this.repo, this.gitPath, this.common);
-    Object.assign(tree, { cache: this.cache, signal });
-    return tree;
+    return new Worktree(this.git, this.repo, this.gitPath, this.common, this.cache, signal);
   }
 
-  constructor(readonly git: Git, readonly repo: Repository, readonly gitPath: string, readonly common: string) {}
+  constructor(readonly git: Git, readonly repo: Repository, readonly gitPath: string, readonly common: string,
+    private readonly cache: { reviewIndex?: ReviewIndex } = {}, readonly signal?: AbortSignal) {}
 
   run(args: string[], options?: RunOptions) {
-    return this.git.run(this.repo.path, ['--literal-pathspecs', '-c', 'color.ui=false', ...args], { ...options, signal: this.signal });
+    return this.git.run(this.repo.path, ['--literal-pathspecs', '-c', 'color.ui=false', ...args], { ...options, signal: this.signal ?? options?.signal });
   }
 
   async worktrees() {
