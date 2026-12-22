@@ -129,6 +129,17 @@ code, pre { font-family: var(--mono); }
 .tree-form .check { color: var(--text); }
 .tree-form pre { max-height: 110px; overflow: auto; }
 .tree-form small { color: var(--muted); }
+.branch-menu .popover { width: min(300px, 84vw); max-height: calc(100vh - 130px); overflow-y: auto; }
+.ref-list { padding: 5px 5px 4px; }
+.ref-list header { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; color: var(--muted); font-size: 12px; }
+.ref-list header span { margin-left: auto; font-size: 11px; }
+.ref-list input { padding: 5px 9px; }
+.ref-rows { max-height: 135px; margin-top: 4px; overflow-y: auto; }
+.ref-rows button { min-height: 27px; gap: 6px; padding: 3px 6px; font-weight: 400; }
+.ref-rows button:focus-visible { outline-offset: -2px; }
+.ref-rows button[aria-current=true] { color: var(--accent); font-weight: 650; }
+.ref-check { flex: none; width: 14px; display: inline-flex; }
+.ref-rows p { padding: 5px 6px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .popover hr { border: 0; border-top: 1px solid var(--line); margin: 3px; }
 .error-bar, .operation-bar { background: color-mix(in srgb, var(--warn) 8%, var(--bar)); color: var(--warn); }
 .error-bar { padding: 6px 18px; display: flex; align-items: center; gap: 10px; flex: none; border-bottom: 1px solid var(--line); }

@@ -305,6 +305,23 @@ test('rejects invalid, duplicate and stale renames without losing either tag', a
   assert.equal(command('tag', '--list', 'new'), '');
 });
 
+test('checks out a tag with a detached HEAD, even when a branch shares its name', async t => {
+  const { tree, write, command } = await fixture(t);
+  await write('shared.txt', 'one\n');
+  command('add', '.');
+  command('commit', '-m', 'One');
+  const tagged = command('rev-parse', 'HEAD');
+  command('tag', '-a', 'v1', '-m', 'First');
+  await write('shared.txt', 'two\n');
+  command('commit', '-am', 'Two');
+  command('branch', 'v1');
+  await tree.action({ name: 'switchTag', value: 'refs/tags/v1' });
+  const snapshot = await tree.snapshot();
+  assert.equal(snapshot.branch, '(detached)');
+  assert.equal(snapshot.head, tagged);
+  await assert.rejects(tree.action({ name: 'switchTag', value: 'main' }), /Choose a local tag/);
+});
+
 test('moves lightweight and annotated tags, preserving messages and blocking stale or signed tags', async t => {
   const { tree, command } = await fixture(t);
   command('commit', '--allow-empty', '-m', 'First');

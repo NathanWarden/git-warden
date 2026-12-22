@@ -119,6 +119,8 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   write('src/routes.js', route);
   commit('Map the North Pass route', 'Adds the route summary and trail markers used by the guide.');
   git('tag', 'v1.0');
+  for (const [tag, revision] of [['v0.9', 'HEAD^'], ['v0.8', 'art'], ['v0.7', 'art^']]) git('tag', tag, revision);
+  for (const [name, revision] of [['autumn-colors', 'HEAD^'], ['lake-loop', 'art^'], ['signage', 'ridge^']]) git('branch', name, revision);
   write('guide.md', '# North Pass\n\nTake the winter detour.\n');
   git('stash', 'push', '-m', 'Winter detour notes');
   git('worktree', 'add', join(root, 'Winter routes'), '-b', 'winter');
@@ -228,6 +230,10 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("document.querySelectorAll('.tree-choice').length === 2", 'worktrees');
   await capture('worktrees', '.worktrees .popover', true);
   await click('.branch-context');
+  await click('.branch-menu summary');
+  await watch("document.querySelectorAll('.ref-list').length === 2 && document.querySelectorAll('.ref-rows button').length >= 10", 'branch menu');
+  await capture('branches', '.branch-menu .popover', true);
+  await click('.branch-menu summary');
   await click('.stash-bar button');
   await watch("document.querySelector('dialog[open]')?.textContent.includes('Winter detour notes')", 'stash');
   await capture('stashes', 'dialog[open]');

@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleHelp,
   CloudDownload, FileDiff, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
-  History, Layers3, Plus, Radar, RefreshCw, Search, Settings2, Sparkles, TriangleAlert, X,
+  History, Layers3, Plus, Radar, RefreshCw, Search, Settings2, Sparkles, Tag, TriangleAlert, X,
 } from 'lucide-react';
 import type {
   Action, ActionName, AgentAction, AgentCatalog, AgentInputs, AgentResult, BlastLevel, BlastTarget, Change, Comparison, Commit, Hunk, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
@@ -13,6 +13,7 @@ import type {
 import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
+import { RefList } from './refs';
 import { RepositoryTabs } from './tabs';
 import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
@@ -45,6 +46,8 @@ interface TabSession { tabs: RepositoryTab[]; activePath: string | null }
 
 interface Field { label: string; options?: { name: string; value: string }[]; value?: string; optional?: boolean }
 interface Form { title: string; fields: Field[]; submit: (values: string[]) => void | Promise<void>; button?: string }
+const versionOrder = new Intl.Collator(undefined, { numeric: true });
+const newestVersionFirst = (a: string, b: string) => versionOrder.compare(b, a);
 const choices = (values: string[]) => values.map(value => ({ name: value.replace(/^refs\/(?:heads|tags|remotes)\//, ''), value }));
 
 function sameAudioSide(previous: Version, next: Version) {
@@ -705,6 +708,7 @@ function App() {
     finally { running.current = false; setBusy(false); setProgress(''); }
   }, []);
 
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const active = snapshot?.repo.id === repo ? snapshot : undefined;
   const allChanges = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
   const findOptions = { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex };
@@ -1329,6 +1333,11 @@ function App() {
   const branchChoices = choices(active?.branches ?? []);
   const refs = choices(active?.refs.filter(ref => ref !== 'refs/heads/' + active.branch) ?? []);
   const tags = refs.filter(ref => ref.value.startsWith('refs/tags/'));
+  // The branch menu lists the current branch first, and tags with the highest version first.
+  const branchNames = useMemo(() => [...active?.branches ?? []].sort((a, b) => Number(b === active?.branch) - Number(a === active?.branch)),
+    [active?.branches, active?.branch]);
+  const tagNames = useMemo(() => (active?.refs ?? []).filter(ref => ref.startsWith('refs/tags/')).map(ref => ref.slice('refs/tags/'.length))
+    .sort(newestVersionFirst), [active?.refs]);
   const remotes = choices(active?.remotes.map(remote => remote.name) ?? []);
   const destination = active?.pushTarget;
   const agentRun = repo ? agentRuns[repo] : undefined;
@@ -1371,9 +1380,17 @@ function App() {
             choose={path => void guarded(async () => { await activateWorktree(path); })}
             create={entries => { setCreationError(''); setCreating(entries); void refresh(active.repo.id); }}
             remove={inspectRemoval} />
-          <details className="menu">
+          <details className="menu branch-menu" onToggle={event => setBranchMenuOpen(event.currentTarget.open)}>
             <summary title={active.branch === '(detached)' ? 'Detached HEAD' : active.branch}><GitBranch size={16} /><span className="menu-label">{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}</span><ChevronDown size={14} /></summary>
             <div className="popover" onClick={event => { if ((event.target as HTMLElement).closest('button')) event.currentTarget.parentElement?.removeAttribute('open'); }}>
+              {branchMenuOpen && <>
+                <RefList title="Branches" noun="branch" icon={<GitBranch size={14} />} names={branchNames} current={active.branch}
+                  disabled={busy} autoFocus describe={name => 'Switch to ' + name} choose={value => void run({ name: 'switch', value })} />
+                <RefList title="Tags" noun="tag" icon={<Tag size={14} />} names={tagNames} disabled={busy}
+                  describe={name => `Check out ${name} with a detached HEAD`}
+                  choose={name => void run({ name: 'switchTag', value: 'refs/tags/' + name })} />
+                <hr />
+              </>}
               <button disabled={busy} onClick={() => ask('Create branch', 'createBranch', [
                 { label: 'Branch name' }, { label: 'Start from', optional: true, value: '', options: [
                   { name: 'Current HEAD', value: '' }, ...choices(active.refs),

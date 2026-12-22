@@ -78,6 +78,14 @@ Open the repository menu to see branches, folders and change counts for trusted 
 
 Each worktree keeps its own commit draft. When you switch back during a session, Git Warden restores your selected file and scroll position. It also keeps unfinished conflict edits available for recovery if the file changes elsewhere.
 
+## Find a branch or tag from the branch menu
+
+Open the branch menu to see your local branches and, right below them, your local tags. Each list shows about five at a time and scrolls. Type in its search box to filter every branch or tag by name.
+
+![Branch menu with searchable lists of branches and tags above the other branch actions](docs/screenshots/generated/branches.png)
+
+Choose a branch to switch to it. Choose a tag to check out its commit with a detached HEAD, and create a branch there before you commit. The current branch comes first, and tags with the highest version come first.
+
 ## Find the commit that changed a line
 
 In **History**, choose **Added or removed text** to find the commit that introduced or deleted a string. You can also filter loaded commits, search Git by message or author, or choose **File history** from a file review.

@@ -1003,6 +1003,12 @@ export class Worktree {
         await run(['switch', '-c', branch, ...(secondary ? [await this.resolveRef(secondary)] : [])]); return;
       }
       case 'switch': await run(['switch', '--', argument(value)]); return;
+      case 'switchTag': {
+        // A tag is not a branch, so its commit is checked out with a detached HEAD.
+        const ref = argument(value);
+        if (!ref.startsWith('refs/tags/')) throw new Error('Choose a local tag.');
+        await run(['switch', '--detach', '--', ref]); return;
+      }
       case 'renameBranch': await run(['branch', '-m', '--', argument(value), argument(secondary)]); return;
       case 'deleteBranch': await run(['branch', '-d', '--', argument(value)]); return;
       case 'merge': await run(['merge', '--no-edit', '--', argument(value)]); return;
