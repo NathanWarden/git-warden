@@ -46,6 +46,12 @@ button, select, summary {
   min-height: 33px; border: 1px solid var(--line); color: var(--text); background: var(--raised);
   border-radius: 7px; padding: 6px 10px; white-space: nowrap; cursor: pointer;
 }
+/* The native chevron ignores padding and hugs the right edge, so draw one that lines up with it. The gray reads on both themes. */
+select {
+  appearance: none; padding-right: 30px; text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%237a879d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; background-size: 12px;
+}
 button, summary { display: inline-flex; gap: 7px; align-items: center; justify-content: center; font-weight: 550; }
 button:hover:not(:disabled), summary:hover { background: var(--hover); }
 button:disabled { cursor: default; opacity: .45; }
