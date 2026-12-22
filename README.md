@@ -195,11 +195,16 @@ npm run check
 npm test
 npm run smoke
 npm run benchmark
+npm run benchmark:memory
 npm run package
 npm run make
 ```
 
 `npm run benchmark` reports Git process counts and median times over five runs in a temporary repository with two remotes and 100 modified files. It measures a repository refresh, commit history, one text preview and a search across the commit.
+
+`npm run benchmark:memory` opens a production build with a disposable profile. It measures a 1,003-file change list, two rounds of image comparisons at 3,072 × 3,072, a 15,000-line diff and memory after closing the tab. Keep the window visible. Reports in `out/memory/` include heap sizes after garbage collection, DOM counts and canvas pixel counts. Windows with PowerShell 7 and accessible GPU Process Memory counters also reports private bytes and dedicated and shared GPU usage. These overlap, so read them separately.
+
+Use `npm run benchmark:memory -- --runs=3 --cycles=5 --idle=30` to repeat with fresh profiles, change the number of image cycles and set the final idle reading in seconds. Compare medians on the same machine with the same display scaling and GPU acceleration.
 
 The Git and agent tests use disposable local repositories and a stand-in agent script. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npm run smoke -- --ozone-platform=headless`.
 
