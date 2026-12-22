@@ -9,7 +9,7 @@ import type {
 } from '../shared';
 import { audioMime, escapeIgnore, ignoreSuggestions, localIgnoreTarget, sharedFolders } from '../shared';
 export { escapeIgnore, ignoreSuggestions, sharedFolders };
-import { compile, diffSegments, findMatches } from '../search';
+import { compile } from '../search';
 
 const previewLimit = 24 * 1024 * 1024;
 const imagePath = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
@@ -32,6 +32,7 @@ export function redact(value: string): string {
 
 interface RunOptions {
   signal?: AbortSignal;
+  onLine?: (line: string) => void;
   input?: string | Buffer;
   allowed?: number[];
   limit?: number;
@@ -57,7 +58,21 @@ export class Git {
       let size = 0, stderr = '', bounded = false;
       child.on('error', (error: NodeJS.ErrnoException) => reject(error.code === 'ENOENT'
         ? new Error('Git could not start. Choose an installed Git executable in Settings.') : error));
-      child.stdout.on('data', (chunk: Buffer) => {
+      let partial = '';
+      if (options.onLine) child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: Buffer | string) => {
+        if (typeof chunk === 'string') {
+          size += Buffer.byteLength(chunk);
+          if (size > (options.limit ?? previewLimit)) {
+            if (!bounded) { bounded = true; child.kill(); }
+            return;
+          }
+          const lines = chunk.split('\n');
+          lines[0] = partial + lines[0];
+          partial = lines.pop()!;
+          for (const value of lines) options.onLine!(value);
+          return;
+        }
         size += chunk.length;
         if (size <= (options.limit ?? previewLimit)) chunks.push(chunk);
         else if (!bounded) { bounded = true; child.kill(); }
@@ -75,6 +90,7 @@ export class Git {
       });
       child.stdin.end(options.input);
       child.on('close', code => {
+        if (partial && !bounded) options.onLine?.(partial);
         if (bounded) reject(new Error('Git output is too large to preview.'));
         else if (code !== null && (code === 0 || options.allowed?.includes(code))) accept(Buffer.concat(chunks));
         else {
@@ -755,37 +771,60 @@ export class Worktree {
     const { pattern, error } = compile(options);
     if (error) throw new Error('Invalid pattern: ' + error);
     if (!pattern) return [];
-    const matching = (hunks: Hunk[]) => findMatches(diffSegments(hunks), options, 1).total > 0;
-    const fromPatch = (data: Buffer, area: FileMatch['area']) =>
-      patchFiles(data.toString('utf8')).filter(file => matching(file.hunks)).map(file => ({ area, path: file.path }));
-    const tooLarge = (failure: unknown) => {
-      throw failure instanceof Error && failure.message === 'Git output is too large to preview.'
-        ? new Error('These changes are too large to search.') : failure;
+    const matches: FileMatch[] = [];
+    const test = (text: string) => {
+      pattern.lastIndex = 0;
+      for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+        if (match[0].length) return true;
+        pattern.lastIndex++;
+      }
+      return false;
+    };
+    const scan = async (args: string[], area: FileMatch['area']) => {
+      let path: string | undefined, hunk = false, found = false;
+      const onLine = (line: string) => {
+        if (line.startsWith('diff --')) { path = undefined; hunk = found = false; return; }
+        if (found) return;
+        if (!hunk && line.startsWith('--- ')) path = patchPath(line.slice(4), 'a/');
+        else if (!hunk && line.startsWith('+++ ')) path = patchPath(line.slice(4), 'b/') ?? path;
+        else {
+          if (line.startsWith('@@')) hunk = true;
+          if (hunk && path && test(/^[+ -]/.test(line) ? line.slice(1) : line)) {
+            matches.push({ area, path });
+            found = true;
+          }
+        }
+      };
+      try { await this.run(args, { limit: searchLimit, onLine }); }
+      catch (error) {
+        if (error instanceof Error && error.message === 'Git output is too large to preview.') {
+          throw new Error('These changes are too large to search.');
+        }
+        throw error;
+      }
     };
     if (input) {
       const comparison = await this.comparison(input);
       const base = comparison.base ?? line(await this.run(['hash-object', '-t', 'tree', '--stdin'], { input: '' }));
-      return fromPatch(await this.run([...patchArgs, base, comparison.target], { limit: searchLimit }).catch(tooLarge), 'history');
+      await scan([...patchArgs, base, comparison.target], 'history');
+      return matches;
     }
-    const [status, unstaged, staged] = await Promise.all([
-      this.status(),
-      this.run(patchArgs, { limit: searchLimit }).catch(tooLarge),
-      this.run([...patchArgs, '--cached'], { limit: searchLimit }).catch(tooLarge),
-    ]);
-    const matches = [...fromPatch(staged, 'staged'), ...fromPatch(unstaged, 'unstaged')];
-    const untracked = status.changes.filter(change => change.area === 'untracked').map(change => change.path);
-    for (let index = 0; index < untracked.length; index += 8) {
-      const batch = untracked.slice(index, index + 8);
-      const versions = await Promise.all(batch.map(path => this.working(path).catch(() => missing)));
-      versions.forEach((value, offset) => {
-        if (value.kind !== 'text' || !value.text) return;
-        const lines = value.text.split('\n');
-        const complete = value.text.endsWith('\n');
-        if (complete) lines.pop();
-        const header = '@@ -0,0 +1' + (lines.length === 1 ? '' : ',' + lines.length) + ' @@';
-        const hunk = { header, lines: [...lines.map(text => '+' + text), ...(complete ? [] : ['\\ No newline at end of file'])] };
-        if (matching([hunk])) matches.push({ area: 'untracked', path: batch[offset] });
-      });
+    const [status] = await Promise.all([this.status(), scan(patchArgs, 'unstaged'), scan([...patchArgs, '--cached'], 'staged')]);
+    for (const { area, path } of status.changes) {
+      if (area !== 'untracked') continue;
+      this.signal?.throwIfAborted();
+      const value = await this.working(path).catch(() => missing);
+      if (value.kind !== 'text' || !value.text) continue;
+      const text = value.text;
+      let count = 0, found = false;
+      for (let start = 0; start < text.length;) {
+        const end = text.indexOf('\n', start);
+        count++;
+        if (test(text.slice(start, end < 0 ? undefined : end))) { found = true; break; }
+        start = end < 0 ? text.length : end + 1;
+      }
+      if (found || test('@@ -0,0 +1' + (count === 1 ? '' : ',' + count) + ' @@') ||
+          (!text.endsWith('\n') && test('\\ No newline at end of file'))) matches.push({ area, path });
     }
     return matches;
   }

@@ -43,7 +43,7 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
       pending.set(change.path, request);
       return request;
     };
-    return { load, visible, tokens, changes: review.changes };
+    return { repo, comparison: review.comparison, load, visible, tokens, changes: review.changes };
   }, [repo, review]);
 
   useEffect(() => () => {
@@ -56,11 +56,26 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
   useEffect(() => {
     if (!search) { setProgress(undefined); return; }
     let canceled = false;
+    const token = crypto.randomUUID();
+    let filtering = false;
     async function run({ source, options, header }: NonNullable<typeof search>) {
       const scan: Scan = { files: new Map(), paths: new Set(), total: header.total, capped: header.capped, skipped: 0, done: 0 };
+      // Narrow large reviews in one streamed pass. The preview still decides which lines are searchable.
+      let candidates = source.changes;
+      if (candidates.length > 4) {
+        filtering = true;
+        try {
+          const matches = await window.warden.searchChanges(source.repo, options, source.comparison, token);
+          const paths = new Set(matches.map(item => item.path));
+          candidates = candidates.filter(item => paths.has(item.path));
+        } catch { /* A patch over the stream limit can still be searched file by file. */ }
+        finally { filtering = false; }
+        if (canceled) return;
+        scan.done = source.changes.length - candidates.length;
+      }
       // Process a bounded batch in file order so late results never renumber earlier matches.
-      for (let i = 0; i < source.changes.length; i += 2) {
-        const batch = source.changes.slice(i, i + 2);
+      for (let i = 0; i < candidates.length; i += 2) {
+        const batch = candidates.slice(i, i + 2);
         const previews = await Promise.all(batch.map(change => source.load(change, () => canceled)));
         if (canceled) return;
         previews.forEach(({ diff }, index) => {
@@ -76,11 +91,13 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
           scan.total += result.total;
           scan.capped ||= result.capped;
         });
-        setProgress({ search, scan: { ...scan, files: new Map(scan.files) } });
+        // Publish at widening intervals to avoid copying a growing match map after every pair.
+        if (i && (i & (i - 1)) === 0) setProgress({ search, scan: { ...scan, files: new Map(scan.files), paths: new Set(scan.paths) } });
       }
+      setProgress({ search, scan });
     }
     void run(search);
-    return () => { canceled = true; };
+    return () => { canceled = true; if (filtering) void window.warden.cancelRead(token); };
   }, [search]);
   const scan = search && progress?.search === search ? progress.scan : undefined;
   const pending = !!search && (scan?.done ?? 0) < search.source.changes.length;
