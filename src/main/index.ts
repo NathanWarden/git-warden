@@ -15,7 +15,7 @@ import type { Action, AgentCatalog, AgentInputs, AgentResult, BlastResult, Blast
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 const origin = 'warden://app';
 const page = origin + '/index.html';
-const repos = new Map<string, { tree: Worktree; stop(): void }>();
+const repos = new Map<string, { tree: Worktree; stop(): void; acknowledge(): void }>();
 const locks = new Map<string, Promise<unknown>>();
 const pending = new Map<string, (answer?: string) => void>();
 const confirmations = new Map<string, (approved: boolean) => void>();
@@ -100,18 +100,33 @@ function cancelConfirmations() {
 
 function openWatch(tree: Worktree) {
   let timer: NodeJS.Timeout | undefined;
-  const watchers = [...new Set([tree.repo.path, tree.gitPath, tree.common])].flatMap(path => {
-    try {
-      const watcher = watch(path, { recursive: true }, (_type, filename) => {
-        if (filename?.endsWith('.lock') || (path !== tree.repo.path && filename?.startsWith('objects'))) return;
-        clearTimeout(timer);
-        timer = setTimeout(() => send('refresh', tree.repo.id), 325);
-      });
-      watcher.on('error', () => watcher.close());
-      return [watcher];
-    } catch { return []; }
-  });
-  return () => { clearTimeout(timer); watchers.forEach(watcher => watcher.close()); };
+  const stops: (() => void)[] = [];
+  const refresh = () => send('refresh', tree.repo.id);
+  for (const path of new Set([tree.repo.path, tree.gitPath, tree.common])) {
+    let retry: NodeJS.Timeout | undefined;
+    let watcher: ReturnType<typeof watch> | undefined;
+    function listen() {
+      try {
+        watcher = watch(path, { recursive: true }, (_type, filename) => {
+          if (filename?.endsWith('.lock') || filename?.match(/^(?:\.git[\\/])?objects[\\/]/) &&
+              (path !== tree.repo.path || filename.startsWith('.git'))) return;
+          clearTimeout(timer);
+          timer = setTimeout(refresh, 325);
+        });
+        watcher.once('error', recover);
+      } catch { recover(); }
+    }
+    function recover() {
+      watcher?.close();
+      retry = setTimeout(() => { refresh(); listen(); }, 10_000);
+    }
+    listen();
+    stops.push(() => { clearTimeout(retry); watcher?.close(); });
+  }
+  return {
+    acknowledge() { clearTimeout(timer); },
+    stop() { clearTimeout(timer); stops.forEach(stop => stop()); },
+  };
 }
 
 async function installAskpass() {
@@ -252,7 +267,7 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
       : settings.trustedRepositories,
     recent: linked ? settings.recent : [tree.repo.path, ...settings.recent.filter(item => item !== tree.repo.path)].slice(0, 12),
   });
-  if (!repos.has(tree.repo.id)) repos.set(tree.repo.id, { tree, stop: openWatch(tree) });
+  if (!repos.has(tree.repo.id)) repos.set(tree.repo.id, { tree, ...openWatch(tree) });
   return tree.repo;
 }
 
@@ -287,14 +302,14 @@ async function listWorktrees(tree: Worktree): Promise<WorktreeEntry[]> {
   }));
 }
 
-async function withRepositoryLock<T>(tree: Worktree, operation: () => Promise<T>) {
+async function withRepositoryLock<T>(tree: Worktree, operation: () => Promise<T>, notify = true) {
   const prior = locks.get(tree.common);
   const task = (prior?.catch(() => {}) ?? Promise.resolve()).then(operation);
   locks.set(tree.common, task);
   try { return await task; }
   finally {
     if (locks.get(tree.common) === task) locks.delete(tree.common);
-    send('refresh', tree.repo.id);
+    if (notify) send('refresh', tree.repo.id);
   }
 }
 
@@ -478,8 +493,8 @@ function installRoutes() {
     if (!output.toString().startsWith('git version ')) throw new Error('The selected file is not a Git executable.');
     settings.git = executable;
     settings.gitVersion = output.toString().trim();
-    for (const [id, { tree, stop }] of repos) {
-      repos.set(id, { tree: new Worktree(git(), tree.repo, tree.gitPath, tree.common), stop });
+    for (const [id, { tree, stop, acknowledge }] of repos) {
+      repos.set(id, { tree: new Worktree(git(), tree.repo, tree.gitPath, tree.common), stop, acknowledge });
     }
     return writeSettings();
   });
@@ -535,7 +550,10 @@ function installRoutes() {
     return target.changeCount();
   });
   route('switchWorktree', (id: string, path: string) => openRepository(path, 'open', undefined, undefined, lookup(id)));
-  route('snapshot', (id: string) => lookup(id).snapshot());
+  route('snapshot', (id: string) => {
+    repos.get(id)?.acknowledge();
+    return lookup(id).snapshot();
+  });
   route('commitTags', (id: string, commit: string) => lookup(id).commitTags(commit));
   route('tagStatus', (id: string, remote: string, tags: CommitTags['tags']) => lookup(id).tagStatus(remote, tags));
   route('diff', (id: string, change: Change, comparison?: Comparison) => lookup(id).diff(change, comparison));
@@ -591,7 +609,7 @@ function installRoutes() {
       const deleting = action.name === 'deleteRemoteTag';
       return withRepositoryLock(tree, () => tree.updateRemoteTag(action, detail =>
         deleting ? confirm('Delete remote tag?', detail, 'Delete from remote')
-          : confirm('Update remote tag?', detail, 'Update remote tag')));
+          : confirm('Update remote tag?', detail, 'Update remote tag')), false);
     }
     if (action.name === 'deleteTag' && !(await confirm('Delete local tag?',
       `Delete ${action.value?.replace(/^refs\/tags\//, '')} from this repository? Remote copies will be kept.`, 'Delete locally'))) return false;
@@ -633,7 +651,7 @@ function installRoutes() {
       'Git will attempt to restore the state from before the operation. Conflict edits may be lost.', 'Abort operation'))) return;
     if (action.name === 'stashDrop' && !(await confirm('Drop this stash?', action.value ?? '', 'Drop stash'))) return;
     if (action.name === 'amend' && !(await confirm('Amend the latest commit?', 'This replaces the current commit.', 'Amend commit'))) return false;
-    await withRepositoryLock(tree, () => tree.action(action, message => send('progress', { repo: id, message })));
+    await withRepositoryLock(tree, () => tree.action(action, message => send('progress', { repo: id, message })), false);
   });
 }
 

@@ -1,3 +1,4 @@
+import { coordinateRefresh, RecentViews } from './refresh';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -492,7 +493,9 @@ function App() {
   const [historyLimit, setHistoryLimit] = useState(150);
   const [commit, setCommit] = useState<Commit>();
   const [review, setReview] = useState<Review>();
-  const [parent, setParent] = useState(0);
+  const [parentChoice, chooseParent] = useState<{ id?: string; index: number }>({ index: 0 });
+  const parent = parentChoice.id === commit?.id ? parentChoice.index : 0;
+  const setParent = (index: number) => chooseParent({ id: commit?.id, index });
   const [comparison, setComparison] = useState<[string, string]>();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
@@ -523,16 +526,16 @@ function App() {
   const findJump = useRef(false);
   const [findStep, setFindStep] = useState(0);
   const navigation = useRef<HistoryNavigation>(null);
-  const reading = useRef(new Map<string, ReadingPosition>());
-  const imageViews = useRef(new Map<string, ImageView>());
+  const reading = useRef(new RecentViews<ReadingPosition>());
+  const imageViews = useRef(new RecentViews<ImageView>());
   const [textMode, setTextMode] = useTextMode();
   const [showDescription, setShowDescription] = useDescriptionToggle();
   const identity = repo && JSON.stringify([repo, current?.repository?.identity]);
   const draftKey = identity && 'commit:' + identity;
   const [conflictDrafts, setConflictDrafts] = useState(new Map<string, { original: Conflict; text: string }>());
-  const positions = useRef(new Map<string, [number, number]>());
+  const positions = useRef(new RecentViews<[number, number]>());
   const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, amend, head: snapshot?.head };
-  const views = useRef(new Map<string, typeof view>());
+  const views = useRef(new RecentViews<typeof view>());
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
   const running = useRef(false);
@@ -551,7 +554,7 @@ function App() {
     setHistoryLimit(saved?.historyLimit ?? 150);
     setHistory([]);
     setCommit(saved?.commit);
-    setParent(saved?.parent ?? 0);
+    chooseParent({ id: saved?.commit?.id, index: saved?.parent ?? 0 });
     setComparison(saved?.comparison);
     setQuery(saved?.query ?? '');
     setSearchMode(saved?.searchMode ?? 'loaded');
@@ -585,7 +588,8 @@ function App() {
     } catch { setError('Could not save the commit draft on this device.'); }
   }
 
-  const refresh = useCallback(async (id: string) => {
+  const refresh = useMemo(() => coordinateRefresh(async (id: string) => {
+    if (latestRepo.current !== id) return;
     const serial = ++request.current;
     try {
       const pending = pendingSnapshot.current;
@@ -626,7 +630,7 @@ function App() {
     } catch (failure) {
       if (serial === request.current && id === latestRepo.current) setError(message(failure));
     }
-  }, []);
+  }), []);
 
   useEffect(() => {
     void api.settings().then(setSettings, failure => setError(message(failure)));
@@ -893,7 +897,7 @@ function App() {
       if (!comparison) setCommit(existing => items.find(item => item.id === existing?.id) ?? items[0]);
     }, failure => { if (!canceled) setError(message(failure)); }).finally(() => { if (!canceled) setHistoryLoading(false); });
     return () => { canceled = true; };
-  }, [repo, Boolean(active), mode, historyPath, historyLimit, head, revision, historySearchKey]);
+  }, [repo, Boolean(active), mode, historyPath, historyLimit, head, active?.branch, active?.refsVersion, historySearchKey]);
 
   const commitId = commit?.id;
   useEffect(() => {
@@ -1206,6 +1210,11 @@ function App() {
     if (!tab) return;
     const tabs = latest.tabs.filter(item => item !== tab);
     saveSession({ tabs, activePath: path === latest.activePath ? tabs.at(-1)?.path ?? null : latest.activePath });
+    const owner = JSON.stringify([tab.repository?.id ?? path, tab.repository?.identity]);
+    views.current.delete(owner);
+    for (const cache of [positions.current, imageViews.current, reading.current]) {
+      for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
+    }
     void api.close(tab.repository?.id ?? path).catch(failure => setError(message(failure)));
   }
 

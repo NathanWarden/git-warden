@@ -11,6 +11,7 @@ await Promise.all([
       agent: 'src/main/agent.ts',
       blast: 'src/main/blast.ts',
       search: 'src/search.ts',
+      refresh: 'src/renderer/refresh.ts',
     },
     bundle: true,
     platform: 'node',
