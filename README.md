@@ -90,7 +90,7 @@ Choose a branch to switch to it. Choose a tag to check out its commit with a det
 
 ## Find the commit that changed a line
 
-In **History**, choose **Added or removed text** to find the commit that introduced or deleted a string. You can also filter loaded commits, search Git by message or author, or choose **File history** from a file review.
+In **History**, choose **Diff** to find the commit that introduced or deleted a string. Choose **Commits** to filter loaded commits. You can also search Git by message or author, or choose **File history** from a file review.
 
 Scroll through every changed file in a commit or revision comparison. The dropdown tracks the file at the top of the view. Choose any file to jump to it. Git Warden loads nearby previews as you scroll.
 

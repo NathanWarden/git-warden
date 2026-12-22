@@ -382,10 +382,10 @@ function Graph({ commit }: { commit: Commit }) {
 type SearchMode = 'loaded' | HistorySearch['kind'];
 const historyDate = new Intl.DateTimeFormat();
 const searchModes: Record<SearchMode, [label: string, placeholder: string]> = {
-  loaded: ['Loaded commits', 'Search loaded commits'],
+  loaded: ['Commits', 'Search loaded commits'],
   message: ['Messages', 'Search commit messages in Git'],
   author: ['Authors', 'Search author names and emails in Git'],
-  changes: ['Added or removed text', 'Search text that commits added or removed'],
+  changes: ['Diff', 'Search text that commits added or removed'],
 };
 
 function HistoryList({ commits, selected, select, path, clear, count, more, busy, query, setQuery, searchMode, setSearchMode }: {
