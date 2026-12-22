@@ -178,7 +178,7 @@ button[data-alternate]::after {
 .file-row { min-height: 40px; padding: 5px 8px; margin-top: 2px; }
 .file-list .windowed { display: flow-root; }
 .windowed .file-row { height: 44px; }
-.code-scroll .windowed td { height: 22px; padding-block: 0; line-height: 22px; }
+.code-scroll .windowed td, .windowed-hunks .code-scroll td { height: 22px; padding-block: 0; line-height: 22px; }
 .file-row > svg { color: var(--muted); }
 .file-row[aria-pressed="true"], .commit-row[aria-current="true"] { background: var(--accent-bg); color: var(--text); }
 .file-row[aria-current="true"], .commit-row[aria-current="true"] { border-color: color-mix(in srgb, var(--accent), transparent 70%); }
@@ -248,7 +248,8 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .history-file { display: flow-root; overflow: clip; border-bottom: 1px solid var(--line); }
 .history-file .image-review { height: clamp(320px, 55vh, 740px); }
 .history-file .text-diff, .history-file .audio-review { overflow: visible; }
-.history-file .hunk:last-child { margin-bottom: 0; }
+.hunk-slot { display: flow-root; }
+.history-file .hunk-slot:last-child .hunk { margin-bottom: 0; }
 .text-diff { overflow: auto; flex: 1; padding: 14px 18px; }
 .hunk { border: 1px solid var(--line); border-radius: 9px; margin-bottom: 12px; overflow: hidden; }
 .hunk-header { min-height: 37px; padding: 4px 10px; background: var(--accent-bg); color: var(--accent); display: flex; align-items: center; gap: 9px; justify-content: space-between; }
@@ -256,6 +257,8 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .code-scroll { overflow: auto; }
 .code-scroll table { border-collapse: collapse; min-width: 100%; font: 12px/1.7 var(--mono); }
 .code-scroll td { white-space: pre; vertical-align: top; }
+.code-scroll .code-size td { height: 0; padding-block: 0; line-height: 0; }
+.code-size i { display: block; height: 0; }
 .code-scroll .added { color: var(--good); background: var(--add-bg); }
 .code-scroll .removed { color: var(--bad); background: var(--remove-bg); }
 .code-scroll .note, .line-number { color: var(--muted); }
@@ -273,8 +276,8 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .diff-mode { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .diff-mode select { color: var(--text); }
 /* Size to the longest line so the wipe range spans the text, not empty space.
-   --wipe-width widens every hunk of a file to its widest hunk, so the wipe lines up across hunks. */
-.wipe-code { --wipe-handle-size: 26px; position: relative; display: grid; width: max-content; min-width: var(--wipe-width, 0); margin-inline: 13px; padding-top: var(--wipe-handle-size); }
+   Every hunk reserves the file's longest line through .code-size, so the wipe lines up across hunks. */
+.wipe-code { --wipe-handle-size: 26px; position: relative; display: grid; width: max-content; margin-inline: 13px; padding-top: var(--wipe-handle-size); }
 .wipe-layer { grid-area: 1 / 1; }
 .wipe-code .line-number, .wipe-code .marker { display: table-cell; }
 .wipe-code td:last-child { width: 100%; }

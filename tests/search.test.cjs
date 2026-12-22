@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { compile, conflictSegments, diffSegments, findMatches, headerId, hunkRows, rowId } = require('../dist/search.cjs');
+const { compile, conflictSegments, diffSegments, findMatches, headerId, hunkRows, rowId, textColumns, textSize } = require('../dist/search.cjs');
 
 const options = (query, extra = {}) => ({ query, caseSensitive: false, regex: false, ...extra });
 const segments = [{ id: 'a', text: 'Foo foo FOO' }, { id: 'b', text: 'nothing' }, { id: 'c', text: 'food' }];
@@ -88,4 +88,15 @@ test('multi-file patches split by file with quoted, renamed and deleted paths', 
   const files = patchFiles(patch);
   assert.deepEqual(files.map(file => file.path), ['a.txt', 'gone.txt', 'with space.txt', 'ü.txt']);
   assert.deepEqual(files[0].hunks[0].lines, ['-old', '+--- new', '+++ odd']);
+});
+
+test('line widths count tab stops and wide characters', () => {
+  assert.equal(textColumns('plain text'), 10);
+  assert.equal(textColumns('\tx'), 9);
+  assert.equal(textColumns('ab\tx'), 9);
+  assert.equal(textColumns('é─'), 2);
+  assert.equal(textColumns('日本🗺'), 6);
+  assert.deepEqual(textSize([{ index: 0, side: 'removed', before: 9, text: 'long line' }, { index: 1, side: 'added', after: 1200, text: 'x' }]),
+    { columns: 9, digits: 4 });
+  assert.deepEqual(textSize([]), { columns: 0, digits: 1 });
 });

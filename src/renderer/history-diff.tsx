@@ -135,6 +135,8 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
 }) {
   const container = useRef<HTMLDivElement>(null);
   const heights = useRef(new Map<string, number>());
+  // The scroll position last seen, and the layout it was measured against.
+  const placed = useRef<{ y: number; changes: Change[]; offsets: number[] }>(undefined);
   const [version, resize] = useState(0);
   const [viewport, setViewport] = useState(600);
   const [loaded, redraw] = useState(0);
@@ -151,7 +153,15 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
   while (start && offsets[start] > top - 350) start--;
   while (end < changes.length && offsets[end] < top + viewport + 350) end++;
 
+  const anchorAt = (y: number, changes: Change[], offsets: number[]) => {
+    let current = Math.min(index, changes.length - 1);
+    while (current && offsets[current] > y + 0.5) current--;
+    while (current + 1 < changes.length && offsets[current + 1] <= y + 0.5) current++;
+    return { path: changes[current].path, offset: Math.max(0, y - offsets[current]) };
+  };
+
   useImperativeHandle(navigation, () => ({ jump(path) {
+    placed.current = undefined;
     setAnchor({ path, offset: 0 });
   }}), []);
 
@@ -168,6 +178,16 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
   // Restore the same file-relative offset after a placeholder above the viewport changes height.
   useLayoutEffect(() => {
     const node = container.current!;
+    // A preview can finish after a scroll but before its event. Adopt that scroll instead of undoing it.
+    // Content that shrank can also move the pane, but only to its new end.
+    const last = placed.current;
+    const y = node.scrollTop;
+    if (last && last.changes === changes && Math.abs(y - last.y) > 1
+      && (y > last.y || y < node.scrollHeight - node.clientHeight - 1)) {
+      placed.current = { ...last, y };
+      setAnchor(anchorAt(y, last.changes, last.offsets));
+      return;
+    }
     let changed = false;
     for (const section of node.querySelectorAll<HTMLElement>('.history-file')) {
       const path = section.dataset.path!;
@@ -179,6 +199,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
     }
     if (changed) { resize(value => value + 1); return; }
     node.scrollTop = top;
+    placed.current = { y: node.scrollTop, changes, offsets };
     position.path = changes[index].path;
     position.offset = offset;
     select(position.path);
@@ -207,11 +228,8 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
 
   return <div className="history-diffs" ref={container} onScroll={event => {
     const y = event.currentTarget.scrollTop;
-    let current = index;
-    while (current && offsets[current] > y + 0.5) current--;
-    while (current + 1 < changes.length && offsets[current + 1] <= y + 0.5) current++;
-    const path = changes[current].path;
-    const offset = Math.max(0, y - offsets[current]);
+    placed.current = { y, changes, offsets };
+    const { path, offset } = anchorAt(y, changes, offsets);
     if (path !== anchor.path || Math.abs(offset - anchor.offset) > 0.5) setAnchor({ path, offset });
   }}>
     <div style={{ height: offsets[start] }} />

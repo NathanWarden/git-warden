@@ -13,7 +13,7 @@ The trail badge below switched from light to dark. An exact comparison marks eve
 - Zoom or scroll the synchronized **Before**, **After** and **Diff** panels in Changes or History.
 - Choose **Exact pixel mask** to see every changed pixel or **Change magnitude** to see how much each pixel changed. **Inversion-adjusted** uses the exact mask when it detects no inversion.
 
-Image comparisons start in **Before / after wipe**. Drag the divider to compare the same area. Git Warden remembers your last **Diff mode** across Changes and History, even after a restart.
+Image comparisons start in **Before / after wipe**. Drag the divider to compare the same area. Git Warden remembers your last **Diff mode** across Changes and History, even after a restart. The comparison stays open while other files change and reloads only when the image itself changes.
 
 ![The wipe divider reveals the original badge on the left and the updated badge on the right](docs/screenshots/generated/wipe.png)
 
@@ -122,7 +122,7 @@ Use the operation bar to continue after resolving conflicts, abort the operation
 
 ## Review and stage changes
 
-**Changes** groups staged, unstaged, untracked and conflicted files. Use **Text diff** to switch between unified, side-by-side and wipe views. Side-by-side gives each version its own half of the view, with rows aligned and horizontal scrolling kept in step, so long lines never push the new version off screen. Use **Stage hunk** or **Unstage hunk** to split a file’s changes across commits.
+**Changes** groups staged, unstaged, untracked and conflicted files. Use **Text diff** to switch between unified, side-by-side and wipe views. Side-by-side gives each version its own half of the view, with rows aligned and horizontal scrolling kept in step, so long lines never push the new version off screen. Long diffs draw only the part you are viewing, so files with thousands of lines or hunks stay responsive. Use **Stage hunk** or **Unstage hunk** to split a file’s changes across commits.
 
 ![Side-by-side route edits with both matches for ridge highlighted and the Stage hunk action visible](docs/screenshots/generated/hunks.png)
 
