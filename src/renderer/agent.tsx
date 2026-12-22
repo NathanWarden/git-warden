@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef } from 'react';
 import { ChevronDown, Sparkles, Square, Undo2, X } from 'lucide-react';
 import type { AgentAction, AgentCatalog, AgentContext, AgentInputs, AgentResult, Change, Conflict, Hunk, Snapshot } from '../shared';
-import { agentBlocker, conflictRegions } from '../shared';
+import { agentBlocker, conflictRegions, usesRemote } from '../shared';
+import { remoteHint, useOptionKey } from './remotes';
 
 /** What the renderer shows about the latest agent action in one repository. */
 export interface AgentRunView { name: string; steps: string[]; log: string; result?: AgentResult }
@@ -14,10 +15,11 @@ function closeMenu(element: HTMLElement) {
   element.closest('details')?.removeAttribute('open');
 }
 
-export function AgentMenu({ catalog, snapshot, running, reload, start, edit }: {
+export function AgentMenu({ catalog, snapshot, running, reload, start, chooseRemote, edit }: {
   catalog?: AgentCatalog; snapshot: Snapshot; running: boolean;
-  reload: () => void; start: (action: AgentAction) => void; edit: () => void;
+  reload: () => void; start: (action: AgentAction) => void; chooseRemote: (action: AgentAction) => void; edit: () => void;
 }) {
+  const held = useOptionKey();
   const agent = catalog?.agents.find(item => item.id === catalog.agent);
   return <details className="menu agent-menu" onToggle={event => { if (event.currentTarget.open) reload(); }}>
     <summary><Sparkles size={16} />Agent<ChevronDown size={14} /></summary>
@@ -25,8 +27,13 @@ export function AgentMenu({ catalog, snapshot, running, reload, start, edit }: {
       {catalog?.error && <p className="agent-error" role="alert">{catalog.error}</p>}
       {agentActions(catalog, 'menu').map(action => {
         const blocker = running ? 'An agent action is already running.' : agentBlocker(action, snapshot);
-        return <button key={action.name} disabled={Boolean(blocker)} title={blocker}
-          onClick={event => { closeMenu(event.currentTarget); start(action); }}>
+        const canChoose = usesRemote(action) && snapshot.remotes.length > 0;
+        return <button key={action.name} disabled={Boolean(blocker)} title={blocker ?? (canChoose ? remoteHint : undefined)}
+          data-alternate={held && canChoose && !blocker || undefined}
+          onClick={event => {
+            closeMenu(event.currentTarget);
+            if (event.altKey && canChoose) chooseRemote(action); else start(action);
+          }}>
           <span><strong>{action.name}</strong>{action.description && <small>{blocker ?? action.description}</small>}</span>
         </button>;
       })}

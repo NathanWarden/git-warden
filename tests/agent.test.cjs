@@ -44,10 +44,10 @@ async function fixture(t) {
     else console.log('\`\`\`\\nDescribe the ridge\\n\\nAdds the eastern approach.\\n\`\`\`');
   `);
   const agent = mode => `${quote(process.execPath)} ${quote(script)} ${mode}`;
-  const run = (item, mode = 'edit', signal = new AbortController().signal) => {
+  const run = (item, mode = 'edit', signal = new AbortController().signal, inputs = undefined) => {
     const events = [];
     return runAgentAction({
-      tree, action: item, signal, env: process.env, lock: operation => operation(),
+      tree, action: item, signal, inputs, env: process.env, lock: operation => operation(),
       agent: { name: 'Test agent', edit: agent(mode), read: agent('read') },
       emit: (kind, text) => events.push([kind, text]),
     }).then(result => ({ ...result, events }));
@@ -89,6 +89,27 @@ test('Update from main merges cleanly without asking the agent', async t => {
   assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/main'), 'fast-forwarded to origin/main');
   assert.deepEqual(result.events.filter(([kind]) => kind === 'step').map(([, text]) => text),
     ['git fetch origin main', 'git merge --no-edit origin/main', 'No conflicts, so the agent was not needed']);
+});
+
+test('Update from main uses a chosen remote and finds its main branch', async t => {
+  const { root, work, other, run } = await fixture(t);
+  const update = remote => run(action('Update from main'), 'edit', undefined, { remote });
+  const steps = result => result.events.filter(([kind]) => kind === 'step').map(([, text]) => text).slice(0, 2);
+  const project = join(root, 'project.git');
+  git(root, 'init', '--bare', '-b', 'master', project);
+  git(work, 'remote', 'add', 'project', project);
+  git(other, 'commit', '-q', '--allow-empty', '-m', 'Project work');
+  git(other, 'push', '-q', project, 'main:master');
+  // The remote has never been fetched, and the local and origin main branches have another name.
+  const result = await update('project');
+  assert.equal(result.status, 'done', result.message);
+  assert.deepEqual(steps(result), ['git fetch project master', 'git merge --no-edit project/master']);
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(other, 'rev-parse', 'HEAD'));
+  assert.deepEqual(steps(await update('project')), steps(result), 'the fetched branch wins over the local main');
+  assert.deepEqual(steps(await update('origin')), ['git fetch origin main', 'git merge --no-edit origin/main']);
+  const missing = await update('missing');
+  assert.equal(missing.status, 'failed');
+  assert.equal(missing.message, 'Choose a configured remote.');
 });
 
 test('Update from main hands conflicts to the agent and leaves them for review', async t => {

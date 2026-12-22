@@ -25,12 +25,14 @@ Switch to the **Blast radius** tab at the bottom of the review pane to see how m
 
 ![The Blast radius tab fills the review pane and shows the uncommitted route change touching 1.4% of the codebase and reaching 3.4%, with a moderate risk of 46 and the two files that depend on it](docs/screenshots/generated/blast-radius.png)
 
-- Switch between **Hunk**, **File**, **Commit**, **Branch**, **Working changes** and **Revisions**. The tab starts on **Branch**, which compares your branch with the main branch from where they split. **Working changes** covers everything you haven't committed, including untracked files. **Revisions** measures the two revisions chosen in **Compare revisions**.
+- Switch between **Hunk**, **File**, **Commit**, **Branch**, **Working changes** and **Revisions**. The tab starts on **Branch**, which compares your branch with the main branch from where they split. If you have more than one remote, **Compare with** picks whose main branch to use, such as the original project when you work on a fork. **Automatic** uses the remote your branch tracks. The choice lasts until you quit. **Working changes** covers everything you haven't committed, including untracked files. **Revisions** measures the two revisions chosen in **Compare revisions**.
 - Choose **Blast radius** on a hunk, or in the History header for a commit or revision comparison, to open the tab at that level.
 - Git measures the change and the codebase. **Analyze** asks your coding agent which files depend on the change and how risky it is. The agent only reads the repository, and its progress appears in the agent bar.
 - Graphs are kept in memory and in the `blast-cache` folder inside Git Warden's settings folder. Returning to a change shows its graph without asking the agent again, even after a restart. Editing the code, switching agents or editing the prompt makes a new graph. **Analyze again** asks the agent anyway.
 - A graph takes about 4 KB for a hunk and about 60 KB for a large branch. The cache holds up to 100 MB, which is about 1,700 large branch graphs. Past that, the oldest graphs are dropped first from both memory and disk. The tab shows how much the cache holds. To clear it, quit Git Warden and delete the folder.
 - The dot on the tab takes the color of the branch's latest graph.
+
+![The Branch level comparing main with upstream/main, with upstream chosen under Compare with](docs/screenshots/generated/blast-remote.png)
 
 ## Wipe between two versions of text
 
@@ -52,7 +54,7 @@ Git Warden previews WAV, MP3, Ogg Vorbis, Ogg Opus, FLAC and M4A up to 24 MiB pe
 
 The **Agent** menu runs one-click actions with a coding agent CLI installed on your computer, such as Claude Code or Codex. Git Warden runs the Git steps itself and calls the agent only for the parts that need judgment. You then review the result in Git Warden.
 
-- **Update from main** fetches the remote’s main branch and merges it into your branch. If the merge stops with conflicts, the agent resolves them.
+- **Update from main** fetches the remote’s main branch and merges it into your branch. If the merge stops with conflicts, the agent resolves them. Hold Option on macOS, or Alt on Windows and Linux, while choosing it to pick the remote, such as the original project when you work on a fork. This works for any action in the menu that uses `{remote}`.
 - **Resolve conflicts** appears in the merge or rebase bar and asks the agent to resolve the conflicted files.
 - **Draft commit message** appears under the commit form. It sends the staged diff and your recent commit subjects to the agent and fills in the summary and description.
 - **Commit with an empty summary** to let the agent write the message. If nothing is staged, every change is staged first and the agent writes the message for all of them. Git Warden commits with that message right away. If you type a summary, **Commit** works as usual and doesn’t use the agent.
@@ -151,10 +153,17 @@ Use the **+** beside **Stashes** to save changes, including untracked files, wit
 - **Branches.** Create, switch, rename or delete merged branches. Merge into the current branch or rebase it onto another revision.
 - **Remotes.** Add or remove remotes, edit fetch and push URLs separately, publish a branch, fetch and push. Ahead and behind counts show how the branch compares with its upstream.
 - **Pull.** A normal pull only fast-forwards. If the histories diverge, choose **Pull with merge** or **Pull with rebase**.
+- **Choose a remote.** Hold Option on macOS, or Alt on Windows and Linux, while clicking **Fetch**, **Pull**, **Pull with merge**, **Pull with rebase** or **Push** to pick the remote for that one action. A [dot](#keyboard-shortcuts) marks these buttons while you hold the key. Pull and push use the branch with the same name on that remote, or your upstream branch if the remote is the one you track. Your upstream doesn’t change. Without the key, **Fetch** covers every remote. **Publish** and **Push tag** always ask.
+
+![The Fetch from remote dialog with a list for choosing which remote to use](docs/screenshots/generated/choose-remote.png)
 
 ## Keyboard shortcuts
 
 Use Command in place of Ctrl on macOS for the actions below.
+
+Hold Option on macOS, or Alt on Windows and Linux, to see which buttons have an alternate behavior. A dot in a button’s upper right corner means that clicking it now does something different from a normal click. For fetch, pull, push and **Update from main**, the alternate behavior is choosing a remote.
+
+![Fetch, Pull and Push with a dot in the upper right corner while Option is held](docs/screenshots/generated/option-held.png)
 
 | Shortcut | Action |
 | --- | --- |
@@ -165,6 +174,7 @@ Use Command in place of Ctrl on macOS for the actions below.
 | Ctrl+T | Stage or unstage selected files |
 | Ctrl+U | Unstage selected staged files |
 | Ctrl+J | Review a discard or deletion before confirming |
+| Option-click (macOS) / Alt-click | Choose the remote for a fetch, pull, push or **Update from main** |
 | Shift+F10 | Open the focused file’s menu |
 
 ## Run locally

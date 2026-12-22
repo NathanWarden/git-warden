@@ -14,6 +14,7 @@ import type { ImageView } from './review';
 import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RefList } from './refs';
+import { RemoteButton } from './remotes';
 import { RepositoryTabs } from './tabs';
 import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
@@ -770,6 +771,12 @@ function App() {
   const [blastState, setBlastState] = useState<BlastState>();
   // The cached risk of each repository's branch, which colors the Blast radius tab.
   const [branchRisk, setBranchRisk] = useState<Record<string, number | undefined>>({});
+  // The remote each repository's branch is compared with, shared by its worktrees. Unset follows the tracked remote.
+  const [blastRemotes, setBlastRemotes] = useState<Record<string, string | undefined>>({});
+  const chosenBlastRemote = active && blastRemotes[active.repo.common];
+  const blastRemote = active?.remotes.some(item => item.name === chosenBlastRemote) ? chosenBlastRemote : undefined;
+  const blastRemoteNow = useRef(blastRemote);
+  blastRemoteNow.current = blastRemote;
   const blastChoices = blastLevels.map(({ level, label }): BlastChoice => {
     const pick = (target?: BlastTarget, reason?: string) => ({ level, label, target, reason });
     const shown = review?.comparison;
@@ -781,7 +788,7 @@ function App() {
         ? pick({ level, change, comparison: change.area === 'history' ? shown : undefined }) : pick(undefined, 'Select a file to measure it.');
       case 'commit': return mode === 'history' && commit && !comparison && shown
         ? pick({ level, comparison: shown }) : pick(undefined, 'Select a commit in History to measure it.');
-      case 'branch': return pick({ level });
+      case 'branch': return pick({ level, remote: blastRemote });
       case 'working': return active?.changes.some(item => item.area !== 'conflict')
         ? pick({ level }) : pick(undefined, 'There are no uncommitted changes.');
       case 'range': return mode === 'history' && comparison && shown
@@ -810,10 +817,10 @@ function App() {
     if (!repo || !branchHead) return;
     let canceled = false;
     const id = repo;
-    void api.blastRadius(id, { level: 'branch' }).then(view => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk })); },
+    void api.blastRadius(id, { level: 'branch', remote: blastRemote }).then(view => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk })); },
       () => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: undefined })); });
     return () => { canceled = true; };
-  }, [repo, branchHead]);
+  }, [repo, branchHead, blastRemote]);
   function openBlast(level: BlastLevel) {
     setBlastLevel(level);
     setBlastOpen(true);
@@ -836,7 +843,10 @@ function App() {
       finish(run);
       if (!view) return;
       if (blastKeyNow.current === key) setBlastState({ key, view, loading: false });
-      if (target.level === 'branch') setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
+      // The tab's color belongs to the remote being compared now, which can change while the agent works.
+      if (target.level === 'branch' && (latestRepo.current !== id || blastRemoteNow.current === target.remote)) {
+        setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
+      }
     }, failure => finish({ status: 'failed', message: message(failure), undo: false }));
   }
 
@@ -1340,6 +1350,11 @@ function App() {
     .sort(newestVersionFirst), [active?.refs]);
   const remotes = choices(active?.remotes.map(remote => remote.name) ?? []);
   const destination = active?.pushTarget;
+  const upstreamRemote = active?.remotes.find(remote => active.upstream?.startsWith(remote.name + '/'))?.name;
+  const canChooseRemote = !busy && remotes.length > 0;
+  const canPullFrom = canChooseRemote && active?.branch !== '(detached)';
+  const chooseRemote = (title: string, name: ActionName, value = destination?.remote) =>
+    ask(title, name, [{ label: 'Remote', options: remotes, value }], name === 'fetch' ? undefined : { branch: active?.branch });
   const agentRun = repo ? agentRuns[repo] : undefined;
   const agentRunning = Boolean(agentRun && !agentRun.result);
   // The action that writes a commit message when Commit is chosen with an empty summary.
@@ -1411,23 +1426,37 @@ function App() {
           </details>
           <div className="tracking">{active.upstream && <><span title={active.upstream}>{active.upstream}</span><span title="Commits ahead"><ArrowUp size={13} />{active.ahead}</span><span title="Commits behind"><ArrowDown size={13} />{active.behind}</span></>}</div>
           <div className="sync-actions">
-            <button disabled={busy || !remotes.length} onClick={() => void run({ name: 'fetch' })}><RefreshCw size={15} /> Fetch</button>
-            <button disabled={busy || !active.upstream} onClick={() => void run({ name: 'pull' })}><ArrowDown size={15} /> Pull</button>
-            {active.upstream && destination ? <button className="primary" disabled={busy}
+            <RemoteButton title="Fetch from all remotes" disabled={busy || !remotes.length} canChoose={canChooseRemote}
+              run={() => void run({ name: 'fetch' })} choose={() => chooseRemote('Fetch from remote', 'fetch')}>
+              <RefreshCw size={15} /> Fetch
+            </RemoteButton>
+            <RemoteButton title={active.upstream ? 'Pull from ' + active.upstream : 'Pull'} disabled={busy || !active.upstream} canChoose={canPullFrom}
+              run={() => void run({ name: 'pull' })} choose={() => chooseRemote('Pull from remote', 'pull', upstreamRemote)}>
+              <ArrowDown size={15} /> Pull
+            </RemoteButton>
+            {active.upstream && destination ? <RemoteButton className="primary" disabled={busy} canChoose={canChooseRemote}
               title={'Push to ' + destination.remote + '/' + destination.ref.replace('refs/heads/', '')}
-              onClick={() => void run({ name: 'push', value: destination.remote, secondary: destination.ref, branch: active.branch })}>
+              run={() => void run({ name: 'push', value: destination.remote, secondary: destination.ref, branch: active.branch })}
+              choose={() => chooseRemote('Push to remote', 'push')}>
               <ArrowUp size={15} /> <span>Push to {destination.remote}/{destination.ref.replace('refs/heads/', '')}</span>
-            </button> : <button className="primary" disabled={busy || !active.head || !remotes.length || active.branch === '(detached)'}
+            </RemoteButton> : <button className="primary" disabled={busy || !active.head || !remotes.length || active.branch === '(detached)'}
               onClick={() => ask('Publish branch', 'publish', [{ label: 'Remote', options: remotes, value: destination?.remote }], { branch: active.branch })}><ArrowUp size={15} /> Publish</button>}
             <button onClick={() => setShowRemotes(true)}>Remotes</button>
           </div>
           <AgentMenu catalog={agentCatalog} snapshot={active} running={agentRunning} reload={loadAgents} start={startAgent}
+            chooseRemote={action => setForm({ title: action.name, button: action.name,
+              fields: [{ label: 'Remote', options: remotes, value: upstreamRemote ?? destination?.remote }],
+              submit: ([remote]) => startAgent(action, { remote }) })}
             edit={() => void api.editAgentActions().catch(failure => setError(message(failure)))} />
         </div>
         {active.ahead > 0 && active.behind > 0 && <div className="operation-bar">
           <GitMerge size={17} /><span><strong>Branches diverged.</strong> {active.branch} and {active.upstream}</span>
-          <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullMerge' })}>Pull with merge</button>
-          <button disabled={busy || Boolean(active.operation)} onClick={() => void run({ name: 'pullRebase' })}>Pull with rebase</button>
+          <RemoteButton title={'Pull from ' + active.upstream} disabled={busy || Boolean(active.operation)}
+            canChoose={canPullFrom && !active.operation} run={() => void run({ name: 'pullMerge' })}
+            choose={() => chooseRemote('Pull with merge', 'pullMerge', upstreamRemote)}>Pull with merge</RemoteButton>
+          <RemoteButton title={'Pull from ' + active.upstream} disabled={busy || Boolean(active.operation)}
+            canChoose={canPullFrom && !active.operation} run={() => void run({ name: 'pullRebase' })}
+            choose={() => chooseRemote('Pull with rebase', 'pullRebase', upstreamRemote)}>Pull with rebase</RemoteButton>
         </div>}
         {active.operation && <div className="operation-bar">
           <TriangleAlert size={17} /><span><strong>{active.operation.kind} in progress</strong>{conflicts ? ' · Resolve the conflicted files to continue.' : ''}</span>
@@ -1543,7 +1572,8 @@ function App() {
             {blastOpen && <div className="review-view" id="review-blast" role="tabpanel" aria-labelledby="review-tab-blast">
               <BlastPanel choices={blastChoices} level={blastLevel} choose={setBlastLevel}
                 state={blastState?.key === blastKey ? blastState : undefined} running={agentRunning} agentFound={agentFound}
-                analyze={analyzeBlast} /></div>}
+                analyze={analyzeBlast} remotes={active.remotes.map(item => item.name)} remote={blastRemote}
+                compareWith={remote => setBlastRemotes(chosen => ({ ...chosen, [active.repo.common]: remote }))} /></div>}
             <ReviewTabs blast={blastOpen} show={setBlastOpen} risk={repo ? branchRisk[repo] : undefined} />
           </HighlightProvider></section>
         </main>

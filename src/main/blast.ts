@@ -182,11 +182,12 @@ export function patchLines(patch: string): Map<string, number> {
   return counts;
 }
 
-/** The main branch to compare the current branch with: the tracked remote's default branch, or a local one. */
-async function mainBranch(tree: Worktree, branch: string): Promise<{ name: string; ref: string }> {
+/** The main branch to compare the current branch with: the default branch of the chosen or tracked remote, or a local one. */
+async function mainBranch(tree: Worktree, branch: string, chosen?: string): Promise<{ name: string; ref: string }> {
   const remotes = line(await tree.run(['remote'])).split('\n').filter(Boolean);
+  if (chosen !== undefined && !remotes.includes(chosen)) throw new Error('Choose a configured remote.');
   const tracked = line(await tree.run(['config', '--get', `branch.${branch}.remote`], { allowed: [1] }));
-  const remote = remotes.find(item => item === tracked) ?? remotes.find(item => item === 'origin') ?? remotes[0];
+  const remote = chosen ?? remotes.find(item => item === tracked) ?? remotes.find(item => item === 'origin') ?? remotes[0];
   const refs = line(await tree.run(['for-each-ref', '--format=%(refname)', 'refs/remotes/', 'refs/heads/'])).split('\n');
   if (remote) {
     const head = line(await tree.run(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`], { allowed: [1, 128] }));
@@ -195,6 +196,7 @@ async function mainBranch(tree: Worktree, branch: string): Promise<{ name: strin
       if (refs.includes(`refs/remotes/${remote}/${candidate}`)) return { name: `${remote}/${candidate}`, ref: `refs/remotes/${remote}/${candidate}` };
     }
   }
+  if (chosen !== undefined) throw new Error(`Could not find the main branch of ${chosen}. Fetch from ${chosen} first.`);
   for (const candidate of ['main', 'master', 'trunk', 'develop']) {
     if (refs.includes(`refs/heads/${candidate}`)) return { name: candidate, ref: `refs/heads/${candidate}` };
   }
@@ -276,11 +278,11 @@ export async function measure(tree: Worktree, target: BlastTarget, salt: string)
     const { branch, head } = status;
     if (!head) throw new Error('Make a commit first.');
     if (!branch || branch === '(detached)') throw new Error('Switch to a branch first.');
-    const main = await mainBranch(tree, branch);
+    const main = await mainBranch(tree, branch, target.remote);
     const fork = line(await tree.run(['merge-base', 'HEAD', main.ref], { allowed: [1] }));
     if (!fork) throw new Error(`${branch} shares no history with ${main.name}.`);
     if (fork === head) {
-      const onMain = main.ref === `refs/heads/${branch}` || main.name.endsWith('/' + branch);
+      const onMain = target.remote === undefined && (main.ref === `refs/heads/${branch}` || main.name.endsWith('/' + branch));
       throw new Error((onMain ? `${branch} is the main branch, so there is no branch to measure.`
         : `${branch} has no commits that aren’t on ${main.name}.`) + ' Choose Working changes or a commit instead.');
     }

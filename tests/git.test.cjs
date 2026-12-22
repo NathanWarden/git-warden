@@ -552,6 +552,63 @@ test('publishes and syncs through a local remote and recognizes a linked worktre
   assert.equal((await second.snapshot()).branch, 'linked');
 });
 
+test('fetches, pulls and pushes with a chosen remote without changing the upstream', async t => {
+  const { tree, write, command } = await fixture(t);
+  const directory = await mkdtemp(join(tmpdir(), 'warden-chosen-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const [origin, fork, peer] = ['origin.git', 'fork.git', 'peer'].map(name => join(directory, name));
+  for (const [name, path] of [['origin', origin], ['fork', fork]]) {
+    git(directory, 'init', '--bare', '-b', 'main', path);
+    await tree.action({ name: 'addRemote', value: name, secondary: path });
+  }
+  await write('base.txt', 'base\n');
+  command('add', '.');
+  command('commit', '-m', 'Base');
+  // The upstream has a different name, so origin uses it and fork uses the local name.
+  command('push', '-u', 'origin', 'main:trunk');
+  await tree.action({ name: 'push', value: 'fork', branch: 'main' });
+  assert.equal(git(fork, 'rev-parse', 'main'), command('rev-parse', 'HEAD'));
+  assert.equal((await tree.snapshot()).upstream, 'origin/trunk');
+
+  git(directory, 'clone', fork, peer);
+  git(peer, 'config', 'user.email', 'warden@example.test');
+  git(peer, 'config', 'user.name', 'Warden Test');
+  const incoming = subject => {
+    git(peer, 'commit', '--allow-empty', '-m', subject);
+    git(peer, 'push');
+    return git(peer, 'rev-parse', 'HEAD');
+  };
+  const first = incoming('First');
+  const originRef = command('rev-parse', 'refs/remotes/origin/trunk');
+  git(origin, 'update-ref', 'refs/heads/other', originRef);
+  await tree.action({ name: 'fetch', value: 'fork' });
+  assert.equal(command('rev-parse', 'refs/remotes/fork/main'), first);
+  assert.equal(command('for-each-ref', 'refs/remotes/origin/other'), '');
+  await tree.action({ name: 'pull', value: 'fork', branch: 'main' });
+  assert.equal(command('rev-parse', 'HEAD'), first);
+  await tree.action({ name: 'push', value: 'origin', branch: 'main' });
+  assert.equal(git(origin, 'rev-parse', 'trunk'), first);
+  assert.equal(git(origin, 'for-each-ref', 'refs/heads/main'), '');
+  await tree.action({ name: 'pull', value: 'origin', branch: 'main' });
+
+  command('commit', '--allow-empty', '-m', 'Local');
+  const second = incoming('Second');
+  await assert.rejects(tree.action({ name: 'pull', value: 'fork' }), /fast-forward/i);
+  await tree.action({ name: 'pullMerge', value: 'fork' });
+  assert.equal(command('rev-parse', 'HEAD^2'), second);
+  command('reset', '--hard', 'HEAD^1');
+  await tree.action({ name: 'pullRebase', value: 'fork' });
+  assert.equal(command('rev-parse', 'HEAD^'), second);
+  assert.equal((await tree.snapshot()).upstream, 'origin/trunk');
+
+  for (const name of ['fetch', 'pull', 'push']) {
+    await assert.rejects(tree.action({ name, value: 'missing' }), /Choose a configured remote/);
+  }
+  for (const name of ['pull', 'push']) {
+    await assert.rejects(tree.action({ name, value: 'fork', branch: 'elsewhere' }), /active branch changed/);
+  }
+});
+
 test('handles stash operations and multiple entries', async t => {
   const { tree, write, command } = await fixture(t);
   await write('work.txt', 'base\n');

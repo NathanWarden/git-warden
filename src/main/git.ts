@@ -379,16 +379,30 @@ export class Worktree {
     })));
   }
 
+  private async configuredRemote(value?: string) {
+    const remote = argument(value);
+    if (!(await this.remotes()).some(item => item.name === remote)) throw new Error('Choose a configured remote.');
+    return remote;
+  }
+
+  /** The branch on `remote` that matches a local branch: its upstream there, or the branch with the same name. */
+  private async remoteBranch(branch: string, remote: string) {
+    const [upstreamRemote, merge] = await Promise.all([
+      this.configuration('branch.' + branch + '.remote'), this.configuration('branch.' + branch + '.merge'),
+    ]);
+    return remote === upstreamRemote && merge?.startsWith('refs/heads/') ? merge : 'refs/heads/' + branch;
+  }
+
   private async destination(branch: string, remotes: Remote[]): Promise<Snapshot['pushTarget']> {
     if (!branch || branch === '(detached)') return;
-    const [pushRemote, defaultRemote, upstreamRemote, merge] = await Promise.all([
+    const [pushRemote, defaultRemote, upstreamRemote] = await Promise.all([
       this.configuration('branch.' + branch + '.pushRemote'), this.configuration('remote.pushDefault'),
-      this.configuration('branch.' + branch + '.remote'), this.configuration('branch.' + branch + '.merge'),
+      this.configuration('branch.' + branch + '.remote'),
     ]);
     const remote = pushRemote ?? defaultRemote ?? upstreamRemote ??
       (remotes.length === 1 ? remotes[0].name : remotes.find(item => item.name === 'origin')?.name);
     if (remote && remotes.some(item => item.name === remote)) {
-      return { remote, ref: remote === upstreamRemote && merge?.startsWith('refs/heads/') ? merge : 'refs/heads/' + branch };
+      return { remote, ref: await this.remoteBranch(branch, remote) };
     }
   }
 
@@ -1048,8 +1062,7 @@ export class Worktree {
         } else {
           await run(['show-ref', '--verify', '--quiet', ref]);
         }
-        const remote = argument(secondary);
-        if (!(await this.remotes()).some(item => item.name === remote)) throw new Error('Choose a configured remote.');
+        const remote = await this.configuredRemote(secondary);
         await run(['push', '--progress', '--no-follow-tags', '--', remote, (expected?.object ?? ref) + ':' + ref]);
         return;
       }
@@ -1061,19 +1074,31 @@ export class Worktree {
       case 'editRemote': case 'editPushRemote':
         await run(['remote', 'set-url', ...(name === 'editPushRemote' ? ['--push'] : []), '--', argument(value), required(secondary)]); return;
       case 'removeRemote': await run(['remote', 'remove', '--', argument(value)]); return;
-      case 'fetch': await run(['fetch', '--progress', ...(value ? ['--', argument(value)] : ['--all'])]); return;
-      case 'pull': await run(['pull', '--progress', '--ff-only', '--no-rebase']); return;
-      case 'pullMerge': await run(['pull', '--progress', '--no-rebase', '--no-edit']); return;
-      case 'pullRebase': await run(['pull', '--progress', '--rebase']); return;
+      case 'fetch': await run(['fetch', '--progress', ...(value ? ['--', await this.configuredRemote(value)] : ['--all'])]); return;
+      case 'pull': case 'pullMerge': case 'pullRebase': {
+        const source: string[] = [];
+        if (value) {
+          const { branch } = await this.status();
+          if (branch === '(detached)') throw new Error('Switch to a local branch first.');
+          if (action.branch && action.branch !== branch) throw new Error('The active branch changed. Review the refreshed branch information.');
+          const remote = await this.configuredRemote(value);
+          source.push('--', remote, await this.remoteBranch(branch, remote));
+        }
+        const flags = { pull: ['--ff-only', '--no-rebase'], pullMerge: ['--no-rebase', '--no-edit'], pullRebase: ['--rebase'] }[name];
+        await run(['pull', '--progress', ...flags, ...source]); return;
+      }
       case 'push': case 'publish': {
         const { branch, head, upstream } = await this.status();
         const remotes = await this.remotes();
         if (!head || branch === '(detached)') throw new Error('Switch to a local branch with a commit first.');
         if (action.branch && action.branch !== branch) throw new Error('The active branch changed. Review the refreshed branch information.');
-        const target = name === 'publish' && value
-          ? { remote: argument(value), ref: 'refs/heads/' + branch } : await this.destination(branch, remotes);
+        // A push without a branch on the remote is an explicit choice of remote, not the usual destination.
+        const chosen = name === 'push' && value && !secondary;
+        const target = name === 'publish' && value ? { remote: argument(value), ref: 'refs/heads/' + branch }
+          : chosen ? { remote: argument(value), ref: await this.remoteBranch(branch, argument(value)) }
+          : await this.destination(branch, remotes);
         if (!target || !remotes.some(remote => remote.name === target.remote)) throw new Error('Choose a configured remote.');
-        if (name === 'push' && (!upstream || value !== target.remote || secondary !== target.ref)) {
+        if (name === 'push' && !chosen && (!upstream || value !== target.remote || secondary !== target.ref)) {
           throw new Error('The push destination changed. Review the refreshed branch information.');
         }
         await run(['push', '--progress', ...(name === 'publish' ? ['--set-upstream'] : []),

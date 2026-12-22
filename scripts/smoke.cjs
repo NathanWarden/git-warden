@@ -701,6 +701,73 @@ async function main() {
   await watch("document.querySelectorAll('.commit-row').length === 1 && !document.querySelector('.find-bar') && document.querySelector('.history-search input').placeholder === 'Search loaded commits'",
     'history search cleared');
 
+  const syncButton = label => `[...document.querySelectorAll('.sync-actions button')].find(b => b.textContent.trim().startsWith('${label}'))`;
+  const remoteForm = title => `document.querySelector('dialog[open][aria-label="${title}"]')`;
+  const holdOption = held => run(`window.dispatchEvent(new KeyboardEvent('${held ? 'keydown' : 'keyup'}', { key: 'Alt', altKey: ${held} }))`);
+  const chooseSecondary = async (label, title) => {
+    await watch(ready, 'ready to ' + label);
+    await holdOption(true);
+    await watch(`${syncButton(label)}?.disabled === false && ${syncButton(label)}.hasAttribute('data-alternate')`, label + ' marked with Option held');
+    await run(`${syncButton(label)}.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }))`);
+    await holdOption(false);
+    await watch("!document.querySelector('[data-alternate]')", 'marks cleared with Option released');
+    await watch(`!!${remoteForm(title)}`, title);
+    await setControl('dialog[open] select', 'secondary');
+    await run(`${remoteForm(title)}.querySelector('button.primary').click()`);
+    await watch(`!${remoteForm(title)} && ${ready}`, title + ' finished');
+    assert.equal(await run("document.querySelector('.error-bar')?.textContent ?? ''"), '');
+  };
+  const smokeBranch = command('branch', '--show-current').trim();
+  const smokeHead = command('rev-parse', 'HEAD').trim();
+  const previousUpstream = command('for-each-ref', '--format=%(upstream)', 'refs/heads/' + smokeBranch).trim();
+  command('push', 'secondary', 'HEAD:refs/heads/' + smokeBranch);
+  command('update-ref', '-d', `refs/remotes/secondary/${smokeBranch}`);
+  await chooseSecondary('Fetch', 'Fetch from remote');
+  assert.equal(command('rev-parse', `refs/remotes/secondary/${smokeBranch}`).trim(), smokeHead);
+  assert.equal(previousUpstream, '');
+  await watch(`${syncButton('Pull')}.disabled`, 'Pull unavailable without an upstream');
+  await chooseSecondary('Pull', 'Pull from remote');
+  command('push', '-u', 'origin', smokeBranch);
+  command('push', 'secondary', '--delete', smokeBranch);
+  await run("document.querySelector('[aria-label=\"Refresh repository\"]').click()");
+  await watch(`${syncButton('Push to origin')}?.disabled === false`, 'usual push destination');
+  await chooseSecondary('Push', 'Push to remote');
+  assert.equal(command('--git-dir', join(root, 'secondary.git'), 'rev-parse', smokeBranch).trim(), smokeHead);
+  assert.equal(command('for-each-ref', '--format=%(upstream:short)', 'refs/heads/' + smokeBranch).trim(), 'origin/' + smokeBranch);
+  command('push', 'secondary', 'HEAD:refs/heads/main');
+  // The action needs a clean tree, so set the fixture's changes aside while it runs.
+  const fixtureStatus = command('status', '--porcelain');
+  command('stash', 'push');
+  await run("document.querySelector('[aria-label=\"Refresh repository\"]').click()");
+  await watch(ready, 'ready to update from a chosen remote');
+  await run("document.querySelector('.agent-menu summary').click()");
+  const updateItem = "[...document.querySelectorAll('.agent-menu .popover button')].find(b => b.textContent.startsWith('Update from main'))";
+  await watch(`${updateItem}?.disabled === false`, 'Update from main available');
+  await holdOption(true);
+  await watch(`${updateItem}.hasAttribute('data-alternate')`, 'Update from main marked with Option held');
+  await holdOption(false);
+  await watch("!document.querySelector('[data-alternate]')", 'Update from main mark cleared');
+  await run(`${updateItem}.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }))`);
+  await watch(`!!${remoteForm('Update from main')}`, 'remote picker for Update from main');
+  await setControl('dialog[open] select', 'secondary');
+  await run(`${remoteForm('Update from main')}.querySelector('button.primary').click()`);
+  await watch("!!document.querySelector('.agent-bar[data-status=done]')", 'update from the chosen remote');
+  assert.match(await run("document.querySelector('.agent-bar').textContent"), /git fetch secondary main/);
+  await run("document.querySelector('[aria-label=\"Dismiss agent result\"]').click()");
+  await watch(`!document.querySelector('.agent-bar') && ${ready}`, 'chosen remote update dismissed');
+  command('stash', 'pop', '--index');
+  assert.equal(command('status', '--porcelain'), fixtureStatus);
+  await run("document.querySelector('[aria-label=\"Refresh repository\"]').click()");
+  await watch(ready, 'fixture changes restored');
+  const blastNote = text => watch(`document.querySelector('.blast-panel .blast-note')?.textContent.includes(${JSON.stringify(text)})`, text);
+  await run("document.querySelector('#review-tab-blast').click()");
+  await blastNote('main is the main branch');
+  await setControl('.blast-compare select', 'secondary');
+  await blastNote('main has no commits that aren’t on secondary/main');
+  await setControl('.blast-compare select', '');
+  await blastNote('main is the main branch');
+  await run("document.querySelector('#review-tab-diff').click()");
+
   const http = createServer((_request, response) => {
     response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Warden smoke"' });
     response.end();

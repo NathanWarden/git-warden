@@ -126,8 +126,8 @@ export function ignoreSuggestions(paths: string[], base: string) {
  * file, or the Blast radius tab.
  */
 export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk' | 'conflict' | 'blast';
-/** Values the app passes from where an action was started, such as the diff hunk. */
-export const agentInputs = ['file', 'hunk', 'hunkLines', 'input'] as const;
+/** Values the app passes from where an action was started, such as the diff hunk or a chosen remote. */
+export const agentInputs = ['file', 'hunk', 'hunkLines', 'input', 'remote'] as const;
 export type AgentInputs = Partial<Record<typeof agentInputs[number], string>>;
 /** A state the repository must be in before the action runs. */
 export type AgentRequirement = 'clean' | 'staged' | 'conflicts' | 'noOperation' | 'remote';
@@ -192,6 +192,10 @@ export interface AgentResult {
   undo: boolean;
 }
 
+/** Whether any step uses `{remote}`, so the user can choose which remote it means. */
+export const usesRemote = (action: AgentAction) =>
+  action.steps.some(step => ('git' in step ? step.git : [step.agent]).some(text => text.includes('{remote}')));
+
 /** Why an action cannot run in the repository's current state, or undefined when it can. */
 export function agentBlocker(action: AgentAction, snapshot: Pick<Snapshot, 'changes' | 'operation' | 'remotes' | 'head'>): string | undefined {
   for (const requirement of action.requires ?? []) {
@@ -216,6 +220,8 @@ export interface BlastTarget {
   comparison?: Comparison;
   /** For a hunk: its header and lines, as the review pane shows them. */
   hunk?: string;
+  /** For a branch: the remote whose main branch it is compared with, instead of the tracked one. */
+  remote?: string;
 }
 /** A file the agent says depends on the change. */
 export interface BlastDependent { path: string; reason: string; lines: number }

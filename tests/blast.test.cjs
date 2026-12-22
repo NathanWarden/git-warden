@@ -138,6 +138,27 @@ test('Git measures the branch, the working tree, a commit, a file and a hunk', a
   await assert.rejects(measure(tree, { level: 'branch' }, 'salt'), /main is the main branch, so there is no branch to measure/);
 });
 
+test('a branch can be compared with the main branch of a chosen remote', async t => {
+  const { work, tree } = await fixture(t);
+  const main = git(work, 'rev-parse', 'main'), ridge = git(work, 'rev-parse', 'ridge');
+  for (const name of ['origin', 'project']) git(work, 'remote', 'add', name, join(work, '..', name + '.git'));
+  const scope = async remote => (await measure(tree, { level: 'branch', remote }, 'salt')).measure.scope;
+  await assert.rejects(scope('project'), /Could not find the main branch of project\. Fetch from project first/);
+  git(work, 'update-ref', 'refs/remotes/origin/main', main);
+  git(work, 'commit', '-q', '--allow-empty', '-m', 'Rest day');
+  git(work, 'update-ref', 'refs/remotes/project/master', main);
+  assert.equal(await scope(), 'ridge compared with origin/main (2 commits)');
+  assert.equal(await scope('project'), 'ridge compared with project/master (2 commits)');
+  await assert.rejects(scope('missing'), /Choose a configured remote/);
+
+  // On the main branch itself, a chosen remote still gives a comparison.
+  git(work, 'switch', '-q', 'main');
+  git(work, 'reset', '-q', '--hard', ridge);
+  assert.equal(await scope('project'), 'main compared with project/master (1 commit)');
+  git(work, 'update-ref', 'refs/remotes/project/main', ridge);
+  await assert.rejects(scope('project'), /main has no commits that aren’t on project\/main/);
+});
+
 test('the estimate counts dependents that exist and are not already changed', async t => {
   const { tree } = await fixture(t);
   const measurement = await measure(tree, { level: 'branch' }, 'salt');

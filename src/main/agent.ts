@@ -228,6 +228,8 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
     .filter(name => known.has(name) || Object.hasOwn(fixed, name)));
   const cache = new Map<string, Promise<string>>();
   const line = (data: Buffer) => data.toString('utf8').trim();
+  const remoteNames = async () => line(await tree.run(['remote'])).split('\n').filter(Boolean);
+  if (inputs.remote !== undefined && !(await remoteNames()).includes(inputs.remote)) throw new Error('Choose a configured remote.');
   const status = () => tree.status();
   const get = (name: string): Promise<string> => {
     if (Object.hasOwn(fixed, name)) return Promise.resolve(fixed[name]);
@@ -249,7 +251,7 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
         return upstream;
       }
       case 'remote': {
-        const remotes = line(await tree.run(['remote'])).split('\n').filter(Boolean);
+        const remotes = await remoteNames();
         const tracked = line(await tree.run(['config', '--get', `branch.${await get('branch')}.remote`], { allowed: [1] }));
         const remote = remotes.find(item => item === tracked) ?? remotes.find(item => item === 'origin') ?? remotes[0];
         if (!remote) throw new Error('Add a remote first.');
@@ -260,9 +262,16 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
         const head = line(await tree.run(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`], { allowed: [1, 128] }));
         if (head.startsWith(remote + '/')) return head.slice(remote.length + 1);
         const refs = line(await tree.run(['for-each-ref', '--format=%(refname)', `refs/remotes/${remote}/`, 'refs/heads/'])).split('\n');
-        for (const candidate of ['main', 'master', 'trunk', 'develop']) {
-          if (refs.includes(`refs/remotes/${remote}/${candidate}`) || refs.includes(`refs/heads/${candidate}`)) return candidate;
+        const candidates = ['main', 'master', 'trunk', 'develop'];
+        const fetched = candidates.find(item => refs.includes(`refs/remotes/${remote}/${item}`));
+        if (fetched) return fetched;
+        if (inputs.remote !== undefined) {
+          // A chosen remote may never have been fetched, and its main branch can differ from the local one.
+          const listed = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(line(await tree.run(['ls-remote', '--symref', '--', remote, 'HEAD'])));
+          if (listed) return listed[1];
         }
+        const local = candidates.find(item => refs.includes(`refs/heads/${item}`));
+        if (local) return local;
         throw new Error(`Could not find the main branch of ${remote}. Add "variables": { "base": "<branch>" } to the action.`);
       }
       case 'operation': return (await tree.operation())?.kind ?? 'merge';
