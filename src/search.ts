@@ -24,6 +24,29 @@ export function hunkRows(hunk: Hunk): TextRow[] {
   });
 }
 
+const plain = /^[\x20-\x7e]*$/;
+const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f000}-\u{3ffff}]/u;
+
+/** How many monospace columns a line takes, with tab stops every eight columns and wide characters taking two. */
+export function textColumns(text: string): number {
+  if (plain.test(text)) return text.length;
+  let columns = 0;
+  for (const character of text) columns += character === '\t' ? 8 - columns % 8 : wide.test(character) ? 2 : 1;
+  return columns;
+}
+
+export interface TextSize { columns: number; digits: number }
+
+/** The room that the longest line and the longest line number need. */
+export function textSize(rows: TextRow[]): TextSize {
+  let columns = 0, number = 0;
+  for (const row of rows) {
+    columns = Math.max(columns, textColumns(row.text));
+    number = Math.max(number, row.before ?? 0, row.after ?? 0);
+  }
+  return { columns, digits: String(number).length };
+}
+
 export const headerId = (hunk: number) => hunk + ':h';
 export const rowId = (hunk: number, row: number) => hunk + ':' + row;
 export const conflictId = (side: string) => 'conflict:' + side;

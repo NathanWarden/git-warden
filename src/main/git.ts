@@ -66,10 +66,10 @@ function version(data: Buffer, path: string): Version {
   if (data.subarray(0, 200).toString().startsWith('version https://git-lfs.github.com/spec/v1\n')) {
     return { kind: 'lfs', size: data.length };
   }
-  if (imagePath.test(path)) return { kind: 'image', bytes: Uint8Array.from(data), size: data.length };
+  const hash = () => createHash('sha256').update(data).digest('hex');
+  if (imagePath.test(path)) return { kind: 'image', bytes: Uint8Array.from(data), size: data.length, hash: hash() };
   const mime = audioMime(path);
-  if (mime) return { kind: 'audio', mime, bytes: Uint8Array.from(data), size: data.length,
-    hash: createHash('sha256').update(data).digest('hex') };
+  if (mime) return { kind: 'audio', mime, bytes: Uint8Array.from(data), size: data.length, hash: hash() };
   const text = data.toString('utf8');
   return !data.includes(0) && Buffer.from(text).equals(data)
     ? { kind: 'text', text, size: data.length } : { kind: 'binary', size: data.length };

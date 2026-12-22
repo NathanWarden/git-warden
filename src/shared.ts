@@ -32,6 +32,8 @@ export interface HistorySearch { kind: 'message' | 'author' | 'changes'; query: 
 export interface AudioVersion { kind: 'audio'; size: number; bytes: Uint8Array<ArrayBuffer>; mime: string; hash: string; text?: undefined }
 export type Version = AudioVersion | {
   kind: 'missing' | 'text' | 'image' | 'binary' | 'lfs' | 'large'; size: number; text?: string; bytes?: Uint8Array;
+  /** Identifies image contents, so a refresh can keep an unchanged preview. */
+  hash?: string;
 };
 
 const audioTypes = new Map([

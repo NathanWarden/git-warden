@@ -5,10 +5,10 @@ import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 import type { ImageInfo, PixelDiffMode, PreviewReply, PreviewRequest } from './image-worker';
 import { previewRegion } from './image-geometry';
-import { Marked, useActiveRow } from './find';
-import { Windowed } from './windowed';
-import { conflictId, headerId, hunkRows, rowId } from '../search';
-import type { TextRow } from '../search';
+import { Marked, useActiveHunk, useActiveRow } from './find';
+import { Windowed, WindowedHunks } from './windowed';
+import { conflictId, headerId, hunkRows, rowId, textSize } from '../search';
+import type { TextRow, TextSize } from '../search';
 
 export function filename(path: string) { return path.split('/').at(-1) ?? path; }
 export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {
@@ -21,8 +21,9 @@ export function Empty({ title, detail }: { title: string; detail?: string }) {
   return <div className="empty"><span className="empty-icon"><FileCode2 size={24} /></span><h2>{title}</h2>{detail && <p>{detail}</p>}</div>;
 }
 
+type Pair = [TextRow | undefined, TextRow | undefined];
 function pairs(values: TextRow[]) {
-  const paired: [TextRow | undefined, TextRow | undefined][] = [];
+  const paired: Pair[] = [];
   for (let index = 0; index < values.length;) {
     const row = values[index++];
     if (row.side === 'context' || row.side === 'note') paired.push([row, row]);
@@ -39,6 +40,19 @@ function pairs(values: TextRow[]) {
 
 function marker(row?: TextRow) {
   return row?.side === 'added' ? '+' : row?.side === 'removed' ? '−' : ' ';
+}
+
+/**
+ * Reserves the width of the longest line, so a table keeps its width while only some of its rows are drawn.
+ * `numbers` is how many line number columns the table has.
+ */
+function CodeSize({ size, numbers = 1 }: { size: TextSize; numbers?: number }) {
+  return <thead className="code-size" aria-hidden="true"><tr>
+    {Array.from({ length: numbers }, (_, index) => <td className="line-number" key={index}><i style={{ width: size.digits + 'ch' }} /></td>)}
+    <td className="marker" />
+    {/* The padding of a code cell, plus a pixel for rounding. */}
+    <td><i style={{ width: `calc(${size.columns}ch + 9px)` }} /></td>
+  </tr></thead>;
 }
 
 export type TextDiffMode = 'unified' | 'split' | 'wipe';
@@ -61,10 +75,9 @@ export function useTextMode(): [TextDiffMode, (mode: TextDiffMode) => void] {
   return [mode, changeMode];
 }
 
-function WipeCode({ index, values, wipe, setWipe }: {
-  index: number; values: TextRow[]; wipe: number; setWipe: (value: number) => void;
+function WipeCode({ index, rows, size, wipe, setWipe }: {
+  index: number; rows: Pair[]; size: TextSize; wipe: number; setWipe: (value: number) => void;
 }) {
-  const rows = useMemo(() => pairs(values), [values]);
   const active = useActiveRow(index);
   const current = active >= 0 ? rows.findIndex(pair => pair.some(row => row?.index === active)) : -1;
   const drag = useRef<HTMLDivElement>(null);
@@ -75,7 +88,7 @@ function WipeCode({ index, values, wipe, setWipe }: {
   return <div className="wipe-code" ref={drag}>
     {(['before', 'after'] as const).map((layer, side) => <table key={layer} aria-label={side ? 'After text' : 'Before text'}
       className={'wipe-layer wipe-' + layer} style={{ clipPath: side ? `inset(0 0 0 ${wipe}%)` : `inset(0 ${100 - wipe}% 0 0)` }}>
-      <Windowed table rows={rows} active={current}>{(pair, row) => {
+      <CodeSize size={size} /><Windowed table rows={rows} active={current}>{(pair, row) => {
         const item = pair[side];
         return <tr className={item?.side ?? 'gap'} key={row}>
           <td className="line-number">{side ? item?.after : item?.before}</td>
@@ -95,8 +108,8 @@ function WipeCode({ index, values, wipe, setWipe }: {
   </div>;
 }
 
-function SplitCode({ index, values }: { index: number; values: TextRow[] }) {
-  const rows = useMemo(() => pairs(values), [values]);
+function SplitCode({ index, rows }: { index: number; rows: Pair[] }) {
+  const sizes = useMemo(() => [0, 1].map(side => textSize(rows.flatMap(pair => pair[side] ?? []))), [rows]);
   const active = useActiveRow(index);
   const current = active >= 0 ? rows.findIndex(pair => pair.some(row => row?.index === active)) : -1;
   const panes = useRef<(HTMLDivElement | null)[]>([]);
@@ -109,7 +122,7 @@ function SplitCode({ index, values }: { index: number; values: TextRow[] }) {
   }
   return <div className="split-panes">{(['Before', 'After'] as const).map((title, side) =>
     <div className="split-pane" key={title} ref={node => { panes.current[side] = node; }} onScroll={sync}>
-      <table aria-label={title + ' text'} className="split-code"><Windowed table rows={rows} active={current}>{(pair, row) => {
+      <table aria-label={title + ' text'} className="split-code"><CodeSize size={sizes[side]} /><Windowed table rows={rows} active={current}>{(pair, row) => {
         const item = pair[side];
         return <tr className={item?.side ?? 'gap'} key={row}>
           <td className="line-number">{side ? item?.after : item?.before}</td>
@@ -121,7 +134,8 @@ function SplitCode({ index, values }: { index: number; values: TextRow[] }) {
 }
 
 function UnifiedCode({ index, values }: { index: number; values: TextRow[] }) {
-  return <table aria-label="Unified diff" className="unified-code">
+  const size = useMemo(() => textSize(values), [values]);
+  return <table aria-label="Unified diff" className="unified-code"><CodeSize size={size} numbers={2} />
     <Windowed table rows={values} active={useActiveRow(index)}>{row =>
       <tr className={row.side} key={row.index}>
         <td className="line-number">{row.before}</td><td className="line-number">{row.after}</td>
@@ -142,36 +156,25 @@ function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
   const [state, setState] = useState({ added, wipe: added ? 0 : 50 });
   const wipe = state.added === added ? state.wipe : added ? 0 : 50;
   const setWipe = (value: number) => setState({ added, wipe: value });
-  const root = useRef<HTMLDivElement>(null);
-  // Give every hunk the width of the widest one, so the shared wipe sits at the same column in each.
-  useLayoutEffect(() => {
-    const node = root.current;
-    if (!node || mode !== 'wipe') return;
-    let current = true;
-    function measure() {
-      if (!current || !node) return;
-      node.style.removeProperty('--wipe-width');
-      const widths = [...node.querySelectorAll<HTMLElement>('.wipe-code')].map(code => code.getBoundingClientRect().width);
-      if (widths.length > 1) node.style.setProperty('--wipe-width', Math.ceil(Math.max(...widths)) + 'px');
-    }
-    measure();
-    document.fonts?.ready.then(measure);
-    return () => { current = false; node.style.removeProperty('--wipe-width'); };
-  }, [diff, mode]);
+  const active = useActiveHunk();
   const rows = useMemo(() => diff.hunks.map(hunkRows), [diff.hunks]);
-  return diff.hunks.length ? <div className="text-diff" ref={root}>{diff.hunks.map((hunk, index) => {
-    const values = rows[index];
-    return <section className="hunk" key={index} aria-label={'Hunk ' + (index + 1)}>
+  const paired = useMemo(() => mode === 'unified' ? undefined : rows.map(pairs), [rows, mode]);
+  const counts = useMemo(() => (paired ?? rows).map(hunk => hunk.length), [paired, rows]);
+  // Give every hunk the width of the file's longest line, so the shared wipe sits at the same column in each.
+  const size = useMemo(() => mode === 'wipe' ? textSize(rows.flat()) : undefined, [rows, mode]);
+  return diff.hunks.length ? <div className="text-diff"><WindowedHunks rows={counts} active={active}>{index => {
+    const hunk = diff.hunks[index];
+    return <section className="hunk" aria-label={'Hunk ' + (index + 1)}>
       <div className="hunk-header"><code><Marked id={headerId(index)} text={hunk.header} /></code><span className="hunk-actions">
         {hunkActions?.(hunk, index)}{diff.token &&
         <button className="small" disabled={busy} onClick={() => action({
           name: change.area === 'staged' ? 'unstageHunk' : 'stageHunk', change, token: diff.token, hunk: index,
         })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</span></div>
-      <div className="code-scroll">{mode === 'wipe' ? <WipeCode index={index} values={values} wipe={wipe} setWipe={setWipe} />
-        : mode === 'split' ? <SplitCode index={index} values={values} />
-        : <UnifiedCode index={index} values={values} />}</div>
+      <div className="code-scroll">{paired && size ? <WipeCode index={index} rows={paired[index]} size={size} wipe={wipe} setWipe={setWipe} />
+        : paired ? <SplitCode index={index} rows={paired[index]} />
+        : <UnifiedCode index={index} values={rows[index]} />}</div>
     </section>;
-  })}</div> : <Empty title="No text hunks" detail="This change may affect a filename, file mode, or empty file." />;
+  }}</WindowedHunks></div> : <Empty title="No text hunks" detail="This change may affect a filename, file mode, or empty file." />;
 }
 
 type ImageDiffMode = PixelDiffMode | 'wipe';

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
 const { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
@@ -41,6 +41,18 @@ if (!restart) {
   command('init', '-b', 'main');
   renameSync(missingRepo, offlineRepo);
 }
+
+// When set, runs after a snapshot is read and before the renderer receives it.
+let beforeSnapshotReply;
+let actionFinished;
+const handle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, listener) => handle(channel, async (...args) => {
+  try { return await listener(...args); }
+  finally {
+    if (channel === 'snapshot') await beforeSnapshotReply?.();
+    if (channel === 'action') actionFinished?.();
+  }
+});
 
 require('../dist/main.cjs');
 
@@ -368,6 +380,13 @@ async function main() {
       [presentSide + ' image', 'Diff image']);
   }
   const selectFile = file => run(`[...document.querySelectorAll('.file-row')].find(button => button.textContent.includes(${JSON.stringify(file)})).click()`);
+  await run("window.previousCanvas = document.querySelector('.image-panels canvas'); true");
+  writeFileSync(join(repo, 'refresh marker.txt'), 'refresh\n');
+  await watch("[...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('refresh marker.txt'))", 'refresh with an image open');
+  await delay(500);
+  assert.equal(await run('window.previousCanvas.isConnected'), true, 'an unchanged image stays loaded after a refresh');
+  unlinkSync(join(repo, 'refresh marker.txt'));
+  await watch("![...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('refresh marker.txt'))", 'refresh marker removed');
   const wide = await run(`(() => {
     const canvas = document.createElement('canvas');
     canvas.width = 2401;
@@ -440,6 +459,45 @@ async function main() {
   await watch("document.querySelector('.text-diff mark.find-current')?.textContent === 'brand new' && document.querySelector('.text-diff').scrollTop < 200", 'find jumps to an offscreen row');
   await run("document.querySelector('.find-bar input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
   await watch("!document.querySelector('.find-bar')", 'close long diff search');
+  // Compare the index with the working tree, so this file needs no commit.
+  const hunkLines = Array.from({ length: 6000 }, (_, index) => 'row ' + index);
+  writeFileSync(join(repo, 'many hunks.txt'), hunkLines.join('\n') + '\n');
+  command('add', 'many hunks.txt');
+  for (let index = 5; index < hunkLines.length; index += 10) hunkLines[index] += ' edited';
+  hunkLines[3005] = 'wide ' + 'x'.repeat(900);
+  writeFileSync(join(repo, 'many hunks.txt'), hunkLines.join('\n') + '\n');
+  const manyRows = "[...document.querySelectorAll('.file-row')].filter(button => button.textContent.includes('many hunks.txt'))";
+  await watch(manyRows + '.length === 2', 'staged and unstaged copies listed');
+  await run(manyRows + '[1].click()');
+  await watch("document.querySelector('.windowed-hunks')?.textContent.includes('row 5 edited')", 'diff with many hunks');
+  const wipeWidths = "[...new Set([...document.querySelectorAll('.wipe-code')].map(code => code.getBoundingClientRect().width))]";
+  const [fullWidth, ...otherWidths] = await run(wipeWidths);
+  assert.ok(fullWidth > 900 * 6 && !otherWidths.length, 'hunks reserve the longest line before it is drawn');
+  assert.ok(await run("document.querySelectorAll('.hunk').length < 30"), 'only nearby hunks are drawn');
+  const hunkHeight = await run("document.querySelector('.text-diff').scrollHeight");
+  await run("document.querySelector('.text-diff').scrollTop = document.querySelector('.text-diff').scrollHeight / 2");
+  await watch("document.querySelector('.text-diff').textContent.includes('wide xxx')", 'longest line drawn');
+  assert.deepEqual(await run(wipeWidths), [fullWidth], 'scrolling keeps every hunk the same width');
+  await run("document.querySelector('.text-diff').scrollTop = 9999999");
+  await watch("document.querySelector('.text-diff').textContent.includes('row 5995 edited')", 'last of many hunks');
+  assert.ok(Math.abs(await run("document.querySelector('.text-diff').scrollHeight") - hunkHeight) <= 2, 'scrolling keeps the diff height');
+  await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
+  await watch("document.activeElement === document.querySelector('.find-bar input')", 'find bar opened for many hunks');
+  await run(`(() => {
+    const input = document.querySelector('.find-bar input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'row 1005 edited');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await watch(`(() => {
+    const mark = document.querySelector('.text-diff mark.find-current')?.getBoundingClientRect();
+    const view = document.querySelector('.text-diff').getBoundingClientRect();
+    return mark && mark.top >= view.top && mark.bottom <= view.bottom;
+  })()`, 'find jumps to a hunk that was not drawn');
+  await run("document.querySelector('.find-bar input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+  await watch("!document.querySelector('.find-bar')", 'close many hunks search');
+  command('rm', '--cached', '--force', '--quiet', 'many hunks.txt');
+  unlinkSync(join(repo, 'many hunks.txt'));
+  await watch(manyRows + '.length === 0', 'many hunks file removed');
   unlinkSync(join(repo, 'brand new.txt'));
   await watch("![...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('brand new.txt'))", 'new text file removed');
   await selectFile('notes.txt');
@@ -500,6 +558,24 @@ async function main() {
   await watch(`${ready} && ${selected([a, b])}`, 'Ctrl+T unstages both files and keeps them selected');
   await shortcut('t');
   await watch(`${ready} && ${selected([a, b], 'Staged')}`, 'Ctrl+T stages the selected unstaged files');
+
+  // A refresh that read the files before an action can arrive after the action finishes.
+  let snapshotRead = false;
+  const finished = new Promise(resolve => { actionFinished = resolve; });
+  beforeSnapshotReply = async () => {
+    beforeSnapshotReply = undefined;
+    snapshotRead = true;
+    await finished;
+    await delay(100); // Let the renderer handle the action's reply first.
+  };
+  window.webContents.send('refresh');
+  await until(() => snapshotRead, 'refresh before Ctrl+T');
+  await shortcut('t');
+  await finished;
+  actionFinished = undefined;
+  await watch(`${ready} && ${selected([a, b])}`, 'an outdated refresh keeps the files selected after Ctrl+T');
+  await shortcut('t');
+  await watch(`${ready} && ${selected([a, b], 'Staged')}`, 'Ctrl+T stages the files again');
   await shortcut('u');
   await watch(`${ready} && ${selected([a, b])}`, 'Ctrl+U unstages the selection');
 
@@ -608,6 +684,22 @@ async function main() {
   const topFile = path => `${historyFiles}.selectedOptions[0].textContent.includes('${path}') && Math.abs(document.querySelector('[data-path="${path}"]').getBoundingClientRect().top - ${historyDiffs}.getBoundingClientRect().top) < 2`;
   await watch(topFile('sound.wav'), 'dropdown aligned with audio');
   assert.ok(await run("document.querySelectorAll('.history-file').length < 20"));
+  // Lay the review out again before the browser reports the scroll, as a late preview does.
+  const modeControl = "document.querySelector('.history-file .diff-mode select')";
+  await watch(`!!${modeControl}`, 'text preview beside the audio');
+  const initialMode = await run(`${modeControl}.value`);
+  const chooseTextMode = value => `(() => {
+    const control = ${modeControl};
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(control, ${JSON.stringify(value)});
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`;
+  await run(`${historyDiffs}.scrollTop = 0; ${chooseTextMode('split')}`);
+  await watch(`${historyFiles}.selectedIndex === 0 && ${historyDiffs}.scrollTop === 0`, 'manual scrolling survives a new layout');
+  await watch(`!!${modeControl}`, 'text preview at the new position');
+  await run(chooseTextMode(initialMode));
+  await run(`${historyFiles}.value = [...${historyFiles}.options].find(option => option.textContent.includes('sound.wav')).value;
+    ${historyFiles}.dispatchEvent(new Event('change', { bubbles: true }))`);
+  await watch(topFile('sound.wav'), 'dropdown aligned after manual scrolling');
   await run(`${historyDiffs}.scrollTop = 0`);
   await watch(`${historyFiles}.selectedIndex === 0`, 'dropdown tracks manual scrolling');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");

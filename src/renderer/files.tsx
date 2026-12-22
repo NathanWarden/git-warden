@@ -146,20 +146,21 @@ export function useFileSelection() {
     });
   }
 
-  function reconcile(id: string, changes: Change[]) {
-    const move = movedFiles.current;
-    if (move?.repo === id) movedFiles.current = undefined;
+  /** Apply a refresh. `known` is the pending move from when its read began; a newer move may be missing from `changes`. */
+  function reconcile(id: string, changes: Change[], known: typeof movedFiles.current) {
+    const move = movedFiles.current?.repo === id ? movedFiles.current : undefined;
+    const destinations = new Map(move && changes.filter(item => move.staged ? item.area === 'staged'
+      : isWorktreeFile(item.area)).map(item => [item.path, fileKey(item)]));
+    const moved = move?.paths.flatMap(path => destinations.get(path) ?? []) ?? [];
+    const complete = moved.length === move?.paths.length;
+    const outdated = !complete && move !== known;
+    if (move && !outdated) movedFiles.current = undefined;
     setFileSelection(selection => {
-      if (move?.repo === id && move.version === selection.version) {
-        const destinations = new Map(changes.filter(item => move.staged ? item.area === 'staged'
-          : isWorktreeFile(item.area)).map(item => [item.path, item]));
-        const files = move.paths.map(path => destinations.get(path));
-        const first = files[0];
-        if (first && files.every(item => item !== undefined)) {
-          const key = fileKey(first);
-          return { keys: new Set(files.map(item => fileKey(item!))), anchor: key, current: key, version: selection.version };
-        }
-        return { keys: new Set(), version: selection.version };
+      if (move?.version === selection.version) {
+        // The refresh that follows every action will move the selection.
+        if (outdated) return selection;
+        return complete ? { keys: new Set(moved), anchor: moved[0], current: moved[0], version: selection.version }
+          : { keys: new Set(), version: selection.version };
       }
       if (!selection.keys.size && !selection.current) return selection;
       const keys = new Set(changes.map(fileKey));
