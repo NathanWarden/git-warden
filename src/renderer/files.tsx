@@ -1,0 +1,174 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { Change } from '../shared';
+import { FileIcon, filename } from './review';
+import { Windowed } from './windowed';
+
+const areaNames = { conflict: 'Conflicts', staged: 'Staged', unstaged: 'Unstaged', untracked: 'Untracked', history: 'Changed files' } as const;
+export const fileKey = (change: Pick<Change, 'area' | 'path'>) => JSON.stringify([change.area, change.path]);
+export const isWorktreeFile = (area: Change['area']) => area === 'unstaged' || area === 'untracked';
+export type FileAction = 'stage' | 'unstage' | 'discard' | 'ignore';
+interface FileSelection { keys: Set<string>; current?: string; anchor?: string; version: number }
+interface FileMenuPosition { key: string; trigger: HTMLButtonElement; x: number; y: number }
+
+function FileMenu({ position, area, discardLabel, onClose, onAction }: {
+  position: FileMenuPosition; area: Change['area']; discardLabel: string; onClose: () => void; onAction: (action: FileAction) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = ref.current!;
+    menu.style.left = `${Math.max(4, Math.min(position.x, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(position.y, innerHeight - menu.offsetHeight - 4))}px`;
+    menu.querySelector('button')?.focus({ preventScroll: true });
+  }, [position]);
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !ref.current?.contains(event.target)) onClose();
+    }
+    window.addEventListener('pointerdown', dismiss);
+    window.addEventListener('resize', onClose);
+    window.addEventListener('scroll', onClose, true);
+    return () => {
+      window.removeEventListener('pointerdown', dismiss);
+      window.removeEventListener('resize', onClose);
+      window.removeEventListener('scroll', onClose, true);
+    };
+  }, [onClose]);
+  function invoke(action: FileAction) {
+    onClose();
+    position.trigger.focus({ preventScroll: true });
+    onAction(action);
+  }
+  return createPortal(<div className="file-menu popover" ref={ref} role="menu" aria-label="File actions"
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onClose(); }}
+    onKeyDown={event => {
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation();
+        onClose(); position.trigger.focus({ preventScroll: true });
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const items = [...event.currentTarget.querySelectorAll('button')];
+        const offset = event.key === 'ArrowDown' ? 1 : -1;
+        items[(items.indexOf(document.activeElement as HTMLButtonElement) + offset + items.length) % items.length]?.focus();
+      }
+    }}>
+    {area === 'staged' ? <button role="menuitem" onClick={() => invoke('unstage')}>Unstage <kbd>Ctrl+T</kbd></button>
+      : <button role="menuitem" onClick={() => invoke('stage')}>Stage <kbd>Ctrl+T</kbd></button>}
+    <button role="menuitem" onClick={() => invoke('ignore')}>Ignore…</button>
+    {isWorktreeFile(area) && <button role="menuitem" className="danger" onClick={() => invoke('discard')}>
+      {discardLabel} <kbd>Ctrl+J</kbd>
+    </button>}
+  </div>, document.body);
+}
+
+export function FileList({ changes, current, selection, actionsAvailable, onSelect, onAction }: {
+  changes: Change[]; current?: string; selection: Set<string>; actionsAvailable: boolean;
+  onSelect: (change: Change, group: Change[], toggle?: boolean, extend?: boolean) => void;
+  onAction: (action: FileAction) => void;
+}) {
+  const [menu, setMenu] = useState<FileMenuPosition>();
+  const closeMenu = useCallback(() => setMenu(undefined), []);
+  const menuChange = menu && changes.find(item => fileKey(item) === menu.key);
+  const unstaged = changes.filter(item => item.area === 'unstaged');
+  const untracked = changes.filter(item => item.area === 'untracked');
+  const worktreeFiles = [...unstaged, ...untracked];
+  const discarding = unstaged.some(item => selection.has(fileKey(item)));
+  const deleting = untracked.some(item => selection.has(fileKey(item)));
+  const discardLabel = deleting ? discarding ? 'Discard changes and delete untracked files' : 'Delete untracked files'
+    : 'Discard unstaged changes';
+  useEffect(() => {
+    if (!actionsAvailable || (menu && !menuChange)) closeMenu();
+  }, [actionsAvailable, closeMenu, menu, menuChange]);
+  function openMenu(change: Change, group: Change[], trigger: HTMLButtonElement, x: number, y: number) {
+    if (!actionsAvailable || change.area === 'conflict') return;
+    const key = fileKey(change);
+    if (!selection.has(key)) onSelect(change, group);
+    setMenu({ key, trigger, x, y });
+  }
+  return <div className="file-list">
+    {(Object.keys(areaNames) as Change['area'][]).map(area => {
+      const files = changes.filter(change => change.area === area);
+      const group = isWorktreeFile(area) ? worktreeFiles : files;
+      return files.length ? <section key={area}>
+        <h3>{areaNames[area]} <span>{files.length}</span></h3>
+        <Windowed rows={files}>{change => {
+          const key = fileKey(change);
+          const directory = change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
+          return <button key={key} className="file-row" aria-current={key === current ? 'true' : undefined}
+            aria-pressed={selection.has(key)} aria-haspopup={change.area !== 'conflict' ? 'menu' : undefined}
+            title={(change.oldPath ? change.oldPath + ' → ' : '') + change.path}
+            onClick={event => onSelect(change, group, event.ctrlKey || event.metaKey, event.shiftKey)}
+            onContextMenu={event => {
+              event.preventDefault();
+              openMenu(change, group, event.currentTarget, event.clientX, event.clientY);
+            }}
+            onKeyDown={event => {
+              if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+              event.preventDefault();
+              const bounds = event.currentTarget.getBoundingClientRect();
+              openMenu(change, group, event.currentTarget, bounds.left, bounds.bottom);
+            }}>
+            <FileIcon path={change.path} /><span className="file-name"><strong>{filename(change.path)}</strong>
+              {directory && <small>{directory}</small>}</span>
+            <span className={'file-status status-' + (change.area === 'conflict' ? 'conflict' : change.status[0])}
+              aria-label={{ A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', '?': 'Untracked' }[change.status[0]] ?? change.status}>
+              {change.area === 'conflict' ? '!' : change.status[0]}</span>
+          </button>;
+        }}</Windowed>
+      </section> : null;
+    })}
+    {menu && menuChange && actionsAvailable && <FileMenu position={menu} area={menuChange.area}
+      discardLabel={discardLabel} onClose={closeMenu} onAction={onAction} />}
+  </div>;
+}
+
+export function useFileSelection() {
+  const [fileSelection, setFileSelection] = useState<FileSelection>(() => ({ keys: new Set(), version: 0 }));
+  const movedFiles = useRef<{ repo: string; version: number; paths: string[]; staged: boolean }>(undefined);
+  function selectFile(item: Change, group: Change[], toggle?: boolean, extend?: boolean) {
+    const key = fileKey(item);
+    setFileSelection(selection => {
+      const groupKeys = group.map(fileKey);
+      const anchorIndex = selection.anchor === undefined ? -1 : groupKeys.indexOf(selection.anchor);
+      const prior = groupKeys.filter(groupKey => selection.keys.has(groupKey));
+      const next = { keys: new Set([key]), current: key, anchor: key, version: selection.version + 1 };
+      if (item.area === 'conflict') return next;
+      if (extend && anchorIndex >= 0) {
+        const index = groupKeys.indexOf(key);
+        next.keys = new Set(groupKeys.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1));
+        next.anchor = groupKeys[anchorIndex];
+      } else if (toggle) {
+        next.keys = new Set(prior);
+        if (next.keys.delete(key)) next.current = next.keys.values().next().value ?? key;
+        else next.keys.add(key);
+      }
+      return next;
+    });
+  }
+
+  function reconcile(id: string, changes: Change[]) {
+    const move = movedFiles.current;
+    if (move?.repo === id) movedFiles.current = undefined;
+    setFileSelection(selection => {
+      if (move?.repo === id && move.version === selection.version) {
+        const destinations = new Map(changes.filter(item => move.staged ? item.area === 'staged'
+          : isWorktreeFile(item.area)).map(item => [item.path, item]));
+        const files = move.paths.map(path => destinations.get(path));
+        const first = files[0];
+        if (first && files.every(item => item !== undefined)) {
+          const key = fileKey(first);
+          return { keys: new Set(files.map(item => fileKey(item!))), anchor: key, current: key, version: selection.version };
+        }
+        return { keys: new Set(), version: selection.version };
+      }
+      if (!selection.keys.size && !selection.current) return selection;
+      const keys = new Set(changes.map(fileKey));
+      const remaining = new Set([...selection.keys].filter(key => keys.has(key)));
+      const current = selection.current && keys.has(selection.current) ? selection.current : remaining.values().next().value;
+      if (remaining.size === selection.keys.size && current === selection.current) return selection;
+      const anchor = selection.anchor && keys.has(selection.anchor) ? selection.anchor : current;
+      return { ...selection, keys: remaining, current, anchor };
+    });
+  }
+  return { fileSelection, setFileSelection, movedFiles, selectFile, reconcile };
+}

@@ -1,20 +1,22 @@
-import { Windowed } from './windowed';
+import { fileKey, FileList, isWorktreeFile, useFileSelection } from './files';
+import type { FileAction } from './files';
+import { HistoryList, useHistory } from './history';
+import { message } from './message';
 import { startRead } from './read';
 import { coordinateRefresh, RecentViews } from './refresh';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode, RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleHelp,
   CloudDownload, FileDiff, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
-  History, Layers3, Plus, Radar, RefreshCw, Search, Settings2, Sparkles, Tag, TriangleAlert, X,
+  History, Layers3, Plus, Radar, RefreshCw, Settings2, Sparkles, Tag, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, AgentAction, AgentCatalog, AgentInputs, AgentResult, BlastLevel, BlastTarget, Change, Comparison, Commit, Hunk, CommitTags, TagStatus, HistorySearch, Confirmation, Conflict, Credentials, Diff, Review, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, AgentAction, AgentInputs, Change, Commit, Hunk, CommitTags, TagStatus, Confirmation, Conflict, Credentials, Diff, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
 } from '../shared';
 import type { ImageView } from './review';
-import { ConflictPane, Empty, FileIcon, filename, ImageModeProvider, ReviewPane, useTextMode } from './review';
+import { ConflictPane, Empty, ImageModeProvider, ReviewPane, useTextMode } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RefList } from './refs';
 import { RemoteButton } from './remotes';
@@ -22,9 +24,9 @@ import { RepositoryTabs } from './tabs';
 import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
 import { AgentBar, AgentButtons, AgentMenu, AgentStatus, conflictInputs, editsFiles, hunkInputs } from './agent';
-import type { AgentRunView } from './agent';
-import { blastLevels, BlastPanel, ReviewTabs } from './blast';
-import type { BlastChoice, BlastState } from './blast';
+import { useAgentRuns } from './agent-runs';
+import { BlastPanel, ReviewTabs } from './blast';
+import { useBlastRadius } from './use-blast';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
 import { compile, conflictSegments, diffSegments, findMatches } from '../search';
@@ -37,15 +39,8 @@ import './style.css';
 declare global { interface Window { warden: Warden } }
 const api = window.warden;
 const initialSettings: Settings = { recent: [], theme: 'dark' };
-const areaNames = { conflict: 'Conflicts', staged: 'Staged', unstaged: 'Unstaged', untracked: 'Untracked', history: 'Changed files' } as const;
-const fileKey = (change: Pick<Change, 'area' | 'path'>) => JSON.stringify([change.area, change.path]);
-const message = (error: unknown) => error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : String(error);
 type Mode = 'changes' | 'history';
 type OpenMode = 'open' | 'init' | 'clone';
-type FileAction = 'stage' | 'unstage' | 'discard' | 'ignore';
-const isWorktreeFile = (area: Change['area']) => area === 'unstaged' || area === 'untracked';
-interface FileSelection { keys: Set<string>; current?: string; anchor?: string; version: number }
-interface FileMenuPosition { key: string; trigger: HTMLButtonElement; x: number; y: number }
 interface TabSession { tabs: RepositoryTab[]; activePath: string | null }
 
 interface Field { label: string; options?: { name: string; value: string }[]; value?: string; optional?: boolean }
@@ -251,178 +246,6 @@ function CredentialModal({ prompt, finish }: { prompt: Credentials; finish: (ans
   </Modal>;
 }
 
-function FileMenu({ position, area, discardLabel, onClose, onAction }: {
-  position: FileMenuPosition; area: Change['area']; discardLabel: string; onClose: () => void; onAction: (action: FileAction) => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const menu = ref.current!;
-    menu.style.left = `${Math.max(4, Math.min(position.x, innerWidth - menu.offsetWidth - 4))}px`;
-    menu.style.top = `${Math.max(4, Math.min(position.y, innerHeight - menu.offsetHeight - 4))}px`;
-    menu.querySelector('button')?.focus({ preventScroll: true });
-  }, [position]);
-  useEffect(() => {
-    function dismiss(event: PointerEvent) {
-      if (event.target instanceof Node && !ref.current?.contains(event.target)) onClose();
-    }
-    window.addEventListener('pointerdown', dismiss);
-    window.addEventListener('resize', onClose);
-    window.addEventListener('scroll', onClose, true);
-    return () => {
-      window.removeEventListener('pointerdown', dismiss);
-      window.removeEventListener('resize', onClose);
-      window.removeEventListener('scroll', onClose, true);
-    };
-  }, [onClose]);
-  function invoke(action: FileAction) {
-    onClose();
-    position.trigger.focus({ preventScroll: true });
-    onAction(action);
-  }
-  return createPortal(<div className="file-menu popover" ref={ref} role="menu" aria-label="File actions"
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onClose(); }}
-    onKeyDown={event => {
-      if (event.key === 'Escape') {
-        event.preventDefault(); event.stopPropagation();
-        onClose(); position.trigger.focus({ preventScroll: true });
-      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const items = [...event.currentTarget.querySelectorAll('button')];
-        const offset = event.key === 'ArrowDown' ? 1 : -1;
-        items[(items.indexOf(document.activeElement as HTMLButtonElement) + offset + items.length) % items.length]?.focus();
-      }
-    }}>
-    {area === 'staged' ? <button role="menuitem" onClick={() => invoke('unstage')}>Unstage <kbd>Ctrl+T</kbd></button>
-      : <button role="menuitem" onClick={() => invoke('stage')}>Stage <kbd>Ctrl+T</kbd></button>}
-    <button role="menuitem" onClick={() => invoke('ignore')}>Ignore…</button>
-    {isWorktreeFile(area) && <button role="menuitem" className="danger" onClick={() => invoke('discard')}>
-      {discardLabel} <kbd>Ctrl+J</kbd>
-    </button>}
-  </div>, document.body);
-}
-
-function FileList({ changes, current, selection, actionsAvailable, onSelect, onAction }: {
-  changes: Change[]; current?: string; selection: Set<string>; actionsAvailable: boolean;
-  onSelect: (change: Change, group: Change[], toggle?: boolean, extend?: boolean) => void;
-  onAction: (action: FileAction) => void;
-}) {
-  const [menu, setMenu] = useState<FileMenuPosition>();
-  const closeMenu = useCallback(() => setMenu(undefined), []);
-  const menuChange = menu && changes.find(item => fileKey(item) === menu.key);
-  const unstaged = changes.filter(item => item.area === 'unstaged');
-  const untracked = changes.filter(item => item.area === 'untracked');
-  const worktreeFiles = [...unstaged, ...untracked];
-  const discarding = unstaged.some(item => selection.has(fileKey(item)));
-  const deleting = untracked.some(item => selection.has(fileKey(item)));
-  const discardLabel = deleting ? discarding ? 'Discard changes and delete untracked files' : 'Delete untracked files'
-    : 'Discard unstaged changes';
-  useEffect(() => {
-    if (!actionsAvailable || (menu && !menuChange)) closeMenu();
-  }, [actionsAvailable, closeMenu, menu, menuChange]);
-  function openMenu(change: Change, group: Change[], trigger: HTMLButtonElement, x: number, y: number) {
-    if (!actionsAvailable || change.area === 'conflict') return;
-    const key = fileKey(change);
-    if (!selection.has(key)) onSelect(change, group);
-    setMenu({ key, trigger, x, y });
-  }
-  return <div className="file-list">
-    {(Object.keys(areaNames) as Change['area'][]).map(area => {
-      const files = changes.filter(change => change.area === area);
-      const group = isWorktreeFile(area) ? worktreeFiles : files;
-      return files.length ? <section key={area}>
-        <h3>{areaNames[area]} <span>{files.length}</span></h3>
-        <Windowed rows={files}>{change => {
-          const key = fileKey(change);
-          const directory = change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
-          return <button key={key} className="file-row" aria-current={key === current ? 'true' : undefined}
-            aria-pressed={selection.has(key)} aria-haspopup={change.area !== 'conflict' ? 'menu' : undefined}
-            title={(change.oldPath ? change.oldPath + ' → ' : '') + change.path}
-            onClick={event => onSelect(change, group, event.ctrlKey || event.metaKey, event.shiftKey)}
-            onContextMenu={event => {
-              event.preventDefault();
-              openMenu(change, group, event.currentTarget, event.clientX, event.clientY);
-            }}
-            onKeyDown={event => {
-              if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-              event.preventDefault();
-              const bounds = event.currentTarget.getBoundingClientRect();
-              openMenu(change, group, event.currentTarget, bounds.left, bounds.bottom);
-            }}>
-            <FileIcon path={change.path} /><span className="file-name"><strong>{filename(change.path)}</strong>
-              {directory && <small>{directory}</small>}</span>
-            <span className={'file-status status-' + (change.area === 'conflict' ? 'conflict' : change.status[0])}
-              aria-label={{ A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', '?': 'Untracked' }[change.status[0]] ?? change.status}>
-              {change.area === 'conflict' ? '!' : change.status[0]}</span>
-          </button>;
-        }}</Windowed>
-      </section> : null;
-    })}
-    {menu && menuChange && actionsAvailable && <FileMenu position={menu} area={menuChange.area}
-      discardLabel={discardLabel} onClose={closeMenu} onAction={onAction} />}
-  </div>;
-}
-
-const laneColors = ['#a293ff', '#56d2a4', '#e6ae69', '#76adf0', '#e792b5', '#7bcbdb'];
-function Graph({ commit }: { commit: Commit }) {
-  const gap = 12;
-  const offset = (index: number) => 8 + index * gap;
-  const width = offset(Math.min(10, Math.max(1, commit.from.length, commit.to.length)));
-  const color = (index: number) => laneColors[index % laneColors.length];
-  return <svg className="graph" width={width} height="44" aria-hidden="true">
-    {commit.from.slice(0, 10).map((ref, index) => {
-      const next = commit.to.indexOf(ref);
-      if (ref === commit.id) return <path key={ref} d={'M' + offset(index) + ' 0 V22'} stroke={color(index)} />;
-      return next < 0 ? null : <path key={ref} d={'M' + offset(index) + ' 0 V14 Q' + offset(index) + ' 23 ' + offset(next) + ' 31 V44'} stroke={color(index)} fill="none" />;
-    })}
-    {commit.parents.map(ref => {
-      const next = commit.to.indexOf(ref);
-      return next < 0 ? null : <path key={ref} d={'M' + offset(commit.lane) + ' 22 Q' + offset(next) + ' 28 ' + offset(next) + ' 38 V44'} stroke={color(next)} fill="none" />;
-    })}
-    <circle cx={offset(commit.lane)} cy="22" r="4" fill={color(commit.lane)} />
-  </svg>;
-}
-
-type SearchMode = 'loaded' | HistorySearch['kind'];
-const historyDate = new Intl.DateTimeFormat();
-const searchModes: Record<SearchMode, [label: string, placeholder: string]> = {
-  loaded: ['Commits', 'Search loaded commits'],
-  message: ['Messages', 'Search commit messages in Git'],
-  author: ['Authors', 'Search author names and emails in Git'],
-  changes: ['Diff', 'Search text that commits added or removed'],
-};
-
-function HistoryList({ commits, selected, select, path, clear, count, more, busy, query, setQuery, searchMode, setSearchMode }: {
-  query: string; setQuery: (value: string) => void; searchMode: SearchMode; setSearchMode: (value: SearchMode) => void;
-  commits: Commit[]; selected?: string; select: (commit: Commit) => void; path?: string;
-  clear: () => void; count: number; more: () => void; busy: boolean;
-}) {
-  const visible = searchMode !== 'loaded' ? commits : commits.filter(commit => [commit.id, commit.author, commit.subject, commit.refs]
-    .some(term => term.toLowerCase().includes(query.trim().toLowerCase())));
-  const [label, placeholder] = searchModes[searchMode];
-  return <>
-    <div className="history-search">
-      <label className="search-box"><Search size={15} /><input aria-label={placeholder} placeholder={placeholder} value={query} onChange={event => setQuery(event.target.value)} /></label>
-      <select aria-label="Search history in" title={'Searching ' + label.toLowerCase()} value={searchMode}
-        onChange={event => setSearchMode(event.target.value as SearchMode)}>
-        {(Object.keys(searchModes) as SearchMode[]).map(mode => <option key={mode} value={mode}>{searchModes[mode][0]}</option>)}
-      </select>
-    </div>
-    {path && <button className="file-filter" onClick={clear} title="Clear file history filter">{path} <X size={14} /></button>}
-    <div className="history-list">
-      {visible.map(commit => <button className="commit-row" key={commit.id} aria-current={commit.id === selected ? 'true' : undefined}
-        onClick={() => select(commit)}>
-        {!query && <Graph commit={commit} />}<span className="commit-item">
-          <strong>{commit.subject || '(no subject)'}</strong>
-          <small>{commit.id.slice(0, 7)} · {historyDate.format(new Date(commit.date))} · {commit.author}</small>
-          {commit.refs && <span className="commit-refs" title={commit.refs}>{commit.refs}</span>}
-        </span>
-      </button>)}
-      {!visible.length && <p className="sidebar-empty">{busy ? searchMode !== 'loaded' && query.trim() ? 'Searching history…' : 'Loading commits…' : 'No commits found'}</p>}
-      {commits.length === count && count < 1000 && <button className="load-more" onClick={more}>Load more commits</button>}
-    </div>
-  </>;
-}
-
 function Welcome({ settings, open, pick, busy }: {
   settings: Settings; open: (mode: OpenMode, path?: string) => void; pick: () => void; busy: boolean;
 }) {
@@ -484,21 +307,10 @@ function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [mode, setMode] = useState<Mode>('changes');
   const [selected, setSelected] = useState<string>();
-  const [fileSelection, setFileSelection] = useState<FileSelection>(() => ({ keys: new Set(), version: 0 }));
   const [diff, setDiff] = useState<Diff>();
   const [conflict, setConflict] = useState<Conflict>();
   const [diffError, setDiffError] = useState<string>();
   const [revision, setRevision] = useState(0);
-  const [history, setHistory] = useState<Commit[]>([]);
-  const [historyPath, setHistoryPath] = useState<string>();
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyLimit, setHistoryLimit] = useState(150);
-  const [commit, setCommit] = useState<Commit>();
-  const [review, setReview] = useState<Review>();
-  const [parentChoice, chooseParent] = useState<{ id?: string; index: number }>({ index: 0 });
-  const parent = parentChoice.id === commit?.id ? parentChoice.index : 0;
-  const setParent = (index: number) => chooseParent({ id: commit?.id, index });
-  const [comparison, setComparison] = useState<[string, string]>();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
@@ -513,15 +325,16 @@ function App() {
   const [ignoring, setIgnoring] = useState<Change[]>();
   const [prompts, setPrompts] = useState<Credentials[]>([]);
   const [confirmations, setConfirmations] = useState<Confirmation[]>([]);
-  const [agentCatalog, setAgentCatalog] = useState<AgentCatalog>();
-  const [agentRuns, setAgentRuns] = useState<Record<string, AgentRunView>>({});
+  const { agentCatalog, loadAgents, agentRuns, beginRun, dismissRun } = useAgentRuns(setError);
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [amend, setAmend] = useState(false);
-  const [query, setQuery] = useState('');
-  const [searchMode, setSearchMode] = useState<SearchMode>('loaded');
-  const [historyQuery, setHistoryQuery] = useState('');
   const [find, setFind] = useState<FindState>(closedFind);
+  const active = snapshot?.repo.id === repo ? snapshot : undefined;
+  const { fileSelection, setFileSelection, movedFiles, selectFile, reconcile } = useFileSelection();
+  const { history, historyLoading, historyPath, setHistoryPath, historyLimit, setHistoryLimit,
+    query, setQuery, searchMode, setSearchMode, commit, commitId, setCommit, parent, setParent,
+    comparison, setComparison, review, restoreHistory } = useHistory(active, mode, setFind, setError);
   const [findQuery, setFindQuery] = useState('');
   const [findActive, setFindActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
@@ -541,7 +354,6 @@ function App() {
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
   const running = useRef(false);
-  const movedFiles = useRef<{ repo: string; version: number; paths: string[]; staged: boolean }>(undefined);
   const latestRepo = useRef<string | undefined>(undefined);
   latestRepo.current = repo;
   const draftNow = useRef({ summary, body });
@@ -552,21 +364,12 @@ function App() {
     setMode(saved?.mode ?? 'changes');
     setSelected(saved?.selected);
     setFileSelection(saved?.fileSelection ?? { keys: new Set(), version: 0 });
-    setHistoryPath(saved?.historyPath);
-    setHistoryLimit(saved?.historyLimit ?? 150);
-    setHistory([]);
-    setCommit(saved?.commit);
-    chooseParent({ id: saved?.commit?.id, index: saved?.parent ?? 0 });
-    setComparison(saved?.comparison);
-    setQuery(saved?.query ?? '');
-    setSearchMode(saved?.searchMode ?? 'loaded');
-    setHistoryQuery(saved?.query.trim() ?? '');
+    restoreHistory(saved);
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
     setAmend(false);
     setDiff(undefined);
     setConflict(undefined);
-    setReview(undefined);
     setSnapshot(undefined);
     setError('');
     movedFiles.current = undefined;
@@ -598,28 +401,7 @@ function App() {
       pendingSnapshot.current = undefined;
       const data = pending?.repo.id === id ? pending : await api.snapshot(id);
       if (serial === request.current && id === latestRepo.current) {
-        const move = movedFiles.current;
-        if (move?.repo === id) movedFiles.current = undefined;
-        setFileSelection(selection => {
-          if (move?.repo === id && move.version === selection.version) {
-            const destinations = new Map(data.changes.filter(item => move.staged ? item.area === 'staged'
-              : isWorktreeFile(item.area)).map(item => [item.path, item]));
-            const files = move.paths.map(path => destinations.get(path));
-            const first = files[0];
-            if (first && files.every(item => item !== undefined)) {
-              const key = fileKey(first);
-              return { keys: new Set(files.map(item => fileKey(item!))), anchor: key, current: key, version: selection.version };
-            }
-            return { keys: new Set(), version: selection.version };
-          }
-          if (!selection.keys.size && !selection.current) return selection;
-          const keys = new Set(data.changes.map(fileKey));
-          const remaining = new Set([...selection.keys].filter(key => keys.has(key)));
-          const current = selection.current && keys.has(selection.current) ? selection.current : remaining.values().next().value;
-          if (remaining.size === selection.keys.size && current === selection.current) return selection;
-          const anchor = selection.anchor && keys.has(selection.anchor) ? selection.anchor : current;
-          return { ...selection, keys: remaining, current, anchor };
-        });
+        reconcile(id, data.changes);
         const key = JSON.stringify([id, data.repo.identity]);
         const saved = views.current.get(key);
         if (saved) {
@@ -691,19 +473,6 @@ function App() {
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
   useEffect(() => { if (repo) void refresh(repo); }, [repo, refresh]);
 
-  const loadAgents = useCallback(() => {
-    void api.agentActions().then(setAgentCatalog, failure => setError(message(failure)));
-  }, []);
-  useEffect(loadAgents, [loadAgents]);
-  useEffect(() => api.onAgentEvent(event => setAgentRuns(runs => {
-    const run = runs[event.repo];
-    if (!run || run.result) return runs;
-    const next = event.kind === 'step'
-      ? { ...run, steps: [...run.steps, event.text], log: run.log + '▸ ' + event.text + '\n' }
-      : { ...run, log: (run.log + event.text).slice(-200_000) };
-    return { ...runs, [event.repo]: next };
-  })), []);
-
   const guarded = useCallback(async (operation: () => Promise<void>) => {
     if (running.current) return;
     running.current = true;
@@ -716,7 +485,6 @@ function App() {
   }, []);
 
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const active = snapshot?.repo.id === repo ? snapshot : undefined;
   const allChanges = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
   const findOptions = { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex };
   const messageBody = !comparison && review?.message && review.message !== commit?.subject
@@ -767,91 +535,9 @@ function App() {
   const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
     !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
 
-  // Whether the review pane shows the Blast radius tab instead of the Diff tab.
-  const [blastOpen, setBlastOpen] = useState(false);
-  const [blastLevel, setBlastLevel] = useState<BlastLevel>('branch');
-  const [blastHunk, setBlastHunk] = useState<{ repo: string; change: Change; hunk: string; comparison?: Comparison }>();
-  const [blastState, setBlastState] = useState<BlastState>();
-  // The cached risk of each repository's branch, which colors the Blast radius tab.
-  const [branchRisk, setBranchRisk] = useState<Record<string, number | undefined>>({});
-  // The remote each repository's branch is compared with, shared by its worktrees. Unset follows the tracked remote.
-  const [blastRemotes, setBlastRemotes] = useState<Record<string, string | undefined>>({});
-  const chosenBlastRemote = active && blastRemotes[active.repo.common];
-  const blastRemote = active?.remotes.some(item => item.name === chosenBlastRemote) ? chosenBlastRemote : undefined;
-  const blastRemoteNow = useRef(blastRemote);
-  blastRemoteNow.current = blastRemote;
-  const blastChoices = blastLevels.map(({ level, label }): BlastChoice => {
-    const pick = (target?: BlastTarget, reason?: string) => ({ level, label, target, reason });
-    const shown = review?.comparison;
-    switch (level) {
-      case 'hunk': return blastHunk?.repo === repo && blastHunk
-        ? pick({ level, change: blastHunk.change, hunk: blastHunk.hunk, comparison: blastHunk.comparison })
-        : pick(undefined, 'Choose Blast radius on a hunk to measure it.');
-      case 'file': return change && change.area !== 'conflict'
-        ? pick({ level, change, comparison: change.area === 'history' ? shown : undefined }) : pick(undefined, 'Select a file to measure it.');
-      case 'commit': return mode === 'history' && commit && !comparison && shown
-        ? pick({ level, comparison: shown }) : pick(undefined, 'Select a commit in History to measure it.');
-      case 'branch': return pick({ level, remote: blastRemote });
-      case 'working': return active?.changes.some(item => item.area !== 'conflict')
-        ? pick({ level }) : pick(undefined, 'There are no uncommitted changes.');
-      case 'range': return mode === 'history' && comparison && shown
-        ? pick({ level, comparison: shown }) : pick(undefined, 'Choose Compare revisions in History to measure two revisions.');
-    }
-  });
-  const blastTarget = blastChoices.find(item => item.level === blastLevel)?.target;
-  const blastKey = JSON.stringify([repo, blastTarget ?? null]);
-  const blastKeyNow = useRef(blastKey);
-  blastKeyNow.current = blastKey;
-  useEffect(() => {
-    if (!blastOpen || !repo || !blastTarget) return;
-    let canceled = false;
-    const id = repo, key = blastKey, target = blastTarget;
-    setBlastState(state => state?.key === key ? { ...state, loading: true } : { key, loading: true });
-    void api.blastRadius(id, target).then(view => {
-      if (canceled) return;
-      setBlastState({ key, view, loading: false });
-      if (target.level === 'branch') setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
-    }, failure => { if (!canceled) setBlastState({ key, error: message(failure), loading: false }); });
-    return () => { canceled = true; };
-    // `active` changes on every refresh, so edits to the working tree are measured again.
-  }, [blastOpen, blastKey, active]);
-  const branchHead = active?.head;
-  useEffect(() => {
-    if (!repo || !branchHead) return;
-    let canceled = false;
-    const id = repo;
-    void api.branchRisk(id, blastRemote).then(risk => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: risk })); },
-      () => { if (!canceled) setBranchRisk(risks => ({ ...risks, [id]: undefined })); });
-    return () => { canceled = true; };
-  }, [repo, branchHead, active?.branch, active?.upstream, active?.refsVersion, blastRemote]);
-  function openBlast(level: BlastLevel) {
-    setBlastLevel(level);
-    setBlastOpen(true);
-  }
-  const blastFromHunk = useRef((_change: Change, _hunk: Hunk) => {});
-  blastFromHunk.current = (item, hunk) => {
-    if (!repo) return;
-    setBlastHunk({ repo, change: item, hunk: [hunk.header, ...hunk.lines].join('\n'), comparison: item.area === 'history' ? review?.comparison : undefined });
-    openBlast('hunk');
-  };
-  const blastHunkButton = (item: Change, hunk: Hunk) => <button type="button" className="agent-button small" key="blast"
-    title="Show what depends on this hunk and how risky it is" onClick={() => blastFromHunk.current(item, hunk)}><Radar size={13} /> Blast radius</button>;
-  /** Asks the agent for a new estimate of the selected level. Progress shows in the agent bar. */
-  function analyzeBlast() {
-    if (!repo || !blastTarget || (agentRuns[repo] && !agentRuns[repo].result)) return;
-    const id = repo, key = blastKey, target = blastTarget;
-    const finish = (result: AgentResult) => setAgentRuns(runs => runs[id] ? { ...runs, [id]: { ...runs[id], result } } : runs);
-    setAgentRuns(runs => ({ ...runs, [id]: { name: 'Blast radius', steps: [], log: '' } }));
-    void api.analyzeBlastRadius(id, target).then(({ view, run }) => {
-      finish(run);
-      if (!view) return;
-      if (blastKeyNow.current === key) setBlastState({ key, view, loading: false });
-      // The tab's color belongs to the remote being compared now, which can change while the agent works.
-      if (target.level === 'branch' && (latestRepo.current !== id || blastRemoteNow.current === target.remote)) {
-        setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
-      }
-    }, failure => finish({ status: 'failed', message: message(failure), undo: false }));
-  }
+  const { blastOpen, setBlastOpen, blastLevel, setBlastLevel, blastChoices, blastRemote, setBlastRemotes,
+    blastHunkButton, openBlast, analyzeBlast, branchRisk, blastState } =
+    useBlastRadius(active, mode, change, review, commit, comparison, latestRepo, { agentRuns, beginRun });
 
   useEffect(() => {
     if (mode === 'history' || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
@@ -868,38 +554,6 @@ function App() {
   }, [repo, revision, changeSignature, comparisonKey, mode]);
 
   useEffect(() => { setDiff(undefined); setConflict(undefined); }, [repo, selectionKey, comparisonKey]);
-  const head = active?.head;
-  useEffect(() => {
-    const timer = setTimeout(() => setHistoryQuery(query.trim()), 400);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const historySearch: HistorySearch | undefined = searchMode !== 'loaded' && historyQuery ? { kind: searchMode, query: historyQuery } : undefined;
-  const historySearchKey = JSON.stringify(historySearch ?? null);
-  useEffect(() => {
-    if (mode !== 'history' || !historySearch || historySearch.kind === 'author') return;
-    // Carry the search into the review pane so the matching lines are highlighted and only matching files are listed.
-    setFind(state => ({ ...state, open: true, query: historySearch.query, caseSensitive: false, regex: false,
-      filterFiles: historySearch.kind === 'changes' || state.filterFiles }));
-  }, [historySearchKey]);
-  useEffect(() => {
-    if (!repo || !active || mode !== 'history') return;
-    setHistoryLoading(true);
-    return startRead(token => api.history(repo, historyPath, historyLimit, historySearch, token), items => {
-      setHistory(items);
-      if (!comparison) setCommit(existing => items.find(item => item.id === existing?.id) ?? items[0]);
-    }, failure => setError(message(failure)), () => setHistoryLoading(false));
-  }, [repo, Boolean(active), mode, historyPath, historyLimit, head, active?.branch, active?.refsVersion, historySearchKey]);
-
-  const commitId = commit?.id;
-  useEffect(() => {
-    if (!repo || !active || mode !== 'history') return;
-    if (!commitId && !comparison) { setReview(undefined); return; }
-    const target = comparison?.[1] ?? commitId!;
-    setReview(undefined);
-    return startRead(token => api.review(repo, target, comparison?.[0], parent, token), setReview,
-      failure => setError(message(failure)));
-  }, [repo, Boolean(active), mode, commitId, parent, comparison]);
-
   const conflictKey = JSON.stringify([identity, change?.path]);
   function updateConflictDraft(draft?: { original: Conflict; text: string }) {
     setConflictDrafts(previous => {
@@ -981,27 +635,6 @@ function App() {
     setSelected(undefined);
     setFileSelection(selection => ({ keys: new Set(), version: selection.version + 1 }));
     setMode(next);
-  }
-
-  function selectFile(item: Change, group: Change[], toggle?: boolean, extend?: boolean) {
-    const key = fileKey(item);
-    setFileSelection(selection => {
-      const groupKeys = group.map(fileKey);
-      const anchorIndex = selection.anchor === undefined ? -1 : groupKeys.indexOf(selection.anchor);
-      const prior = groupKeys.filter(groupKey => selection.keys.has(groupKey));
-      const next = { keys: new Set([key]), current: key, anchor: key, version: selection.version + 1 };
-      if (item.area === 'conflict') return next;
-      if (extend && anchorIndex >= 0) {
-        const index = groupKeys.indexOf(key);
-        next.keys = new Set(groupKeys.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1));
-        next.anchor = groupKeys[anchorIndex];
-      } else if (toggle) {
-        next.keys = new Set(prior);
-        if (next.keys.delete(key)) next.current = next.keys.values().next().value ?? key;
-        else next.keys.add(key);
-      }
-      return next;
-    });
   }
 
   function saveSession(next: TabSession) {
@@ -1246,8 +879,7 @@ function App() {
     }
     const id = repo;
     const key = draftKey;
-    const finish = (result: AgentResult) => setAgentRuns(runs => runs[id] ? { ...runs, [id]: { ...runs[id], result } } : runs);
-    setAgentRuns(runs => ({ ...runs, [id]: { name: action.name, steps: [], log: '' } }));
+    const finish = beginRun(id, action.name);
     void api.runAgentAction(id, action.name, inputs).then(result => {
       finish(result);
       if (!result.commitMessage) return;
@@ -1276,7 +908,7 @@ function App() {
     if (!repo) return;
     const id = repo;
     void guarded(async () => {
-      if (await api.undoAgentAction(id)) setAgentRuns(runs => { const next = { ...runs }; delete next[id]; return next; });
+      if (await api.undoAgentAction(id)) dismissRun(id);
       if (latestRepo.current === id) await refresh(id);
     });
   }
@@ -1568,14 +1200,14 @@ function App() {
             </div>
             {blastOpen && <div className="review-view" id="review-blast" role="tabpanel" aria-labelledby="review-tab-blast">
               <BlastPanel choices={blastChoices} level={blastLevel} choose={setBlastLevel}
-                state={blastState?.key === blastKey ? blastState : undefined} running={agentRunning} agentFound={agentFound}
+                state={blastState} running={agentRunning} agentFound={agentFound}
                 analyze={analyzeBlast} remotes={active.remotes.map(item => item.name)} remote={blastRemote}
                 compareWith={remote => setBlastRemotes(chosen => ({ ...chosen, [active.repo.common]: remote }))} /></div>}
             <ReviewTabs blast={blastOpen} show={setBlastOpen} risk={repo ? branchRisk[repo] : undefined} />
           </HighlightProvider></section>
         </main>
         {agentRun && <AgentBar run={agentRun} cancel={() => repo && void api.cancelAgentAction(repo)} undo={undoAgent}
-          dismiss={() => setAgentRuns(runs => { const next = { ...runs }; if (repo) delete next[repo]; return next; })} />}
+          dismiss={() => repo && dismissRun(repo)} />}
       </>}
     <footer className="statusbar">
       <span>{active ? <><GitBranch size={14} /> {active.branch}</> : <><GitFork size={14} /> Git Warden</>}</span>
