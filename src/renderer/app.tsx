@@ -399,9 +399,10 @@ function App() {
     try {
       const pending = pendingSnapshot.current;
       pendingSnapshot.current = undefined;
+      const move = movedFiles.current;
       const data = pending?.repo.id === id ? pending : await api.snapshot(id);
       if (serial === request.current && id === latestRepo.current) {
-        reconcile(id, data.changes);
+        reconcile(id, data.changes, move);
         const key = JSON.stringify([id, data.repo.identity]);
         const saved = views.current.get(key);
         if (saved) {

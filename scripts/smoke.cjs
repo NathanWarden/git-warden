@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
 const { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
@@ -41,6 +41,18 @@ if (!restart) {
   command('init', '-b', 'main');
   renameSync(missingRepo, offlineRepo);
 }
+
+// When set, runs after a snapshot is read and before the renderer receives it.
+let beforeSnapshotReply;
+let actionFinished;
+const handle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, listener) => handle(channel, async (...args) => {
+  try { return await listener(...args); }
+  finally {
+    if (channel === 'snapshot') await beforeSnapshotReply?.();
+    if (channel === 'action') actionFinished?.();
+  }
+});
 
 require('../dist/main.cjs');
 
@@ -453,6 +465,24 @@ async function main() {
   await watch(`${ready} && ${selected([a, b])}`, 'Ctrl+T unstages both files and keeps them selected');
   await shortcut('t');
   await watch(`${ready} && ${selected([a, b], 'Staged')}`, 'Ctrl+T stages the selected unstaged files');
+
+  // A refresh that read the files before an action can arrive after the action finishes.
+  let snapshotRead = false;
+  const finished = new Promise(resolve => { actionFinished = resolve; });
+  beforeSnapshotReply = async () => {
+    beforeSnapshotReply = undefined;
+    snapshotRead = true;
+    await finished;
+    await delay(100); // Let the renderer handle the action's reply first.
+  };
+  window.webContents.send('refresh');
+  await until(() => snapshotRead, 'refresh before Ctrl+T');
+  await shortcut('t');
+  await finished;
+  actionFinished = undefined;
+  await watch(`${ready} && ${selected([a, b])}`, 'an outdated refresh keeps the files selected after Ctrl+T');
+  await shortcut('t');
+  await watch(`${ready} && ${selected([a, b], 'Staged')}`, 'Ctrl+T stages the files again');
   await shortcut('u');
   await watch(`${ready} && ${selected([a, b])}`, 'Ctrl+U unstages the selection');
 
