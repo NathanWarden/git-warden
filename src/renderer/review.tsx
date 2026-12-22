@@ -250,6 +250,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
     result.frames.forEach((bitmap, index) => {
       const context = canvases.current[index]?.getContext('2d');
       if (bitmap && context) context.drawImage(bitmap, 0, 0);
+      bitmap?.close();
     });
     drawnMode.current = result.mode;
     setRendered({ mode: result.mode, inverted: result.inverted });
@@ -283,7 +284,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
     if (mode !== 'wipe' || !result) return;
     const context = canvases.current[2]?.getContext('2d');
     if (!context) return;
-    const [before, after] = result.frames;
+    const [before, after] = canvases.current;
     const split = Math.round(result.width * wipe / 100);
     const leftWidth = Math.min(before?.width ?? 0, split);
     const rightWidth = (after?.width ?? 0) - split;

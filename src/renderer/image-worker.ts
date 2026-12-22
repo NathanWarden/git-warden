@@ -126,14 +126,20 @@ function hasColorInversion({ before, after }: PixelPair) {
   return inverted > comparable / 2;
 }
 
-function comparePixels(pair: PixelPair, mode: PixelDiffMode) {
+function render(pair: PixelPair, mode: PixelDiffMode) {
   const { before, after, width, height, oldSize, newSize } = pair;
   const inverted = mode === 'inversion' && hasColorInversion(pair);
-  const data = new Uint8ClampedArray(width * height * 4);
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d')!;
+  // Reuse at most one MiB of output pixels regardless of the image height.
+  const rows = Math.min(height, Math.floor(262144 / width));
+  const stripe = new ImageData(width, rows);
+  const data = stripe.data;
   let changed = 0;
   for (let row = 0; row < height; row++) {
     for (let column = 0; column < width; column++) {
       const index = 4 * (row * width + column);
+      const out = index % data.length;
       const existsBefore = column < oldSize[0] && row < oldSize[1];
       const existsAfter = column < newSize[0] && row < newSize[1];
       const a = before[index + 3], b = after[index + 3];
@@ -145,33 +151,28 @@ function comparePixels(pair: PixelPair, mode: PixelDiffMode) {
       if (existsBefore !== existsAfter || different) changed++;
       if (existsBefore !== existsAfter) {
         const color = existsAfter ? [58, 218, 163] : [255, 116, 135];
-        data[index] = color[0];
-        data[index + 1] = color[1];
-        data[index + 2] = color[2];
-        data[index + 3] = 255;
+        data[out] = color[0];
+        data[out + 1] = color[1];
+        data[out + 2] = color[2];
+        data[out + 3] = 255;
       } else if (mode === 'magnitude') {
-        data[index] = data[index + 1] = data[index + 2] = rgbDistance(before, after, index, false);
-        data[index + 3] = Math.max(a, b);
+        data[out] = data[out + 1] = data[out + 2] = rgbDistance(before, after, index, false);
+        data[out + 3] = Math.max(a, b);
       } else {
         const base = inverted ? before : after;
         const gray = 0.2126 * base[index] + 0.7152 * base[index + 1] + 0.0722 * base[index + 2];
         const strength = inverted ? Math.min(1, Math.max(0, (rgbDistance(before, after, index, true) - 18) / 62))
           : Number(different);
-        data[index] = gray + (252 - gray) * strength;
-        data[index + 1] = gray + (192 - gray) * strength;
-        data[index + 2] = gray + (83 - gray) * strength;
-        data[index + 3] = Math.max(a, b) * 0.55 * (1 - strength) + 255 * strength;
+        data[out] = gray + (252 - gray) * strength;
+        data[out + 1] = gray + (192 - gray) * strength;
+        data[out + 2] = gray + (83 - gray) * strength;
+        data[out + 3] = Math.max(a, b) * 0.55 * (1 - strength) + 255 * strength;
       }
     }
+    if ((row + 1) % rows === 0 || row + 1 === height) {
+      context.putImageData(stripe, 0, row - row % rows);
+    }
   }
-  return { data, changed, inverted };
-}
-
-function render(pair: PixelPair, mode: PixelDiffMode) {
-  const { width, height } = pair;
-  const { data, changed, inverted } = comparePixels(pair, mode);
-  const canvas = new OffscreenCanvas(width, height);
-  canvas.getContext('2d')!.putImageData(new ImageData(data, width, height), 0, 0);
   return { bitmap: canvas.transferToImageBitmap(), changed, inverted, mode };
 }
 
