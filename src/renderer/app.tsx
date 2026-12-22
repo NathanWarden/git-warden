@@ -3,7 +3,7 @@ import type { FileAction } from './files';
 import { HistoryList, useHistory } from './history';
 import { message } from './message';
 import { startRead } from './read';
-import { coordinateRefresh, RecentViews } from './refresh';
+import { coordinateRefresh, RecentViews, sameDiff } from './refresh';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -48,11 +48,6 @@ interface Form { title: string; fields: Field[]; submit: (values: string[]) => v
 const versionOrder = new Intl.Collator(undefined, { numeric: true });
 const newestVersionFirst = (a: string, b: string) => versionOrder.compare(b, a);
 const choices = (values: string[]) => values.map(value => ({ name: value.replace(/^refs\/(?:heads|tags|remotes)\//, ''), value }));
-
-function sameAudioSide(previous: Version, next: Version) {
-  if (previous.kind === 'audio' && next.kind === 'audio') return previous.hash === next.hash && previous.mime === next.mime;
-  return previous.kind === next.kind && previous.size === next.size;
-}
 
 function ConfirmationModal({ prompt, finish }: { prompt: Confirmation; finish: (approved: boolean) => void }) {
   const defaultButton = useRef<HTMLButtonElement>(null);
@@ -546,11 +541,7 @@ function App() {
     const failed = (failure: unknown) => setDiffError(message(failure));
     if (change.area === 'conflict') return startRead(token => api.conflict(repo, change, token), setConflict, failed);
     return startRead(token => api.diff(repo, change, undefined, token), value => {
-      setDiff(previous => {
-        if (previous?.kind === 'audio' && value.kind === 'audio' &&
-          sameAudioSide(previous.before, value.before) && sameAudioSide(previous.after, value.after)) return previous;
-        return value;
-      });
+      setDiff(previous => previous && sameDiff(previous, value) ? previous : value);
     }, failed);
   }, [repo, revision, changeSignature, comparisonKey, mode]);
 

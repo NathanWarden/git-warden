@@ -127,11 +127,14 @@ test('shows unborn commits, image bytes from every comparison, and old rename pa
   assert.equal(rename.oldPath, 'before.png');
   const renameDiff = await tree.diff(rename);
   assert.deepEqual(renameDiff.before.bytes, renameDiff.after.bytes);
+  assert.equal(renameDiff.before.hash, renameDiff.after.hash);
   command('commit', '-m', 'Move image');
   await write('after.png', second);
   const work = await tree.diff(await change('after.png', 'unstaged'));
   assert.deepEqual(work.before.bytes, Uint8Array.from(first));
   assert.deepEqual(work.after.bytes, Uint8Array.from(second));
+  assert.match(work.after.hash, /^[0-9a-f]{64}$/);
+  assert.notEqual(work.before.hash, work.after.hash);
   command('add', '.');
   command('commit', '-m', 'Edit image');
   const tip = command('rev-parse', 'HEAD');

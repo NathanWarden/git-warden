@@ -10,15 +10,27 @@ export interface FileFilterStatus { shown: number; total: number; searching: boo
 
 interface Highlights { result?: FindResult; active: number }
 const HighlightContext = createContext<Highlights>({ active: 0 });
-export function useActiveRow(hunk: number) {
+/** The segment that holds the current match, as [hunk, row]. Both are NaN for text outside a diff. */
+function useActiveSegment() {
   const { result, active } = useContext(HighlightContext);
-  if (!result || active < 0) return -1;
-  for (const [id, match] of result.segments) {
-    if (match.first <= active && active < match.first + match.ranges.length && id.startsWith(hunk + ':')) {
-      return Number(id.split(':')[1]);
+  if (result && active >= 0) {
+    for (const [id, match] of result.segments) {
+      if (match.first <= active && active < match.first + match.ranges.length) return id.split(':').map(Number);
     }
   }
-  return -1;
+  return [NaN, NaN];
+}
+
+/** The hunk that holds the current match, or -1. */
+export function useActiveHunk() {
+  const [hunk] = useActiveSegment();
+  return hunk >= 0 ? hunk : -1;
+}
+
+/** The row of `hunk` that holds the current match, or -1. */
+export function useActiveRow(hunk: number) {
+  const [current, row] = useActiveSegment();
+  return current === hunk && row >= 0 ? row : -1;
 }
 
 export const HighlightProvider = HighlightContext.Provider;
