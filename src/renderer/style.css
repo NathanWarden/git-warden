@@ -197,7 +197,8 @@ button[data-alternate]::after {
 .stash-bar, .commit-form { border-top: 1px solid var(--line); padding: 10px 13px; }
 .stash-bar { display: flex; align-items: center; justify-content: space-between; }
 .stash-bar button { border-color: transparent; background: transparent; min-height: 29px; }
-.commit-form { display: grid; gap: 8px; }
+.commit-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.commit-form button { white-space: normal; overflow-wrap: anywhere; }
 .commit-form > label:first-child { font-weight: 670; margin-bottom: 2px; }
 .commit-form textarea { min-height: 48px; max-height: 145px; }
 .check { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }

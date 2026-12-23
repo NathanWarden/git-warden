@@ -1302,6 +1302,17 @@ async function main() {
   await setDraft('');
   const commitButton = "document.querySelector('.commit-form button.primary')";
   await watch(`${commitButton}.textContent.trim() === 'Commit 1 file with agent message' && !${commitButton}.disabled`, 'agent commit available');
+  assert.ok(await run(`(() => {
+    const form = document.querySelector('.commit-form');
+    const sidebar = form.closest('.sidebar');
+    const previousWidth = sidebar.style.width;
+    sidebar.style.width = '235px';
+    try {
+      return form.scrollWidth <= form.clientWidth;
+    } finally {
+      sidebar.style.width = previousWidth;
+    }
+  })()`), 'commit fields and agent actions fit the narrowest sidebar');
   await run(`${commitButton}.click()`);
   await agentDone('Committed “Add the linked edit”.');
   assert.equal(execFileSync('git', ['-C', linkedFolder, 'log', '-1', '--format=%B']).toString().trim(), 'Add the linked edit\n\nWritten by the stand-in agent.');
