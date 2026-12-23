@@ -36,11 +36,13 @@ Switch to the **Blast radius** tab at the bottom of the review pane to see how m
 
 ## Wipe between two versions of text
 
-Text diffs start in **Before / after wipe**, which lays the old and new lines over each other, aligned row by row. The original text stays on the left of the divider and the new text appears on the right. Drag the divider, or focus it and use the arrow keys, to reveal each edit in place. A new file has no original text, so its divider starts at the left edge and shows all of the new text.
+Text diffs start in **Before / after wipe**, with the original text on the left and the new text on the right. The divider starts halfway across the visible text, even on long lines. New files open with the divider at the left edge so you can see all the added text.
 
-![The wipe divider shows the old route distance on the left and the new markers list on the right](docs/screenshots/generated/text-wipe.png)
+Drag the divider or focus it and use the arrow keys. To read farther along a line, hold the divider near either edge. Scrolling starts before you reach the edge, speeds up as you get closer and stops when you move back or release. The handle stays near the top of each visible hunk as you scroll down. The divider ends above the horizontal scrollbar so you can grab it anywhere.
 
-The wipe applies to every hunk in the file and works in Changes and History. Every hunk of a file is as wide as its widest hunk, so the divider sits at the same column in each. Git Warden remembers your last **Text diff** mode, even after a restart.
+![The centered divider splits a long list of trail markers and stops above the horizontal scrollbar](docs/screenshots/generated/text-wipe.png)
+
+In Changes and History, all hunks in a file scroll sideways together. When you use a trackpad or scrollbar, the text moves under the divider and the divider stays in place. Git Warden remembers your last **Text diff** mode, even after a restart.
 
 ## Listen to two revisions
 

@@ -316,7 +316,8 @@ async function main() {
   for (const path of batch) writeFileSync(join(repo, path), 'committed\n');
   command('add', '.');
   for (let i = 0; i < 32; i++) {
-    writeFileSync(join(subfolder, 'trail-' + String(i).padStart(2, '0') + '.txt'), i % 30 ? 'trail\n' : 'waypoint\n');
+    const trail = i % 30 ? 'trail\n' : 'waypoint\n';
+    writeFileSync(join(subfolder, 'trail-' + String(i).padStart(2, '0') + '.txt'), i === 30 ? trail + 'x'.repeat(900) + '\n' + 'row\n'.repeat(100) : trail);
   }
   command('add', 'src');
   command('commit', '-m', 'Initial files', '-m', 'Seeds the smoke fixtures.');
@@ -502,6 +503,14 @@ async function main() {
   await watch("document.querySelector('.windowed') && document.querySelectorAll('.wipe-after tr').length < 300", 'bounded rows in a long hunk');
   await run("document.querySelector('.text-diff').scrollTop = 999999");
   await watch("document.querySelector('.wipe-after').textContent.includes('last visible line')", 'last row of a long diff');
+  const pinned = (view, scope) => `(() => {
+    const handle = document.querySelector('${scope} .wipe-handle')?.getBoundingClientRect();
+    const viewport = document.querySelector('${view}');
+    const top = viewport.getBoundingClientRect().top + parseFloat(getComputedStyle(viewport).paddingTop);
+    return handle && Math.abs(handle.top - top - 2) < 2 &&
+      document.elementFromPoint(handle.x + 11, handle.y + 11)?.closest('.text-wipe-divider') != null;
+  })()`;
+  await watch(pinned('.text-diff', '.text-diff'), 'long hunk keeps its handle visible and draggable');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("document.activeElement === document.querySelector('.find-bar input')", 'find bar opened and focused');
   await run(`(() => {
@@ -526,10 +535,50 @@ async function main() {
   const wipeWidths = "[...new Set([...document.querySelectorAll('.wipe-code')].map(code => code.getBoundingClientRect().width))]";
   const [fullWidth, ...otherWidths] = await run(wipeWidths);
   assert.ok(fullWidth > 900 * 6 && !otherWidths.length, 'hunks reserve the longest line before it is drawn');
+  const wipePane = "document.querySelector('.wipe-view .code-scroll')";
+  const wipePoint = `(() => {
+    const box = document.querySelector('.wipe-track').getBoundingClientRect();
+    const handle = document.querySelector('.text-wipe-divider .wipe-handle').getBoundingClientRect();
+    return [handle.x + 11, handle.y + 11, box.left, box.right].map(Math.round);
+  })()`;
+  const [center, handleY, leftEdge, rightEdge] = await run(wipePoint);
+  assert.ok(Math.abs(center - (leftEdge + rightEdge) / 2) <= 1, 'centered on the visible line');
+  await watch(`(() => {
+    const pane = ${wipePane};
+    const divider = document.querySelector('.text-wipe-divider').getBoundingClientRect();
+    const bottom = pane.getBoundingClientRect().top + pane.clientHeight;
+    return Math.abs(divider.bottom - bottom) < 1 &&
+      !document.elementFromPoint(divider.x, bottom + 2)?.closest('.text-wipe-divider');
+  })()`, 'the divider and its drag target stop above the horizontal scrollbar');
+  await run(`${wipePane}.scrollLeft = 400`);
+  const aligned = "[...document.querySelectorAll('.wipe-view .code-scroll')].every(p => p.scrollLeft === 400)";
+  await watch(aligned, 'manual horizontal scroll synchronizes hunks');
+  assert.equal((await run(wipePoint))[0], center);
+  const dragWipe = (type, x) => window.webContents.sendInputEvent({ type, x, y: handleY, button: 'left',
+    clickCount: 1, modifiers: type === 'mouseMove' ? ['leftButtonDown'] : [] });
+  await run(`${wipePane}.scrollLeft = 0`);
+  await watch("[...document.querySelectorAll('.wipe-view .code-scroll')].every(p => p.scrollLeft === 0)", 'return to start');
+  dragWipe('mouseDown', center);
+  dragWipe('mouseMove', rightEdge - 56);
+  await watch(`${wipePane}.scrollLeft > 200`, 'a stationary pointer near the right edge scrolls from the start');
+  dragWipe('mouseMove', leftEdge + 56);
+  await watch(`${wipePane}.scrollLeft < 150`, 'drag reverses near the left edge');
+  dragWipe('mouseUp', leftEdge + 56);
+  await run("new Promise(resolve => requestAnimationFrame(() => resolve(true)))");
+  const released = await run(wipePane + '.scrollLeft');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await run(wipePane + '.scrollLeft'), released, 'release stops scrolling');
+  await run("document.querySelector('.text-wipe-control').focus()");
+  const beforeArrow = Number(await run(textWipe));
+  pressKey('Right');
+  await watch(`Number(${textWipe}) > ${beforeArrow}`, 'arrow keys move the text divider');
+  await run(`${wipePane}.scrollLeft = 400`);
+  await watch(aligned, 'restore horizontal position');
   assert.ok(await run("document.querySelectorAll('.hunk').length < 30"), 'only nearby hunks are drawn');
   const hunkHeight = await run("document.querySelector('.text-diff').scrollHeight");
   await run("document.querySelector('.text-diff').scrollTop = document.querySelector('.text-diff').scrollHeight / 2");
   await watch("document.querySelector('.text-diff').textContent.includes('wide xxx')", 'longest line drawn');
+  await watch(aligned, 'newly drawn hunks inherit horizontal scrolling');
   assert.deepEqual(await run(wipeWidths), [fullWidth], 'scrolling keeps every hunk the same width');
   await run("document.querySelector('.text-diff').scrollTop = 9999999");
   await watch("document.querySelector('.text-diff').textContent.includes('row 5995 edited')", 'last of many hunks');
@@ -770,6 +819,9 @@ async function main() {
     return mark && mark.top >= pane.top && mark.bottom <= pane.bottom;
   })()`;
   await watch(currentMatch + " === 'src/trail-30.txt' && " + matchInView, 'jump to unloaded match');
+  const trailView = '.history-file[data-path="src/trail-30.txt"]';
+  await run(`document.querySelector('${trailView} .wipe-code').scrollIntoView(); ${historyDiffs}.scrollTop += 500`);
+  await watch(pinned('.history-diffs', trailView), 'history keeps the handle at the top of its own scroller');
   await run("document.querySelector('[aria-label=\"Previous match\"]').click()");
   await watch(currentMatch + " === 'src/trail-00.txt' && " + matchInView, 'previous file match');
   await run("document.querySelector('[aria-label=\"Only show files with matches\"]').click()");

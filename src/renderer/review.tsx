@@ -75,36 +75,107 @@ export function useTextMode(): [TextDiffMode, (mode: TextDiffMode) => void] {
   return [mode, changeMode];
 }
 
-function WipeCode({ index, rows, size, wipe, setWipe }: {
+// Keep the offset even when windowing replaces every visible hunk.
+function wipeScroll() {
+  const panes = new Set<HTMLDivElement>();
+  let left = 0;
+  function position(pane: HTMLDivElement) {
+    if (pane.scrollLeft !== left) pane.scrollLeft = left;
+    pane.style.setProperty('--wipe-scroll', left + 'px');
+  }
+  return {
+    attach(pane: HTMLDivElement) {
+      panes.add(pane);
+      position(pane);
+      return () => { panes.delete(pane); };
+    },
+    sync(pane: HTMLDivElement) {
+      if (left === pane.scrollLeft) return;
+      left = pane.scrollLeft;
+      panes.forEach(position);
+    },
+  };
+}
+
+function WipeCode({ index, rows, size, wipe, setWipe, scroll }: {
   index: number; rows: Pair[]; size: TextSize; wipe: number; setWipe: (value: number) => void;
+  scroll: ReturnType<typeof wipeScroll>;
 }) {
   const active = useActiveRow(index);
   const current = active >= 0 ? rows.findIndex(pair => pair.some(row => row?.index === active)) : -1;
-  const drag = useRef<HTMLDivElement>(null);
-  function move(event: React.PointerEvent) {
-    const rect = drag.current?.getBoundingClientRect();
-    if (rect?.width) setWipe(Math.round(Math.min(100, Math.max(0, (event.clientX - rect.left) / rect.width * 100))));
+  const pane = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLDivElement>(null);
+  const frame = useRef(0);
+  const velocity = useRef(0);
+  useLayoutEffect(() => {
+    const node = pane.current!;
+    const overlay = track.current!;
+    const detach = scroll.attach(node);
+    // The content box ends above the native scrollbar, including after a resize.
+    const observer = new ResizeObserver(([entry]) => {
+      overlay.style.height = entry.contentRect.height + 'px';
+    });
+    observer.observe(node);
+    return () => { observer.disconnect(); detach(); };
+  }, [scroll]);
+  function stop() {
+    cancelAnimationFrame(frame.current);
+    frame.current = 0;
   }
-  return <div className="wipe-code" ref={drag}>
-    {(['before', 'after'] as const).map((layer, side) => <table key={layer} aria-label={side ? 'After text' : 'Before text'}
-      className={'wipe-layer wipe-' + layer} style={{ clipPath: side ? `inset(0 0 0 ${wipe}%)` : `inset(0 ${100 - wipe}% 0 0)` }}>
-      <CodeSize size={size} /><Windowed table rows={rows} active={current}>{(pair, row) => {
-        const item = pair[side];
-        return <tr className={item?.side ?? 'gap'} key={row}>
-          <td className="line-number">{side ? item?.after : item?.before}</td>
-          <td className="marker">{marker(item)}</td>
-          <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
-        </tr>;
-      }}</Windowed>
-    </table>)}
-    <input className="text-wipe-control" type="range" min={0} max={100} value={wipe}
-      aria-label="Before and after text wipe" aria-valuetext={`${wipe}% before, ${100 - wipe}% after`}
-      onChange={event => setWipe(event.target.valueAsNumber)} />
-    <span className="wipe-divider text-wipe-divider" style={{ left: wipe + '%' }} aria-hidden="true"
-      onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); move(event); } }}
-      onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) move(event); }}>
-      <span className="wipe-handle"><ChevronsLeftRight size={16} /></span>
-    </span>
+  useLayoutEffect(() => stop, [scroll]);
+  function move(event: React.PointerEvent) {
+    const rect = track.current!.getBoundingClientRect();
+    const node = pane.current!;
+    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    setWipe(100 * x / rect.width);
+    // Ramp up to one pixel per millisecond. Moving the pointer updates the
+    // running animation without restarting its clock on every pointer event.
+    const edge = Math.min(72, rect.width / 4);
+    velocity.current = (Math.max(0, x - rect.width + edge) - Math.max(0, edge - x)) / edge;
+    if (!velocity.current) return stop();
+    if (frame.current) return;
+    let start = performance.now();
+    let target = node.scrollLeft;
+    function tick(now: number) {
+      target += velocity.current * Math.min(50, Math.max(0, now - start));
+      start = now;
+      node.scrollLeft = target;
+      scroll.sync(node);
+      // The first frame can share the pointer event's timestamp. At either
+      // boundary keep going if we're moving away from it, even with zero elapsed time.
+      const canScroll = velocity.current > 0 ? target < node.scrollWidth - node.clientWidth : target > 0;
+      frame.current = canScroll ? requestAnimationFrame(tick) : 0;
+    }
+    frame.current = requestAnimationFrame(tick);
+  }
+  const split = `calc(var(--wipe-scroll) + var(--visible) * ${wipe / 100})`;
+  return <div className="wipe-view">
+    <div className="code-scroll" ref={pane} onScroll={event => scroll.sync(event.currentTarget)}>
+      <div className="wipe-code">
+        {(['before', 'after'] as const).map((layer, side) => <table key={layer} aria-label={side ? 'After text' : 'Before text'}
+          className={'wipe-layer wipe-' + layer} style={{ clipPath: side ? `inset(0 0 0 ${split})` : `inset(0 calc(100% - ${split}) 0 0)` }}>
+          <CodeSize size={size} /><Windowed table rows={rows} active={current}>{(pair, row) => {
+            const item = pair[side];
+            return <tr className={item?.side ?? 'gap'} key={row}>
+              <td className="line-number">{side ? item?.after : item?.before}</td>
+              <td className="marker">{marker(item)}</td>
+              <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
+            </tr>;
+          }}</Windowed>
+        </table>)}
+      </div>
+    </div>
+    <div className="wipe-track" ref={track}>
+      <input className="text-wipe-control" type="range" min={0} max={100} step="any" value={wipe}
+        aria-label="Before and after text wipe" aria-valuetext={`${Math.round(wipe)}% before, ${100 - Math.round(wipe)}% after`}
+        onChange={event => setWipe(event.target.valueAsNumber)} />
+      <span className="wipe-divider text-wipe-divider" style={{ left: wipe + '%' }} aria-hidden="true"
+        onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); move(event); } }}
+        onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) move(event); }}
+        onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}>
+        <span className="wipe-handle"><ChevronsLeftRight size={16} /></span>
+      </span>
+    </div>
   </div>;
 }
 
@@ -153,6 +224,7 @@ function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
 }) {
   // A new file has no before text, so start the wipe at the left edge and show all of the after text.
   const added = diff.before.kind === 'missing';
+  const scroll = useMemo(wipeScroll, [change.path, added]);
   const [state, setState] = useState({ added, wipe: added ? 0 : 50 });
   const wipe = state.added === added ? state.wipe : added ? 0 : 50;
   const setWipe = (value: number) => setState({ added, wipe: value });
@@ -170,9 +242,9 @@ function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
         <button className="small" disabled={busy} onClick={() => action({
           name: change.area === 'staged' ? 'unstageHunk' : 'stageHunk', change, token: diff.token, hunk: index,
         })}>{change.area === 'staged' ? 'Unstage hunk' : 'Stage hunk'}</button>}</span></div>
-      <div className="code-scroll">{paired && size ? <WipeCode index={index} rows={paired[index]} size={size} wipe={wipe} setWipe={setWipe} />
-        : paired ? <SplitCode index={index} rows={paired[index]} />
-        : <UnifiedCode index={index} values={rows[index]} />}</div>
+      {paired && size ? <WipeCode index={index} rows={paired[index]} size={size} wipe={wipe} setWipe={setWipe} scroll={scroll} />
+        : <div className="code-scroll">{paired ? <SplitCode index={index} rows={paired[index]} />
+          : <UnifiedCode index={index} values={rows[index]} />}</div>}
     </section>;
   }}</WindowedHunks></div> : <Empty title="No text hunks" detail="This change may affect a filename, file mode, or empty file." />;
 }

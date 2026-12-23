@@ -276,24 +276,21 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .gap { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--line) 45%, transparent) 5px 6px); }
 .diff-mode { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .diff-mode select { color: var(--text); }
-/* Size to the longest line so the wipe range spans the text, not empty space.
-   Every hunk reserves the file's longest line through .code-size, so the wipe lines up across hunks. */
-.wipe-code { --wipe-handle-size: 26px; position: relative; display: grid; width: max-content; margin-inline: 13px; padding-top: var(--wipe-handle-size); }
-.wipe-layer { grid-area: 1 / 1; }
+/* Keep the track outside the horizontal scroller so the handle sticks to the vertical review pane. */
+.hunk:has(.wipe-view) { overflow: clip; container-type: inline-size; }
+.wipe-view { --wipe-handle-size: 26px; position: relative; width: fit-content; max-width: 100%; }
+.wipe-track { position: absolute; inset: 0 13px auto; pointer-events: none; }
+.wipe-code { display: grid; width: max-content; margin-inline: 13px; padding-top: var(--wipe-handle-size); }
+.wipe-layer { --visible: min(100%, 100cqw - var(--wipe-handle-size)); grid-area: 1 / 1; }
 .wipe-code .line-number, .wipe-code .marker { display: table-cell; }
 .wipe-code td:last-child { width: 100%; }
-.text-wipe-control {
-  appearance: none; position: absolute; z-index: 2; top: 0; margin: 0; padding: 0; border: 0;
-  left: calc(var(--wipe-handle-size) / -2); width: calc(100% + var(--wipe-handle-size)); height: var(--wipe-handle-size);
-  background: transparent; pointer-events: none; touch-action: none;
+.text-wipe-control { position: absolute; width: 100%; margin: 0; opacity: 0; pointer-events: none; }
+.wipe-divider.text-wipe-divider {
+  z-index: 1; pointer-events: auto; cursor: ew-resize; touch-action: none;
+  box-shadow: -1px 0 var(--bg), 1px 0 var(--bg);
 }
-.text-wipe-control::-webkit-slider-thumb {
-  appearance: none; width: var(--wipe-handle-size); height: var(--wipe-handle-size);
-  border-radius: 50%; background: transparent; pointer-events: auto; cursor: ew-resize;
-}
-.text-wipe-divider { z-index: 1; pointer-events: auto; cursor: ew-resize; touch-action: none; }
 .text-wipe-divider::before { content: ''; position: absolute; inset-block: 0; left: -5px; right: -5px; }
-.text-wipe-divider .wipe-handle { top: 0; transform: translate(-50%, 0); width: 22px; height: 22px; margin-top: 2px; }
+.text-wipe-divider .wipe-handle { position: sticky; top: 2px; left: auto; transform: translateX(-10px); width: 22px; height: 22px; margin-top: 2px; }
 .text-wipe-control:focus-visible { outline: none; }
 .text-wipe-control:focus-visible + .wipe-divider .wipe-handle { outline: 2px solid var(--accent); outline-offset: 2px; }
 .image-review { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 18px; gap: 12px; }

@@ -128,7 +128,8 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await draw(true);
   git('add', 'north-pass.png');
   write('arrival.wav', wav(6));
-  write('src/routes.js', route.replace('8.4', '9.2').replace('610', '675').replace("'ridge'", "'ridge', 'summit'"));
+  const revised = route.replace('8.4', '9.2').replace('610', '675').replace("'ridge'", "'ridge', 'summit'");
+  write('src/routes.js', revised);
   // Use the runner's Node executable so agent detection finds the stand-in on Windows.
   const agentScript = join(root, 'agent.cjs');
   writeFileSync(agentScript, `
@@ -179,13 +180,12 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
     mode.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await textMode('wipe');
-  await watch("!!document.querySelector('.text-wipe-control')", 'text wipe');
-  await run(`(() => {
-    const wipe = document.querySelector('.text-wipe-control');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(wipe, '55');
-    wipe.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
+  const markers = ['lake', 'bridge', 'meadow', 'shelter', 'north fork', 'ridge', 'lookout', 'upper lake', 'switchbacks', 'saddle', 'summit', 'summit hut'];
+  write('src/routes.js', revised.replace("'lake', 'ridge', 'summit'", "'" + markers.join("', '") + "'"));
+  await watch("document.querySelector('.wipe-after')?.textContent.includes('switchbacks')", 'wide text wipe');
   await capture('text-wipe');
+  write('src/routes.js', revised);
+  await watch("document.querySelector('.wipe-after')?.textContent.includes(\"'ridge', 'summit'\")", 'restore route');
   await textMode('split');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("!!document.querySelector('.find-bar input')", 'find');
