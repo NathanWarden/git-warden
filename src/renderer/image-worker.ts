@@ -1,7 +1,8 @@
-import { tileSize, type PreviewRegion } from './image-geometry';
+import { checkSize, tileSize, type PreviewRegion } from './image-geometry';
 interface ImageHeader { width: number; height: number; mime: string; animated: boolean }
 export type PixelDiffMode = 'inversion' | 'exact' | 'magnitude';
-interface Input { before?: Uint8Array; after?: Uint8Array }
+type Source = Uint8Array | ImageBitmap | ImageData;
+interface Input { before?: Source; after?: Source }
 export interface ImageInfo {
   width: number; height: number; changed: number; inverted: boolean;
   oldSize: [number, number]; newSize: [number, number]; animated: [boolean, boolean];
@@ -9,13 +10,42 @@ export interface ImageInfo {
 export interface PreviewRequest { region: PreviewRegion; mode: PixelDiffMode | 'wipe'; reuseSources?: boolean }
 export interface PreviewReply extends PreviewRequest { frames: (ImageData | undefined)[] }
 
-const pixelLimit = 16_000_000;
-const axisLimit = 16_384;
 const text = (bytes: Uint8Array, offset: number, length: number) =>
   String.fromCharCode(...bytes.subarray(offset, offset + length));
 
 export function imageHeader(bytes: Uint8Array): ImageHeader {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (text(bytes, 4, 4) === 'ftyp') {
+    // AVIF stores spatial extents in meta/iprp/ipco. Check each property before decoding.
+    let width = 0, height = 0, animated = false, avif = false;
+    function boxes(start: number, end: number, depth: number) {
+      for (let i = start; i + 8 <= end;) {
+        const length = view.getUint32(i) || end - i;
+        if (length < 8 || i + length > end) throw new Error('Invalid AVIF box length.');
+        const type = text(bytes, i + 4, 4);
+        if (depth === 0 && type === 'ftyp') {
+          for (let j = i + 8; j + 4 <= i + length; j += 4) {
+            if (j === i + 12) continue;
+            const brand = text(bytes, j, 4);
+            animated ||= brand === 'avis';
+            avif ||= brand === 'avif' || animated;
+          }
+        } else if (type === ['meta', 'iprp', 'ipco'][depth]) {
+          boxes(i + (depth === 0 ? 12 : 8), i + length, depth + 1);
+        } else if (depth === 3 && type === 'ispe' && length >= 20) {
+          width = view.getUint32(i + 12);
+          height = view.getUint32(i + 16);
+          checkSize(width, height);
+        }
+        i += length;
+      }
+    }
+    boxes(0, bytes.length, 0);
+    if (avif && width) return { width, height, mime: 'image/avif', animated };
+  }
+  if (view.byteLength >= 22 && view.getUint32(0) === 0x00000100 && view.getUint16(4, true) === 1) {
+    return { width: bytes[6] || 256, height: bytes[7] || 256, mime: 'image/x-icon', animated: false };
+  }
   if (text(bytes, 0, 8) === '\x89PNG\r\n\x1a\n') {
     let animated = false;
     for (let position = 8; position + 12 <= bytes.length;) {
@@ -84,14 +114,10 @@ export function imageHeader(bytes: Uint8Array): ImageHeader {
   throw new Error('The image format is unsupported or the file is corrupt.');
 }
 
-export function checkSize(width: number, height: number) {
-  if (width < 1 || height < 1 || width > axisLimit || height > axisLimit || width * height > pixelLimit) {
-    throw new Error('Image is too large to compare. The pixel limit is 16 megapixels per comparison.');
-  }
-}
-
-async function decode(bytes?: Uint8Array) {
+async function decode(bytes?: Source) {
   if (!bytes) return undefined;
+  if (bytes instanceof ImageBitmap) return { bitmap: bytes, animated: false };
+  if (bytes instanceof ImageData) return { bitmap: await createImageBitmap(bytes), animated: false };
   const header = imageHeader(bytes);
   checkSize(header.width, header.height);
   const bitmap = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: header.mime }), {

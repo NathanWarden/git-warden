@@ -274,6 +274,8 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .gap { background: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--line) 45%, transparent) 5px 6px); }
 .diff-mode { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .diff-mode select { color: var(--text); }
+.svg-fallback { padding: 8px 18px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.file-actions:has([aria-label="SVG view"]) { flex-wrap: wrap; justify-content: flex-end; }
 /* Keep the track outside the horizontal scroller so the handle sticks to the vertical review pane. */
 .hunk:has(.wipe-view) { overflow: clip; container-type: inline-size; }
 .wipe-view { --wipe-handle-size: 26px; position: relative; width: fit-content; max-width: 100%; }

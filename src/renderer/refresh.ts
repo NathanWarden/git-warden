@@ -33,7 +33,7 @@ export class RecentViews<T> extends Map<string, T> {
 }
 
 function sameVersion(previous: Version, next: Version) {
-  return previous.kind === next.kind && previous.size === next.size && previous.hash === next.hash &&
+  return previous.kind === next.kind && previous.size === next.size && previous.hash === next.hash && previous.text === next.text &&
     (previous.kind !== 'audio' || next.kind !== 'audio' || previous.mime === next.mime);
 }
 

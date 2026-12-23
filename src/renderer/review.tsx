@@ -4,7 +4,8 @@ import { ChevronsLeftRight, File, FileAudio, FileCode2, FileImage, FileWarning, 
 import { audioMime } from '../shared';
 import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Version } from '../shared';
 import type { ImageInfo, PixelDiffMode, PreviewReply, PreviewRequest } from './image-worker';
-import { previewRegion } from './image-geometry';
+import { checkSize, previewRegion } from './image-geometry';
+import { iconChoices } from './icons';
 import { Marked, useActiveHunk, useActiveRow } from './find';
 import { Windowed, WindowedHunks } from './windowed';
 import { conflictId, headerId, hunkRows, rowId, textSize } from '../search';
@@ -12,7 +13,7 @@ import type { TextRow, TextSize } from '../search';
 
 export function filename(path: string) { return path.split('/').at(-1) ?? path; }
 export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {
-  if (/\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(path)) return <FileImage size={size} />;
+  if (/\.(png|jpe?g|webp|gif|bmp|svg|ico|icns|cur|avif)$/i.test(path)) return <FileImage size={size} />;
   if (audioMime(path)) return <FileAudio size={size} />;
   if (/\.(tsx?|jsx?|py|go|rs|sh|css|html|json|yaml|toml|md)$/i.test(path)) return <FileCode2 size={size} />;
   return <File size={size} />;
@@ -273,7 +274,43 @@ export function ImageModeProvider({ children }: { children: React.ReactNode }) {
 
 export interface ImageView { zoom?: number; wipe: number; left?: number; top?: number }
 
-function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
+// Keep repository markup out of the live document. Strip external image elements
+// so a blocked resource cannot paint a broken-image placeholder over the artwork.
+async function svgBitmap(text?: string) {
+  if (text === undefined) return;
+  const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+  const root = doc.documentElement;
+  if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg' || doc.querySelector('parsererror')) {
+    throw new Error('Invalid SVG document.');
+  }
+  for (const element of doc.querySelectorAll('*')) {
+    if (['script', 'animate', 'animateTransform', 'animateMotion', 'set', 'discard'].includes(element.localName)) {
+      element.remove();
+    } else if (['image', 'feImage', 'use'].includes(element.localName)) {
+      const href = element.getAttribute('href') ?? element.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+      if (href && !/^(#|data:image\/)/i.test(href.trim())) element.remove();
+    }
+  }
+  const svg = new XMLSerializer().serializeToString(root);
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const { naturalWidth: width, naturalHeight: height } = image;
+    checkSize(width, height);
+    const canvas = new OffscreenCanvas(width, height);
+    canvas.getContext('2d')!.drawImage(image, 0, 0, width, height);
+    return canvas.transferToImageBitmap();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+type IconChoice = ReturnType<typeof iconChoices>['initial'];
+function ImageDiff({ diff, view, icon, fallback }: {
+  diff: Diff; view: ImageView; icon?: IconChoice; fallback: (error: string) => void;
+}) {
   const [result, setResult] = useState<ImageInfo>();
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(view.zoom);
@@ -337,12 +374,36 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
       } else setResult(data);
     };
     worker.onerror = () => setError('The image preview could not be generated.');
-    worker.postMessage({ before: diff.before.bytes, after: diff.after.bytes });
+    let disposed = false;
+    async function load() {
+      if (!diff.svg) {
+        const before = icon ? icon.before?.decode() : diff.before.bytes;
+        const after = icon ? icon.after?.decode() : diff.after.bytes;
+        worker.postMessage({ before, after });
+        return;
+      }
+      const before = await svgBitmap(diff.before.text);
+      let after: ImageBitmap | undefined;
+      try {
+        if (disposed) return;
+        after = await svgBitmap(diff.after.text);
+        if (!disposed) worker.postMessage({ before, after }, [before, after].filter(b => b !== undefined));
+      } finally {
+        before?.close();
+        after?.close();
+      }
+    }
+    load().catch(reason => { if (!disposed) setError(reason.message || 'Unable to decode image.'); });
     return () => {
+      disposed = true;
       request.current = () => {};
       worker.terminate();
     };
-  }, [diff]);
+  }, [diff, icon]);
+
+  useEffect(() => {
+    if (error && diff.svg) fallback(error);
+  }, [error, diff.svg, fallback]);
 
   useLayoutEffect(() => {
     if (!result) return;
@@ -408,9 +469,12 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
   if (!result) return <Empty title="Comparing images…" />;
   const dimensions = [result.oldSize, result.newSize, [result.width, result.height]];
   const pending = rendered?.mode !== mode;
+  const hotspots = [icon?.before?.hotspot, icon?.after?.hotspot];
+  const moved = hotspots[0] && hotspots[1] && hotspots[0] !== hotspots[1];
   return <div className="image-review">
     <div className="image-tools">
-      <span>{result.changed ? result.changed.toLocaleString() + ' changed pixels' : 'No visual change'}</span>
+      <span>{result.changed ? result.changed.toLocaleString() + ' changed pixels' : moved ? 'Same pixels' : 'No visual change'}
+        {moved && ' · Hotspot moved'}</span>
       <div className="image-controls">
         <label>Diff mode <select value={mode} onChange={event => changeMode(event.target.value as ImageDiffMode)}>
           <option value="inversion">Inversion-adjusted</option>
@@ -429,6 +493,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
     <div className="image-panels">{['Before', 'After', 'Diff'].map((title, index) => <section key={title}>
       <header><strong>{title}</strong>{dimensions[index][0] > 0 && <span>
         {dimensions[index].join(' × ') + (result.animated[index] ? ' · first frame' : '')}
+        {hotspots[index] && ' · Hotspot ' + hotspots[index]}
       </span>}</header>
       {dimensions[index][0] > 0 ? <div ref={node => { viewports.current[index] = node; }} className="image-viewport" tabIndex={0}
         aria-label={title + ' image viewport'} onScroll={event => {
@@ -464,7 +529,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
             </>}
           </div>
         </div>
-      </div> : <div className="image-missing">No image</div>}
+      </div> : <div className="image-missing">{icon ? icon.size + (index ? ' removed' : ' added') : 'No image'}</div>}
     </section>)}</div>
     {mode !== 'wipe' && <div className="image-legend" role="status">
       <span className="legend-added">Added area</span><span className="legend-removed">Removed area</span>
@@ -546,6 +611,22 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, t
   change?: Change; diff?: Diff; error?: string; busy: boolean;
   onAction: (value: Action) => void; fileHistory?: (path: string) => void;
 }) {
+  const [source, setSource] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [size, setSize] = useState<string>();
+  const activeHunk = useActiveHunk();
+  useEffect(() => {
+    if (activeHunk >= 0 && diff?.svg) setSource(true);
+  }, [activeHunk, diff?.svg]);
+  useEffect(() => { setFailure(''); setSize(undefined); }, [diff]);
+  const icons = useMemo(() => {
+    if (diff?.kind !== 'image' || !change || !/\.(ico|icns|cur)$/i.test(change.path)) return;
+    try { return iconChoices(diff.before.bytes, diff.after.bytes); }
+    catch (reason) { return (reason as Error).message; }
+  }, [diff, change?.path]);
+  const menu = typeof icons === 'string' ? undefined : icons;
+  const icon = menu?.choices.find(item => item.size === size) ?? menu?.initial;
+  const preview = diff?.svg && !source && !failure;
   if (!change) return <Empty title="No file selected" detail="Select a changed file to review its diff." />;
   return <>
     <div className="file-header">
@@ -554,7 +635,18 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, t
       </div>
       <div className="file-actions">
         {fileHistory && <button onClick={() => fileHistory(change.path)}>File history</button>}
-        {diff?.kind === 'text' && <label className="diff-mode">Text diff <select value={textMode}
+        {menu && menu.choices.length > 1 && <label className="diff-mode">Size
+          <select value={icon?.size} onChange={event => setSize(event.target.value)}>
+            {menu.choices.map(item => <option key={item.size} value={item.size}>
+              {item.size}{!item.before ? ' (added)' : !item.after ? ' (removed)' : ''}
+            </option>)}
+          </select>
+        </label>}
+        {diff?.svg && <div className="segmented" aria-label="SVG view">
+          <button aria-pressed={preview} onClick={() => { setFailure(''); setSource(false); }}>Preview</button>
+          <button aria-pressed={!preview} onClick={() => setSource(true)}>Source</button>
+        </div>}
+        {diff?.kind === 'text' && !preview && <label className="diff-mode">Text diff <select value={textMode}
           onChange={event => setTextMode(event.target.value as TextDiffMode)}>
           <option value="unified">Unified</option>
           <option value="split">Side-by-side</option>
@@ -567,8 +659,10 @@ export function ReviewPane({ change, diff, error, busy, onAction, fileHistory, t
         {change.area === 'staged' && <button disabled={busy} onClick={() => onAction({ name: 'unstage', change })}><Minus size={15} /> Unstage file</button>}
       </div>
     </div>
+    {failure && <div className="svg-fallback" role="status">SVG preview unavailable. {failure}</div>}
     {error ? <Empty title="Could not load the diff" detail={error} /> : !diff ? <Empty title="Loading diff…" /> :
-      diff.kind === 'image' ? <ImageDiff diff={diff} view={imageView} /> : diff.kind === 'audio' ? <AudioDiff diff={diff} /> : diff.kind === 'text'
+      typeof icons === 'string' ? <Empty title="Icon preview unavailable" detail={icons} /> :
+      diff.kind === 'image' || preview ? <ImageDiff diff={diff} view={imageView} icon={icon} fallback={setFailure} /> : diff.kind === 'audio' ? <AudioDiff diff={diff} /> : diff.kind === 'text'
         ? <TextDiff diff={diff} change={change} mode={textMode} action={onAction} busy={busy} hunkActions={hunkActions} />
         : <Empty title={diff.note ?? 'Binary file'} detail={fileDetails(diff)} />}
   </>;

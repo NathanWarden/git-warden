@@ -33,3 +33,9 @@ export function previewRegion(width: number, height: number, scale: number, dens
     fullWidth: horizontal.full, fullHeight: vertical.full,
   };
 }
+
+export function checkSize(width: number, height: number) {
+  if (width < 1 || height < 1 || width > 16_384 || height > 16_384 || width * height > 16_000_000) {
+    throw new Error('Image is too large to compare. The pixel limit is 16 megapixels per comparison.');
+  }
+}

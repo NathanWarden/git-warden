@@ -13,6 +13,7 @@ await Promise.all([
       search: 'src/search.ts',
       refresh: 'src/renderer/refresh.ts',
       'image-geometry': 'src/renderer/image-geometry.ts',
+      icons: 'src/renderer/icons.ts',
     },
     bundle: true,
     platform: 'node',

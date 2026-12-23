@@ -608,7 +608,7 @@ function App() {
   const imageKey = scrollKey('image');
   const imageView = imageViews.current.get(imageKey) ?? { wipe: 50 };
   useLayoutEffect(() => {
-    if (diff?.kind === 'image') imageViews.current.set(imageKey, imageView);
+    if (diff?.kind === 'image' || diff?.svg) imageViews.current.set(imageKey, imageView);
   }, [diff, imageKey, imageView]);
   function rememberScroll(node: HTMLElement) {
     if (!node.matches(scrollTargets) || node.closest('.history-diffs')) return;

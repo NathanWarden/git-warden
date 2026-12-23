@@ -47,6 +47,7 @@ export function audioMime(path: string): string | undefined {
 }
 
 export interface Diff {
+  svg?: boolean;
   kind: 'text' | 'image' | 'audio' | 'binary';
   before: Version; after: Version; hunks: Hunk[]; token?: string; note?: string;
 }

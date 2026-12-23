@@ -17,7 +17,7 @@ import { audioMime, escapeIgnore, ignoreSuggestions, localIgnoreTarget, sharedFo
 export { escapeIgnore, ignoreSuggestions, sharedFolders };
 import { compile } from '../search';
 
-const imagePath = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
+const imagePath = /\.(?:png|jpe?g|webp|gif|bmp|ico|icns|cur|avif)$/i;
 const missing: Version = { kind: 'missing', size: 0 };
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const nul = (data: Buffer) => data.toString('utf8').split('\0').filter(Boolean);
@@ -746,7 +746,10 @@ export class Worktree {
       const { hunks } = splitPatch(patch);
       const partial = !comparison && change.area !== 'untracked' && !change.oldPath && change.status === 'M';
       const token = partial ? this.patchToken(patch, before, after) : undefined;
-      return { kind: 'text', before: { ...before, text: undefined }, after: { ...after, text: undefined }, hunks, token };
+      // SVG previews need the complete revisions. Git still handles them as editable text.
+      const svg = /\.svg$/i.test(change.path) && /\.svg$/i.test(previous);
+      return { kind: 'text', before: svg ? before : { ...before, text: undefined },
+        after: svg ? after : { ...after, text: undefined }, hunks, token, svg };
     }
     return { kind: 'binary', before, after, hunks: [], note: 'Visual preview unavailable for these file versions.' };
   }

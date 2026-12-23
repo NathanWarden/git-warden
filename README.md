@@ -17,7 +17,21 @@ Image comparisons start in **Before / after wipe**. Drag the divider to compare 
 
 ![The wipe divider reveals the original badge on the left and the updated badge on the right](docs/screenshots/generated/wipe.png)
 
-PNG, JPEG, WebP, GIF and BMP previews support up to 24 MiB per file and 16 megapixels per comparison. Animated images show the first frame. SVG opens as text. Git LFS pointers show the file type.
+### Compare icon sizes and cursor hotspots
+
+For ICO, ICNS and CUR files, **Size** lists the sizes in either revision and marks additions and removals. The comparison opens at the largest shared size. If none match, it opens at the largest available size. ICNS previews support embedded PNGs and 32-bit Mac icons. JPEG 2000 entries are unsupported.
+
+The **Hotspot** coordinates show where a cursor clicks. Here the click moved three pixels to the right while the artwork stayed the same.
+
+![Cursor comparison at 128 × 128 showing the hotspot moving from 0, 0 to 3, 0](docs/screenshots/generated/cursor.png)
+
+### Switch between SVG artwork and source
+
+SVG files open in **Preview**. Choose **Source** to search the text diff or stage individual hunks. Previews show a static image without scripts or external resources. If the SVG cannot render, Git Warden opens the source automatically.
+
+![SVG preview showing the sun moving behind a mountain, with Preview and Source above the comparison](docs/screenshots/generated/svg.png)
+
+Git Warden also previews AVIF, PNG, JPEG, WebP, GIF and BMP. Image previews support up to 24 MiB per file and 16 megapixels per comparison. Animated images show the first frame. Git LFS pointers show the file type.
 
 ## See how far a change reaches
 

@@ -105,6 +105,34 @@ test('a discard leaves untracked files alone when a directory blocks restoring a
   assert.equal(await readFile(join(root, 'remove.txt'), 'utf8'), 'selected\n');
 });
 
+test('SVG keeps full revisions alongside searchable and stageable text hunks', async t => {
+  const { tree, write, command, change } = await fixture(t);
+  const path = 'trail.SVG';
+  const svg = color => `<svg xmlns="http://www.w3.org/2000/svg"><circle fill="${color}"/></svg>\n`;
+  await write(path, svg('red'));
+  command('add', path);
+  command('commit', '-m', 'Red');
+  await write(path, svg('blue'));
+  command('add', path);
+  await write(path, svg('green'));
+  const staged = await tree.diff(await change(path, 'staged'));
+  assert.equal(staged.before.text, svg('red'));
+  assert.equal(staged.after.text, svg('blue'));
+  const item = await change(path, 'unstaged');
+  const diff = await tree.diff(item);
+  assert.equal(diff.svg, true);
+  assert.equal(diff.kind, 'text');
+  assert.equal(diff.before.text, svg('blue'));
+  assert.equal(diff.after.text, svg('green'));
+  assert.match(JSON.stringify(diff.hunks), /green/);
+  await tree.action({ name: 'stageHunk', change: item, token: diff.token, hunk: 0 });
+  command('commit', '-m', 'Green');
+  const review = await tree.review(command('rev-parse', 'HEAD'));
+  const history = await tree.diff(review.changes[0], review.comparison);
+  assert.equal(history.before.text, svg('red'));
+  assert.equal(history.after.text, svg('green'));
+});
+
 test('shows unborn commits, image bytes from every comparison, and old rename paths', async t => {
   const { tree, write, command, change } = await fixture(t);
   const first = Buffer.from([0x89, 0x50, 0x4e, 0x47]);

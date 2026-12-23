@@ -238,7 +238,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
       const local = matches ? active - matches.first : -1;
       const key = viewKey(item.path);
       const preview = source.visible.get(item.path);
-      if (preview?.diff?.kind === 'image' && !views.has(key)) views.set(key, { ...defaultView });
+      if ((preview?.diff?.kind === 'image' || preview?.diff?.svg) && !views.has(key)) views.set(key, { ...defaultView });
       const view = views.get(key) ?? defaultView;
       return <FileSection key={item.path} change={item} preview={preview} height={heights.current.get(item.path) ?? estimate}
         matches={matches} active={matches && local >= 0 && local < matches.result.total ? local : -1}

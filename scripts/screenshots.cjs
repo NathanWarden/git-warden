@@ -1,4 +1,4 @@
-const { mkdirSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -74,10 +74,11 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
     assert.ok(!body.includes(root) && !await run("!!document.querySelector('.error-bar')"), body);
     const rect = selector && await run(`(() => {
       const box = document.querySelector('${selector}').getBoundingClientRect();
-      const x = Math.max(0, Math.floor(box.left) - 12);
-      const y = ${top} ? 0 : Math.max(0, Math.floor(box.top) - 12);
-      return { x, y, width: Math.min(innerWidth, Math.ceil(box.right) + 12) - x,
-        height: Math.min(innerHeight, Math.ceil(box.bottom) + 12) - y };
+      const pad = ${selector === '#review-diff' ? 0 : 12};
+      const x = Math.max(0, Math.floor(box.left) - pad);
+      const y = ${top} ? 0 : Math.max(0, Math.floor(box.top) - pad);
+      return { x, y, width: Math.min(innerWidth, Math.ceil(box.right) + pad) - x,
+        height: Math.min(innerHeight, Math.ceil(box.bottom) + pad) - y };
     })()`);
     // Chromium can still be painting native controls after the DOM is ready.
     let previous;
@@ -155,7 +156,8 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
     agents: { claude: { name: 'Claude Code', edit: agentCommand, read: agentCommand } },
     actions: require('../dist/agent.cjs').defaultCatalog.actions,
   }, null, 2));
-  await capture('welcome', '.welcome-main');
+  const previewsOnly = process.env.WARDEN_PREVIEWS_ONLY === '1';
+  if (!previewsOnly) await capture('welcome', '.welcome-main');
   await click('.welcome-actions button');
   await waitForConfirmation('Trust this repository?');
   await acceptConfirmation();
@@ -164,6 +166,94 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
     await watch(`!!${row}`, file);
     await run(`if (${row}.getAttribute('aria-current') !== 'true') ${row}.click()`);
   };
+  await watch("!!document.querySelector('.file-row')", 'initial changes');
+  const summit = after => `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+    <rect x="12" y="12" width="232" height="232" rx="54" fill="#123c50"/>
+    <circle cx="${after ? 173 : 150}" cy="83" r="34" fill="#ffb45d"/>
+    <path d="M28 187L110 58L192 187Z" fill="#69c6af"/>
+    <path d="M80 105L110 58L140 105L114 94L102 112Z" fill="#f7f3de"/>
+    <path d="M88 187L164 111L228 187Z" fill="#29948d"/>
+    <path d="M52 201H204" stroke="#f7f3de" stroke-width="6" stroke-linecap="round"/>
+  </svg>`;
+  const icon = readFileSync(join(__dirname, '../assets/icon.ico'));
+  const cursor = Buffer.from(icon);
+  cursor.writeUInt16LE(2, 2);
+  for (let i = 6; i < 6 + 16 * cursor.readUInt16LE(4); i += 16) cursor.writeUInt32LE(0, i + 4);
+  write('summit.svg', summit(false));
+  write('pointer.cur', cursor);
+  git('add', 'summit.svg', 'pointer.cur');
+  write('summit.svg', summit(true));
+  for (let i = 6; i < 6 + 16 * cursor.readUInt16LE(4); i += 16) cursor.writeUInt16LE(3, i + 4);
+  write('pointer.cur', cursor);
+  write('app.icns', readFileSync(join(__dirname, '../assets/icon.icns')));
+  write('app.ico', icon);
+  write('invalid.svg', '<svg>');
+  write('oversized.svg', summit(false).replace('width="256"', 'width="25000"'));
+  const samples = ['bitmap.ico', 'legacy.icns', 'alpha.avif', 'animated.avif'];
+  for (const name of samples) write(name, readFileSync(join(__dirname, '../tests/fixtures', name)));
+  await click('[aria-label="Refresh repository"]');
+  for (const [file, label] of [['app.icns', '1024 × 1024'], ['app.ico', '256 × 256'],
+    ['legacy.icns', '16 × 16'], ['bitmap.ico', '16 × 16'], ['alpha.avif', '2 × 2'], ['animated.avif', '16 × 16 · first frame']]) {
+    await select(file);
+    await watch(`document.querySelector('.file-heading h2')?.innerText === '${file}' &&
+      document.querySelector('.image-panels')?.innerText.includes('${label}')`, file);
+    if (file === 'legacy.icns') await watch(`document.querySelector('[aria-label="After image"]')
+      ?.getContext('2d').getImageData(0, 0, 1, 1).data.join() === '255,0,0,128'`, 'Mac icon mask');
+    if (file === 'alpha.avif') await watch(`(() => {
+      const ctx = document.querySelector('[aria-label="After image"]')?.getContext('2d');
+      return ctx && ctx.getImageData(0, 0, 1, 1).data[3] === 255 && ctx.getImageData(0, 1, 1, 1).data[3] === 0;
+    })()`, 'AVIF alpha channel');
+  }
+  await select('oversized.svg');
+  await watch("document.querySelector('.svg-fallback')?.innerText.includes('too large')", 'SVG pixel limit');
+  await select('invalid.svg');
+  await watch("!!document.querySelector('.svg-fallback') && !!document.querySelector('.text-diff')", 'SVG fallback');
+  const unstaged = file => run(`[...document.querySelectorAll('.file-row')].filter(b => b.textContent.includes('${file}')).at(-1).click()`);
+  await unstaged('pointer.cur');
+  await watch("document.querySelector('.image-panels')?.innerText.includes('Hotspot 3, 0') && document.querySelector('.image-panels')?.innerText.includes('Hotspot 0, 0')", 'cursor hotspots');
+  await run(`(() => {
+    const size = document.querySelector('.diff-mode select');
+    size.value = '128 × 128';
+    size.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await watch("document.querySelector('.image-panels')?.innerText.includes('128 × 128')", 'size selection');
+  await capture('cursor', '#review-diff');
+  await unstaged('summit.svg');
+  await watch("document.querySelector('.image-tools')?.innerText.includes('changed pixels') && !!document.querySelector('.image-wipe-control')", 'SVG comparison');
+  await capture('svg', '#review-diff');
+  await click('[aria-label="SVG view"] button:last-child');
+  await watch("document.querySelector('.text-diff')?.innerText.includes('Stage hunk')", 'SVG source');
+  if (previewsOnly) {
+    await click('[aria-label="SVG view"] button:first-child');
+    await watch("!!document.querySelector('.image-wipe-control')", 'back to preview');
+    await click('[aria-label="Zoom in"]');
+    await watch("document.querySelector('[title=\"Actual size\"]')?.innerText === '125%'", 'SVG zoom');
+    git('commit', '-m', 'Initial artwork');
+    git('add', 'summit.svg');
+    git('commit', '-m', 'Move the sun');
+    await click('[aria-label="Refresh repository"]');
+    await watch("![...document.querySelectorAll('.file-row')].some(row => row.textContent.includes('summit.svg')) && document.querySelector('.live-status').textContent === 'Ready'", 'commit artwork');
+    const external = await run("new URL('./icon.png', location.href).href");
+    write('summit.svg', summit(true).replace('</svg>', `
+      <script>document.documentElement.remove()</script>
+      <image href="${external}" width="256" height="256"/>
+    </svg>`));
+    await click('[aria-label="Refresh repository"]');
+    await select('summit.svg');
+    await watch("document.querySelector('.image-tools')?.textContent.includes('No visual change')", 'static SVG without scripts or external images');
+    await click('.view-tabs button:last-child');
+    await watch("!!document.querySelector('.history-file .image-wipe-control')", 'SVG history');
+    await run(`(() => {
+      const mode = document.querySelector('.history-file .image-controls select');
+      mode.value = 'exact';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await watch("!!document.querySelector('.history-file .image-legend')", 'SVG pixel mask');
+    return;
+  }
+  git('restore', '--staged', 'summit.svg', 'pointer.cur');
+  for (const file of ['summit.svg', 'pointer.cur', 'app.ico', 'app.icns', 'invalid.svg', 'oversized.svg', ...samples]) rmSync(join(repo, file));
+  await click('[aria-label="Refresh repository"]');
   await select('north-pass.png');
   await watch("!!document.querySelector('.image-wipe-control')", 'default image wipe');
   await capture('wipe', '.image-review');
