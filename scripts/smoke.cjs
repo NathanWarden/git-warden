@@ -244,19 +244,21 @@ async function main() {
       const worker = new Worker('./image-worker.js', { type: 'module' });
       const bytes = base64 => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
       worker.onerror = () => reject(new Error('Preview worker failed'));
+      const widths = [1, 2, 1];
+      const masks = [];
       worker.onmessage = ({ data }) => {
         if (data.error) { worker.terminate(); reject(new Error(data.error)); return; }
-        if (data.frames) {
-          worker.terminate();
-          resolve([...data.frames[2].data]);
-        } else {
-          worker.postMessage({ mode: 'exact', region: { x: 0, y: 0, width: 1, height: 1, fullWidth: 1, fullHeight: 1 } });
-        }
+        if (data.frames) masks.push([...data.frames[2].data]);
+        const width = widths.shift();
+        if (!width) { worker.terminate(); resolve(masks); return; }
+        worker.postMessage({ mode: 'exact', region: { x: 0, y: 0, width, height: 1, fullWidth: width, fullHeight: 1 } });
       };
       worker.postMessage({ before: bytes(${JSON.stringify(pixels.png)}), after: bytes(${JSON.stringify(pixels.changed)}) });
     })
   `);
-  assert.deepEqual(reducedMask, [252, 192, 83, 255], 'a reduced exact mask preserves a single edited pixel');
+  assert.deepEqual(reducedMask[0], [252, 192, 83, 255], 'a reduced exact mask preserves a single edited pixel');
+  assert.equal(reducedMask[1].length, 8);
+  assert.deepEqual(reducedMask[2], reducedMask[0], 'returning to fit restores the same mask');
   for (const [sample, expected] of [[bad.toString('base64'), /too large/], ['YQ==', /unsupported/]]) {
     const error = await run(`
       new Promise(resolve => {

@@ -251,9 +251,35 @@ function differenceFrame(pair: PixelPair, request: PreviewRequest, inverted: boo
   return frame;
 }
 
-function render(pair: PixelPair, request: PreviewRequest, inversion: boolean) {
+// One reduced view per comparison. Two sources and at most three masks fit in 5 MiB.
+interface ReducedView {
+  width: number; height: number;
+  before?: ImageData; after?: ImageData;
+  masks: Partial<Record<PixelDiffMode, ImageData>>;
+}
+
+function render(source: Comparison, request: PreviewRequest) {
+  const { pair, inverted: inversion } = source;
   const { region, mode } = request;
   const inverted = mode === 'inversion' && inversion;
+  const { width, height, fullWidth, fullHeight } = region;
+  if (width === fullWidth && height === fullHeight && width * height <= 512 * 512 &&
+      (width < pair.width || height < pair.height)) {
+    let view = source.reduced;
+    if (!view || view.width !== width || view.height !== height) {
+      view = source.reduced = {
+        width, height, masks: {},
+        before: pair.oldSize[0] ? sourceFrame(pair.before, pair.width, region, pair.height) : undefined,
+        after: pair.newSize[0] ? sourceFrame(pair.after, pair.width, region, pair.height) : undefined,
+      };
+    }
+    const key = mode === 'inversion' && !inverted ? 'exact' : mode;
+    const diff = key === 'wipe' ? undefined : view.masks[key] ??=
+      differenceFrame(pair, request, inverted, inverted ? view.before : view.after);
+    // Structured clone keeps the small buffers available when returning from a zoom.
+    self.postMessage({ ...request, frames: [view.before, view.after, diff] });
+    return;
+  }
   const before = pair.oldSize[0] ? sourceFrame(pair.before, pair.width, region, pair.height) : undefined;
   const after = pair.newSize[0] ? sourceFrame(pair.after, pair.width, region, pair.height) : undefined;
   const diff = mode === 'wipe' ? undefined : differenceFrame(pair, request, inverted, inverted ? before : after);
@@ -280,11 +306,12 @@ async function compare({ before: beforeBytes, after: afterBytes }: Input) {
   return { pair, inverted };
 }
 
-let source: Awaited<ReturnType<typeof compare>> | undefined;
+interface Comparison { pair: PixelPair; inverted: boolean; reduced?: ReducedView }
+let source: Comparison | undefined;
 self.onmessage = async ({ data }: MessageEvent<Input | PreviewRequest>) => {
   try {
     if ('region' in data) {
-      if (source) render(source.pair, data, source.inverted);
+      if (source) render(source, data);
     } else source = await compare(data);
   } catch (error) {
     self.postMessage({
