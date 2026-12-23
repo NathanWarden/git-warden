@@ -6,7 +6,7 @@ export interface ImageInfo {
   width: number; height: number; changed: number; inverted: boolean;
   oldSize: [number, number]; newSize: [number, number]; animated: [boolean, boolean];
 }
-export interface PreviewRequest { region: PreviewRegion; mode: PixelDiffMode | 'wipe' }
+export interface PreviewRequest { region: PreviewRegion; mode: PixelDiffMode | 'wipe'; reuseSources?: boolean }
 export interface PreviewReply extends PreviewRequest { frames: (ImageData | undefined)[] }
 
 const pixelLimit = 16_000_000;
@@ -209,6 +209,9 @@ function differenceFrame(pair: PixelPair, request: PreviewRequest, inverted: boo
   const { region, mode } = request;
   const frame = new ImageData(region.width, region.height);
   const data = frame.data;
+  // At native resolution the original pixels can supply the gray background directly.
+  const native = region.fullWidth === width && region.fullHeight === height;
+  const colors = native ? (inverted ? before : after) : base?.data;
   for (let row = 0; row < region.height; row++) {
     const y = row + region.y;
     const top = Math.floor(y * height / region.fullHeight), bottom = Math.floor((y + 1) * height / region.fullHeight);
@@ -239,9 +242,8 @@ function differenceFrame(pair: PixelPair, request: PreviewRequest, inverted: boo
       } else if (mode === 'magnitude') {
         data[out] = data[out + 1] = data[out + 2] = strength;
         data[out + 3] = alpha;
-      } else if (base) {
-        const colors = base.data;
-        const pixel = 4 * ((row + baseY) * base.width + column + baseX);
+      } else if (colors) {
+        const pixel = native ? 4 * (y * width + x) : 4 * ((row + baseY) * base!.width + column + baseX);
         const gray = 0.2126 * colors[pixel] + 0.7152 * colors[pixel + 1] + 0.0722 * colors[pixel + 2];
         data[out] = gray + (252 - gray) * strength;
         data[out + 1] = gray + (192 - gray) * strength;
@@ -289,7 +291,7 @@ interface ReducedView {
 
 function render(source: Comparison, request: PreviewRequest) {
   const { pair, inverted: inversion } = source;
-  const { region, mode } = request;
+  const { region, mode, reuseSources } = request;
   const inverted = mode === 'inversion' && inversion;
   const { width, height, fullWidth, fullHeight } = region;
   if (width === fullWidth && height === fullHeight && width * height <= 512 * 512 &&
@@ -306,15 +308,21 @@ function render(source: Comparison, request: PreviewRequest) {
     const diff = key === 'wipe' ? undefined : view.masks[key] ??=
       differenceFrame(pair, request, inverted, inverted ? view.before : view.after);
     // Structured clone keeps the small buffers available when returning from a zoom.
-    self.postMessage({ ...request, frames: [view.before, view.after, diff] });
+    const frames = reuseSources ? [undefined, undefined, diff] : [view.before, view.after, diff];
+    self.postMessage({ ...request, frames });
     return;
   }
-  const before = pair.oldSize[0] ? sourceFrame(pair.before, pair.width, region, pair.height) : undefined;
-  const after = pair.newSize[0] ? sourceFrame(pair.after, pair.width, region, pair.height) : undefined;
+  // Only a scaled mask needs a resampled background when the sources are already on screen.
+  const needsBase = mode !== 'magnitude' && mode !== 'wipe' &&
+    (fullWidth !== pair.width || fullHeight !== pair.height);
+  const before = pair.oldSize[0] && (!reuseSources || (needsBase && inverted))
+    ? sourceFrame(pair.before, pair.width, region, pair.height) : undefined;
+  const after = pair.newSize[0] && (!reuseSources || (needsBase && !inverted))
+    ? sourceFrame(pair.after, pair.width, region, pair.height) : undefined;
   const base = inverted ? before : after;
   const diff = mode === 'wipe' ? undefined : width === fullWidth && height === fullHeight
     ? differenceFrame(pair, request, inverted, base) : tiledMask(source, request, inverted, base);
-  const frames = [before, after, diff];
+  const frames = reuseSources ? [undefined, undefined, diff] : [before, after, diff];
   self.postMessage({ ...request, frames }, { transfer: frames.flatMap(frame => frame ? [frame.data.buffer] : []) });
 }
 

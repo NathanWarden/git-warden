@@ -355,10 +355,25 @@ async function main() {
   const yellow = [252, 192, 83, 255];
   assert.equal(await run(`${selectMode}.value`), 'wipe');
   assert.equal(await run("document.querySelector('.image-wipe-control').value"), '50');
+  await run(`(() => {
+    window.sourceWrites = 0;
+    for (const canvas of document.querySelectorAll('.image-panels canvas:not([aria-label="Diff image"])')) {
+      const context = canvas.getContext('2d');
+      context.putImageData = function (...args) {
+        window.sourceWrites++;
+        return CanvasRenderingContext2D.prototype.putImageData.apply(this, args);
+      };
+    }
+  })()`);
   await run(`${selectMode}.value = 'inversion'; ${selectMode}.dispatchEvent(new Event('change', { bubbles: true }));`);
   await watch("document.querySelector('.image-legend')?.textContent.includes('Color inversion compensated')", 'selected inversion diff');
   assert.notDeepEqual(await run(diffPixel(0)), yellow);
   assert.deepEqual(await run(diffPixel(3)), yellow);
+  assert.equal(await run('window.sourceWrites'), 0, 'mode change reuses both source canvases');
+  await run(`(() => {
+    for (const canvas of document.querySelectorAll('.image-panels canvas')) delete canvas.getContext('2d').putImageData;
+    delete window.sourceWrites;
+  })()`);
   assert.equal(await run("document.querySelector('.image-tools > span').textContent"), '4 changed pixels');
   assert.equal(await run(`(() => {
     const count = document.querySelector('.image-tools > span').getBoundingClientRect();

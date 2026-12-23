@@ -223,10 +223,17 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
     let busy = false;
     let queued: PreviewRequest | undefined;
     let previous = '';
+    let paintedRegion = '';
     // Keep just the newest pending view during a drag or a burst of resize events.
     function send(value: PreviewRequest) {
+      // A queued request may follow a different region by the time the worker is free.
+      const reuseSources = paintedRegion === JSON.stringify(value.region);
+      if (reuseSources && value.mode === 'wipe') {
+        setRendered(value);
+        return;
+      }
       busy = true;
-      worker.postMessage(value);
+      worker.postMessage({ ...value, reuseSources });
     }
     request.current = value => {
       const key = JSON.stringify(value);
@@ -243,7 +250,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
         const { region, mode } = data;
         const { x, y, width, height, fullWidth, fullHeight } = region;
         canvases.current.forEach((canvas, index) => {
-          if (!canvas) return;
+          if (!canvas || (data.reuseSources && index !== 2)) return;
           if (canvas.width !== width) canvas.width = width;
           if (canvas.height !== height) canvas.height = height;
           Object.assign(canvas.style, { left: x / fullWidth * 100 + '%', top: y / fullHeight * 100 + '%',
@@ -251,6 +258,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
           const frame = data.frames[index];
           if (frame) canvas.getContext('2d')!.putImageData(frame, 0, 0);
         });
+        paintedRegion = JSON.stringify(region);
         setRendered({ region, mode });
         busy = false;
         if (queued) { send(queued); queued = undefined; }
