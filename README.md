@@ -92,7 +92,7 @@ Open the branch menu to see your local branches and, right below them, your loca
 
 ![Branch menu with searchable lists of branches and tags above the other branch actions](docs/screenshots/generated/branches.png)
 
-Choose a branch to switch to it. Choose a tag to check out its commit with a detached HEAD, and create a branch there before you commit. The current branch comes first, and tags with the highest version come first.
+Choose a branch to switch to it. Choose a tag to check out its commit with a detached HEAD, and create a branch there before you commit. The default branch comes first, followed by the current branch. Tags with the highest version come first.
 
 ## Find the commit that changed a line
 

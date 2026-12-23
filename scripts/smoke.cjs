@@ -881,6 +881,10 @@ async function main() {
   await run(`${branchMenu}.querySelector('summary').click()`);
   await chooseRef('Branches', 'ED/7', 'listed/7');
   assert.equal(command('branch', '--show-current').trim(), 'listed/7');
+  await run(`${branchMenu}.querySelector('summary').click()`);
+  await watch(`${refNames('Branches')}.includes('listed/8')`, 'branch list on another branch');
+  assert.deepEqual(await run(`${refNames('Branches')}.slice(0, 2)`), [startBranch, 'listed/7']);
+  await run(`${branchMenu}.querySelector('summary').click()`);
   await chooseRef('Tags', 'smoke', 'smoke-v1');
   assert.equal(command('branch', '--show-current').trim(), '');
   await chooseRef('Branches', startBranch, startBranch);

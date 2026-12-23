@@ -915,6 +915,31 @@ test('aborting a read leaves other requests on the same repository usable', asyn
   assert.deepEqual(await tree.history(), []);
 });
 
+test('finds the local default branch from a remote HEAD or a conventional name', async t => {
+  const { tree, write, command } = await fixture(t);
+  const found = async () => (await tree.snapshot()).defaultBranch;
+  assert.equal(await found(), undefined);
+  await write('file.txt', 'one\n');
+  command('add', '.');
+  command('commit', '-m', 'first');
+  command('branch', 'release');
+  command('branch', 'fork-default');
+  assert.equal(await found(), 'main');
+  const remoteHead = (remote, name) => {
+    command('update-ref', `refs/remotes/${remote}/${name}`, 'HEAD');
+    command('symbolic-ref', `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${name}`);
+  };
+  remoteHead('fork', 'fork-default');
+  assert.equal(await found(), 'fork-default');
+  remoteHead('origin', 'release');
+  assert.equal(await found(), 'release');
+  command('checkout', 'release');
+  command('branch', '-D', 'main', 'fork-default');
+  assert.equal(await found(), 'release');
+  command('branch', '-m', 'release', 'topic');
+  assert.equal(await found(), undefined);
+});
+
 test('snapshot and history reads stay within their process budgets', async t => {
   const { tree, write, command } = await fixture(t);
   for (const name of ['origin', 'secondary']) command('remote', 'add', name, '../' + name);

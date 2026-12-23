@@ -14,7 +14,7 @@ export interface Remote { name: string; fetch: string; push: string }
 export interface Operation { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; canSkip: boolean }
 export interface Snapshot {
   repo: Repository; branch: string; head?: string; upstream?: string; ahead: number; behind: number;
-  refsVersion: string; changes: Change[]; branches: string[]; refs: string[]; remotes: Remote[];
+  refsVersion: string; changes: Change[]; branches: string[]; defaultBranch?: string; refs: string[]; remotes: Remote[];
   pushTarget?: { remote: string; ref: string }; stashes: { id: string; subject: string }[];
   operation?: Operation;
 }

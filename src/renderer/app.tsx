@@ -964,9 +964,11 @@ function App() {
   const branchChoices = choices(active?.branches ?? []);
   const refs = choices(active?.refs.filter(ref => ref !== 'refs/heads/' + active.branch) ?? []);
   const tags = refs.filter(ref => ref.value.startsWith('refs/tags/'));
-  // The branch menu lists the current branch first, and tags with the highest version first.
-  const branchNames = useMemo(() => [...active?.branches ?? []].sort((a, b) => Number(b === active?.branch) - Number(a === active?.branch)),
-    [active?.branches, active?.branch]);
+  // The branch menu lists the default branch first, then the current one, and tags with the highest version first.
+  const branchNames = useMemo(() => {
+    const rank = (name: string) => name === active?.defaultBranch ? 0 : name === active?.branch ? 1 : 2;
+    return [...active?.branches ?? []].sort((a, b) => rank(a) - rank(b));
+  }, [active?.branches, active?.branch, active?.defaultBranch]);
   const tagNames = useMemo(() => (active?.refs ?? []).filter(ref => ref.startsWith('refs/tags/')).map(ref => ref.slice('refs/tags/'.length))
     .sort(newestVersionFirst), [active?.refs]);
   const remotes = choices(active?.remotes.map(remote => remote.name) ?? []);

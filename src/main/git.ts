@@ -320,16 +320,29 @@ export class Worktree {
     return [...result.values()];
   }
 
+  /** The local copy of the default branch: the one a remote's HEAD names, origin first, or a conventional name when no remote has a HEAD. */
+  private defaultBranch(rows: string[][], branches: string[]): string | undefined {
+    const heads = rows.flatMap(([ref, , target]) => {
+      if (!ref.startsWith('refs/remotes/') || !ref.endsWith('/HEAD')) return [];
+      const prefix = ref.slice(0, -'HEAD'.length);
+      return target?.startsWith(prefix) ? [{ origin: prefix === 'refs/remotes/origin/', name: target.slice(prefix.length) }] : [];
+    }).sort((a, b) => Number(b.origin) - Number(a.origin));
+    const candidates = heads.length ? heads.map(head => head.name) : ['main', 'master', 'trunk', 'develop'];
+    return candidates.find(name => branches.includes(name));
+  }
+
   async snapshot(): Promise<Snapshot> {
     const [status, refs, rawRemotes, stashes, operation, config] = await Promise.all([
       this.status(), this.run(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', 'refs/heads', 'refs/remotes', 'refs/tags']),
       this.remoteSummary(), this.run(['stash', 'list', '--format=%gd%x00%gs%x00']), this.operation(), this.destinations(),
     ]);
-    const refNames = line(refs).split('\n').map(row => row.split('\0')[0]).filter(ref => ref && !(ref.startsWith('refs/remotes/') && ref.endsWith('/HEAD')));
+    const refRows = line(refs).split('\n').map(row => row.split('\0'));
+    const refNames = refRows.map(row => row[0]).filter(ref => ref && !(ref.startsWith('refs/remotes/') && ref.endsWith('/HEAD')));
+    const branches = refNames.filter(ref => ref.startsWith('refs/heads/')).map(ref => ref.slice(11));
     const fields = nul(stashes).map((field, index) => index % 2 === 0 ? field.trim() : field);
     return {
       repo: this.repo, ...status, operation, refsVersion: createHash('sha256').update(refs).digest('hex'),
-      branches: refNames.filter(ref => ref.startsWith('refs/heads/')).map(ref => ref.slice(11)), refs: refNames,
+      branches, defaultBranch: this.defaultBranch(refRows, branches), refs: refNames,
       remotes: rawRemotes.map(remote => ({ ...remote, fetch: redact(remote.fetch), push: redact(remote.push) })),
       pushTarget: await this.destination(status.branch, rawRemotes, config),
       stashes: fields.filter((field, index) => index % 2 === 0 && field).map((id, index) => ({ id, subject: fields[index * 2 + 1] })),
