@@ -7,7 +7,7 @@
  <linearGradient id="forestEast" x2="0" y2="1"><stop stop-color="#5347b6"/><stop offset="1" stop-color="#1c1d59"/></linearGradient>
  <path id="forestPine" d="M0 0L-17 43L-10 41L-26 72L-16 69L-36 105H36L16 69L26 72L10 41L17 43Z"/>
 </defs>
-<g clip-path="url(#forestTile)">
+<g transform="translate(512 0) scale(-1 1)" clip-path="url(#forestTile)">
  <path fill="url(#forestDay)" d="M0 0H256V355H0Z"/>
  <path fill="url(#forestNight)" d="M256 0H512V355H256Z"/>
  <circle cx="158" cy="119" r="49" fill="#ffed99"/>
@@ -34,8 +34,6 @@
  <path fill="#b4ebed" d="M66 123L68 180L60 219L48 211L32 230L0 265V220ZM256 162L256 225L242 261L234 247L221 278L203 288L187 327L158 370L180 310L212 267L224 235L236 229Z"/>
  <path fill="#c7c6ff" d="M446 123L444 180L433 225L417 252L409 246L391 303L354 370L387 277L391 250L408 225L414 201ZM256 162L283 195L307 238L323 255L352 300L354 370L332 310L300 267L288 235L276 229Z"/>
  <path stroke="#e7ecf6" stroke-width="8" d="M256 0V512"/>
- <circle cx="256" cy="73" r="45" fill="#191f2b" stroke="#e7ecf6" stroke-width="6"/>
- <path fill="none" stroke="#e7ecf6" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M246 58L231 73L246 88M266 58L281 73L266 88"/>
  <rect x="12" y="12" width="488" height="488" rx="118" fill="none" stroke="#ffffff" stroke-opacity=".2" stroke-width="6"/>
 </g>
 </svg>
