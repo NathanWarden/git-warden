@@ -255,6 +255,15 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true }))");
   await watch("document.querySelectorAll('.sync-actions [data-alternate]').length === 3", 'Option marks');
   await capture('option-held', '.sync-actions');
+  assert.equal(await run("!!document.querySelector('.commit-form [data-alternate]')"), false, 'only one staged file');
+  await run("window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }))");
+  git('add', 'arrival.wav');
+  await click('[aria-label="Refresh repository"]');
+  await watch("document.querySelector('.commit-form .primary').textContent.includes('Commit 2 files')", 'two staged files');
+  await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true }))");
+  await watch("document.querySelector('.commit-form [data-alternate]')?.textContent.includes('Group 2 files into commits')", 'grouped commit available');
+  await capture('grouped-commit', '.commit-form');
+  git('restore', '--staged', 'arrival.wav');
   await run("window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }))");
   git('branch', '--unset-upstream', 'main');
   git('update-ref', '-d', 'refs/remotes/origin/main');

@@ -1226,6 +1226,9 @@ async function main() {
     if (prompt.includes('Explain what each side changed')) console.log('Both sides rewrote collision.txt.');
     else if (prompt.startsWith('Explain what this change')) console.log('It repeats the linked edit.');
     else if (revise) { writeFileSync(revise[1], 'revised by agent\\n'); console.log('Shortened ' + revise[1]); }
+    else if (prompt.startsWith('Group these staged files')) console.log(JSON.stringify([
+      { message: 'Add guide', files: [1] }, { message: 'Add tests', files: [2] }
+    ]));
     else if (prompt.startsWith('Write a commit message')) console.log('Add the linked edit\\n\\nWritten by the stand-in agent.');
     else {
       const files = [...prompt.matchAll(/^- (.+)$/gm)].map(match => match[1]);
@@ -1331,6 +1334,14 @@ async function main() {
   await dismissAgent();
   await run("document.querySelector('.view-tabs button:first-child').click()");
   await watch("!!document.querySelector('#commit-summary')", 'back to Changes');
+  writeFileSync(join(linkedFolder, 'guide-group.txt'), 'guide');
+  writeFileSync(join(linkedFolder, 'test-group.txt'), 'tests');
+  await run("document.querySelector('[aria-label=\"Refresh repository\"]').click()");
+  await watch(`${commitButton}.textContent.includes('Commit all 2 files') && !${commitButton}.disabled`, 'grouped agent commit');
+  await run(`${commitButton}.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }))`);
+  await agentDone('Created 2 commits.');
+  assert.equal(execFileSync('git', ['-C', linkedFolder, 'log', '-2', '--format=%s']).toString().trim(), 'Add tests\nAdd guide');
+  await dismissAgent();
   await setDraft('Linked draft');
   await run("document.querySelector('.settings-button').click()");
   await run("[...document.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Reset agent actions').click()");

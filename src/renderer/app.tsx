@@ -19,7 +19,7 @@ import type { ImageView } from './review';
 import { ConflictPane, Empty, ImageModeProvider, ReviewPane, useTextMode } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RefList } from './refs';
-import { RemoteButton } from './remotes';
+import { optionKey, RemoteButton, useOptionKey } from './remotes';
 import { RepositoryTabs } from './tabs';
 import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
@@ -861,10 +861,9 @@ function App() {
   }
 
   /**
-   * Runs an agent action, first asking its `input` question when it has one. With `commit`, an agent-written
-   * message is committed right away if the commit form is still empty; otherwise it fills the form.
+   * Single commits reuse the draft form. Grouped commits run in the main process against the staged snapshot.
    */
-  function startAgent(action: AgentAction, inputs: AgentInputs = {}, commit = false) {
+  function startAgent(action: AgentAction, inputs: AgentInputs = {}, commit: false | 'single' | 'grouped' = false) {
     if (!repo || (agentRuns[repo] && !agentRuns[repo].result)) return;
     if (action.input && inputs.input === undefined) {
       setForm({ title: action.name, fields: [{ label: action.input }], button: 'Ask agent',
@@ -874,13 +873,13 @@ function App() {
     const id = repo;
     const key = draftKey;
     const finish = beginRun(id, action.name);
-    void api.runAgentAction(id, action.name, inputs).then(result => {
+    void api.runAgentAction(id, action.name, inputs, commit === 'grouped').then(result => {
       finish(result);
       if (!result.commitMessage) return;
       const [first, ...rest] = result.commitMessage.split('\n');
       const summary = first.trim();
       const empty = !draftNow.current.summary.trim() && !draftNow.current.body.trim();
-      if (commit && empty && latestRepo.current === id) {
+      if (commit === 'single' && empty && latestRepo.current === id) {
         // Fill the form first, so the message is kept if Git refuses the commit.
         updateDraft(summary, rest.join('\n').trim());
         void run({ name: 'commit', value: result.commitMessage }, () => {
@@ -943,11 +942,10 @@ function App() {
     setHistoryPath(path); setHistoryLimit(150); setCommit(undefined); setParent(0); setComparison(undefined); switchMode('history');
   }
 
-  function saveCommit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function saveCommit(grouped = false) {
     if (agentCommit && body.trim()) { setError('Add a summary, or clear the description to let the agent write the message.'); return; }
     const save = () => {
-      if (agentCommit && messageWriter) { startAgent(messageWriter, {}, true); return; }
+      if (agentCommit && messageWriter) { startAgent(messageWriter, {}, grouped ? 'grouped' : 'single'); return; }
       const value = [summary.trim(), body.trim()].filter(Boolean).join('\n\n');
       void run({ name: amend ? 'amend' : 'commit', value }, () => { updateDraft('', ''); setAmend(false); });
     };
@@ -985,6 +983,9 @@ function App() {
     action.steps.some(step => 'agent' in step && step.output === 'commitMessage'));
   const agentFound = Boolean(agentCatalog?.agents.find(agent => agent.id === agentCatalog.agent)?.installed);
   const agentCommit = !amend && committing > 0 && !summary.trim() && Boolean(messageWriter) && agentFound;
+  const optionHeld = useOptionKey();
+  const canGroup = agentCommit && committing > 1 && !body.trim() && !busy && !conflicts && !active?.operation && !agentRunning;
+  const showGrouping = optionHeld && canGroup;
   const startAgentLatest = useRef(startAgent);
   startAgentLatest.current = startAgent;
   // Only actions that do not edit files make sense on a past revision. Kept stable so long reviews do not redraw.
@@ -1113,7 +1114,7 @@ function App() {
               <div className="stash-bar"><button onClick={() => setShowStashes(true)}><Archive size={15} /> Stashes <span>{active.stashes.length}</span></button>
                 <button className="icon" title="Stash changes" aria-label="Stash changes" disabled={busy || !counts || conflicts}
                   onClick={() => ask('Stash changes', 'stash', [{ label: 'Message (optional)', optional: true }])}><Plus size={16} /></button></div>
-              <form className="commit-form" onSubmit={saveCommit}>
+              <form className="commit-form" onSubmit={event => { event.preventDefault(); saveCommit(); }}>
                 <label htmlFor="commit-summary">Commit changes</label>
                 <input id="commit-summary" value={summary} onChange={event => updateDraft(event.target.value, body)}
                   placeholder={messageWriter && agentFound && !amend ? 'Summary (leave empty for the agent)' : 'Summary'} />
@@ -1122,9 +1123,16 @@ function App() {
                 {active.head && <label className="check"><input type="checkbox" checked={amend} onChange={event => setAmend(event.target.checked)} /> Amend latest commit</label>}
                 <button className="primary" disabled={busy || conflicts || Boolean(active.operation) ||
                   (!amend && (!committing || (!summary.trim() && !agentCommit))) || (agentCommit && agentRunning)}
+                  data-alternate={showGrouping || undefined}
+                  onClick={event => {
+                    if (event.altKey && canGroup) { event.preventDefault(); saveCommit(true); }
+                  }}
                   title={[!amend && !staged && committing ? 'Nothing is staged, so every change is staged and committed, including untracked files.' : '',
-                    agentCommit ? 'The agent writes the message, then Git Warden commits.' : ''].filter(Boolean).join(' ') || undefined}>
-                  {agentCommit ? <Sparkles size={17} /> : <GitCommitHorizontal size={17} />} {amend ? 'Amend commit' : committing
+                    agentCommit && !showGrouping ? 'The agent writes the message, then Git Warden commits.' : '',
+                    canGroup ? `Hold ${optionKey} to let the agent split independent changes into separate commits. Related files can stay in one commit.` : ''].filter(Boolean).join(' ') || undefined}>
+                  {agentCommit ? <Sparkles size={17} /> : <GitCommitHorizontal size={17} />} {showGrouping
+                    ? `Group ${staged ? '' : 'all '}${committing} files into commits`
+                    : amend ? 'Amend commit' : committing
                     ? (staged || committing === 1 ? 'Commit ' : 'Commit all ') + committing + (committing === 1 ? ' file' : ' files') + (agentCommit ? ' with agent message' : '') : 'Commit'}
                 </button>
               </form>

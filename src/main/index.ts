@@ -403,7 +403,7 @@ async function withAgentRun<T extends { backup?: string }>(id: string, name: str
   }
 }
 
-async function startAgentAction(id: string, name: string, rawInputs?: unknown) {
+async function startAgentAction(id: string, name: string, rawInputs?: unknown, grouped = false) {
   const inputs = readInputs(rawInputs);
   const tree = lookup(id);
   if (agentRuns.get(id)?.done === false) throw new Error('An agent action is already running in this repository.');
@@ -414,7 +414,7 @@ async function startAgentAction(id: string, name: string, rawInputs?: unknown) {
     const env = agentEnvironment(await loginPath());
     const { agent } = await pickAgent(agents, settings.agent, env);
     return runAgentAction({
-      tree, action, agent: agents[agent], env, inputs, signal,
+      tree, action, agent: agents[agent], env, inputs, signal, grouped: grouped === true,
       emit: (kind, text) => send('agentEvent', { repo: id, kind, text }),
       lock: operation => withRepositoryLock(tree, operation),
     });
@@ -616,7 +616,7 @@ function installRoutes() {
     writeSettings({ ...settings, offeredActions: defaultCatalog.actions.map(action => action.name) });
     return true;
   });
-  route('runAgentAction', (id: string, name: string, inputs?: unknown) => startAgentAction(id, name, inputs));
+  route('runAgentAction', startAgentAction);
   route('cancelAgentAction', (id: string) => { agentRuns.get(id)?.controller.abort(); });
   route('undoAgentAction', undoAgentAction);
   route('branchRisk', (id: string, remote?: string, token?: string) =>

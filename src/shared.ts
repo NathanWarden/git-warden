@@ -294,7 +294,7 @@ export interface Warden {
   editAgentActions(): Promise<void>;
   /** Replaces the actions file with the built-in agents and actions after the user confirms. */
   resetAgentActions(): Promise<boolean>;
-  runAgentAction(repo: string, name: string, inputs?: AgentInputs): Promise<AgentResult>;
+  runAgentAction(repo: string, name: string, inputs?: AgentInputs, grouped?: boolean): Promise<AgentResult>;
   cancelAgentAction(repo: string): Promise<void>;
   undoAgentAction(repo: string): Promise<boolean>;
   onAgentEvent(callback: (event: AgentEvent) => void): () => void;

@@ -1,9 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
-import { access, constants, readFile } from 'node:fs/promises';
+import { access, constants, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { redact } from './git';
 import type { Worktree } from './git';
-import type { AgentAction, AgentCommand, AgentContext, AgentInputs, AgentRequirement, AgentResult, AgentStep } from '../shared';
+import type { AgentAction, AgentCommand, AgentContext, AgentInputs, AgentRequirement, AgentResult, AgentStep, Snapshot } from '../shared';
 import { agentBlocker, agentInputs } from '../shared';
 export { conflictRegions } from '../shared';
 
@@ -359,6 +360,8 @@ export function agentEnvironment(path?: string): NodeJS.ProcessEnv {
 function startAgent(command: string, prompt: string, cwd: string, env: NodeJS.ProcessEnv,
   output: (text: string) => void, signal: AbortSignal): Promise<string> {
   return new Promise((accept, reject) => {
+    // Cancellation can arrive while Git is preparing the prompt, before we attach the listener.
+    signal.throwIfAborted();
     const windows = process.platform === 'win32';
     const child = windows
       ? spawn(command, { cwd, env, shell: true, windowsHide: true })
@@ -398,12 +401,95 @@ function startAgent(command: string, prompt: string, cwd: string, env: NodeJS.Pr
 }
 
 export interface AgentRun {
+  grouped?: boolean;
   tree: Worktree; action: AgentAction; agent: AgentCommand; env: NodeJS.ProcessEnv; signal: AbortSignal; inputs?: AgentInputs;
   /** Values for template variables that the app computed, such as the Blast radius diff. */
   values?: Record<string, string>;
   emit(kind: 'step' | 'output', text: string): void;
   /** Runs Git commands while no other Git Warden operation changes the repository. */
   lock<T>(operation: () => Promise<T>): Promise<T>;
+}
+
+function commitGroups(reply: string, count: number) {
+  const invalid = new Error('Expected a JSON array of commits with a message and each staged file number used exactly once.');
+  let groups: unknown;
+  try { groups = JSON.parse(cleanMessage(reply)); } catch { throw invalid; }
+  if (!Array.isArray(groups)) throw invalid;
+  const seen = new Set<number>();
+  for (const group of groups) {
+    if (typeof group?.message !== 'string' || !group.message.trim() || group.message.includes('\0') ||
+        !Array.isArray(group.files) || !group.files.length) throw invalid;
+    for (const id of group.files) {
+      if (!Number.isInteger(id) || id < 1 || id > count || seen.has(id)) throw invalid;
+      seen.add(id);
+    }
+  }
+  if (seen.size !== count) throw invalid;
+  return groups as { message: string; files: number[] }[];
+}
+
+async function groupedCommit(run: AgentRun, snapshot: Snapshot): Promise<AgentResult> {
+  const { tree, action, agent, signal, emit } = run;
+  const writer = action.steps.find(step => 'agent' in step && step.output === 'commitMessage');
+  const files = snapshot.changes.filter(item => item.area === 'staged');
+  if (!action.contexts.includes('commit') || !writer || !('agent' in writer) || snapshot.operation || files.length < 2) {
+    throw new Error('Grouped commits need a commit message action and at least two staged files outside a Git operation.');
+  }
+  const stagedTree = async () => (await tree.run(['write-tree'])).toString().trim();
+  const source = await stagedTree();
+  const context = writer.agent === commitPrompt
+    ? 'Match recent commit subjects:\n{recentCommits}\n\nStaged changes:\n{stagedDiff}' : writer.agent;
+  const values = await variables(tree, action, [context], run.inputs ?? {});
+  const prompt = `Group these staged files by logical change. Use separate commits only for independent changes.
+Keep related files together. One commit is appropriate if all changes belong together.
+Do not edit files or run Git commands that change the repository. Write a summary of at most 72 characters
+and an optional body for each commit. Use the following context for message style and content.
+
+${fill(context, values)}
+
+Numbered staged files:
+${files.map((file, i) => `${i + 1}. ${JSON.stringify(file.path)}`).join('\n')}
+
+Override any earlier reply format. Return only a JSON array in commit order, for example
+[{"message":"Update route and tests","files":[1,2]}]. Use each file number exactly once.`;
+  emit('step', `${agent.name} · grouping staged files`);
+  const reply = await startAgent(agent.read, prompt, tree.repo.path, run.env, text => emit('output', text), signal);
+  const groups = commitGroups(reply, files.length);
+  return run.lock(async () => {
+    // Build each commit from staged blobs. The real index keeps the remaining files staged even if a hook fails.
+    const folder = await mkdtemp(join(tmpdir(), 'warden-commits-'));
+    const env = { GIT_INDEX_FILE: join(folder, 'index') };
+    let head = snapshot.head;
+    let completed = 0;
+    try {
+      for (const group of groups) {
+        signal.throwIfAborted();
+        const current = await tree.status();
+        if (current.head !== head || current.branch !== snapshot.branch || await tree.operation() || await stagedTree() !== source) {
+          throw new Error('The branch or staged changes changed. Review them and try again.');
+        }
+        const paths = group.files.flatMap(id => {
+          const file = files[id - 1];
+          return file.status === 'R' && file.oldPath ? [file.oldPath, file.path] : [file.path];
+        });
+        await tree.run(['read-tree', head ?? '--empty'], { env });
+        await tree.run(['restore', '--staged', '--source=' + source, '--pathspec-from-file=-', '--pathspec-file-nul'],
+          { env, input: paths.join('\0') + '\0' });
+        signal.throwIfAborted();
+        emit('step', `Commit ${completed + 1} of ${groups.length} · ${group.message.split('\n')[0]}`);
+        await tree.run(['commit', '-m', group.message], { env });
+        completed++;
+        head = (await tree.run(['rev-parse', 'HEAD'])).toString().trim();
+      }
+      return { status: 'done', message: `Created ${completed} commit${completed === 1 ? '' : 's'}.`, undo: false };
+    } catch (error) {
+      const reason = signal.aborted ? 'Canceled.' : (error as Error).message;
+      return { status: signal.aborted ? 'canceled' : 'failed', undo: false,
+        message: completed ? `Created ${completed} of ${groups.length} commits. ${reason}` : reason };
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
 }
 
 /** Runs each step of an action in order. `backup` is the commit to return to on Undo. */
@@ -421,6 +507,7 @@ export async function runAgentAction(run: AgentRun): Promise<AgentResult & { bac
     const changes = action.steps.some(step => 'git' in step || step.mode === 'edit');
     if (changes && action.requires?.includes('clean') && snapshot.head) backup = snapshot.head;
     if (action.input && !run.inputs?.input?.trim()) return { status: 'failed', message: 'Describe what the agent should do.', undo: false };
+    if (run.grouped) return await groupedCommit(run, snapshot);
     const values = await variables(tree, action, action.steps.flatMap(step => 'git' in step ? step.git : [step.agent]),
       run.inputs ?? {}, run.values);
     for (const step of action.steps) {

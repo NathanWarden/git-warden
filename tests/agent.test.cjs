@@ -37,22 +37,27 @@ async function fixture(t) {
     const { readFileSync, writeFileSync } = require('node:fs');
     const prompt = readFileSync(0, 'utf8');
     writeFileSync(${quote(join(root, 'prompt.txt'))}, prompt);
-    if (process.argv[2] === 'edit') {
+    if (process.env.WARDEN_TEST_GROUPS && process.argv[2] === 'read') console.log(process.env.WARDEN_TEST_GROUPS);
+    else if (process.argv[2] === 'edit') {
       for (const match of prompt.matchAll(/^- (.+)$/gm)) writeFileSync(match[1], '# Guide\\n\\nClimb the ridge from the lake.\\n');
       console.log('Resolved the guide.');
     } else if (process.argv[2] === 'wait') setTimeout(() => {}, 30000);
     else console.log('\`\`\`\\nDescribe the ridge\\n\\nAdds the eastern approach.\\n\`\`\`');
   `);
   const agent = mode => `${quote(process.execPath)} ${quote(script)} ${mode}`;
-  const run = (item, mode = 'edit', signal = new AbortController().signal, inputs = undefined) => {
+  const run = (item, mode = 'edit', signal = new AbortController().signal, inputs = undefined, options = {}) => {
     const events = [];
     return runAgentAction({
       tree, action: item, signal, inputs, env: process.env, lock: operation => operation(),
       agent: { name: 'Test agent', edit: agent(mode), read: agent('read') },
       emit: (kind, text) => events.push([kind, text]),
+      ...options,
     }).then(result => ({ ...result, events }));
   };
-  return { root, work, other, tree, run, prompt: () => readFile(join(root, 'prompt.txt'), 'utf8') };
+  const group = (groups, options) => run(action('Draft commit message'), 'edit', undefined, undefined, {
+    grouped: true, env: { ...process.env, WARDEN_TEST_GROUPS: JSON.stringify(groups) }, ...options,
+  });
+  return { root, work, other, tree, run, group, prompt: () => readFile(join(root, 'prompt.txt'), 'utf8') };
 }
 
 test('the default actions file parses, and bad files name the problem', () => {
@@ -136,6 +141,43 @@ test('actions refuse to run when the repository is not ready', async t => {
     { status: 'failed', message: 'Commit or stash your changes first.' });
   assert.equal((await run(action('Draft commit message'))).message, 'Stage some changes first.');
   assert.equal((await run(action('Resolve conflicts'))).message, 'There are no conflicted files.');
+});
+
+test('grouped commits preserve staged versions, renames and unrelated work', async t => {
+  const { work, group, prompt } = await fixture(t);
+  git(work, 'mv', 'guide.md', 'new guide.md');
+  await writeFile(join(work, 'map.md'), 'staged map');
+  git(work, 'add', 'map.md');
+  await writeFile(join(work, 'map.md'), 'later edit');
+  await writeFile(join(work, 'notes.md'), 'private notes');
+  const result = await group([{ message: 'Rename guide', files: [2] }, { message: 'Add map', files: [1] }]);
+  assert.equal(result.status, 'done', result.message);
+  assert.match(await prompt(), /1\. "map.md"\n2\. "new guide.md"/);
+  assert.equal(git(work, 'ls-tree', '--name-only', 'HEAD^'), 'new guide.md');
+  assert.equal(git(work, 'show', 'HEAD:map.md'), 'staged map');
+  assert.equal(git(work, 'status', '--porcelain'), 'M map.md\n?? notes.md');
+});
+
+test('grouping validates the whole plan before committing and allows one group', async t => {
+  const { work, group } = await fixture(t);
+  git(work, 'rm', 'guide.md');
+  await writeFile(join(work, 'map.md'), 'map');
+  git(work, 'add', 'map.md');
+  const head = git(work, 'rev-parse', 'HEAD');
+  for (const files of [[1], [1, 1], [1, 3]]) {
+    assert.equal((await group([{ message: 'Replace guide', files }])).status, 'failed');
+    assert.equal(git(work, 'rev-parse', 'HEAD'), head);
+  }
+  const plan = [{ message: 'Replace guide', files: [1, 2] }];
+  const stale = await group(plan, { lock: operation => {
+    git(work, 'restore', '--staged', 'map.md');
+    return operation();
+  } });
+  assert.equal(stale.status, 'failed');
+  assert.equal(git(work, 'rev-parse', 'HEAD'), head);
+  git(work, 'add', 'map.md');
+  assert.equal((await group(plan)).message, 'Created 1 commit.');
+  assert.equal(git(work, 'status', '--porcelain'), '');
 });
 
 test('Draft commit message sends the staged diff and returns only the message', async t => {

@@ -54,6 +54,10 @@ Git Warden previews WAV, MP3, Ogg Vorbis, Ogg Opus, FLAC and M4A up to 24 MiB pe
 
 The **Agent** menu runs one-click actions with a coding agent CLI installed on your computer, such as Claude Code or Codex. Git Warden runs the Git steps itself and calls the agent only for the parts that need judgment. You then review the result in Git Warden.
 
+- **Group related files into commits.** Leave the summary and description empty and hold Option on macOS or Alt on Windows and Linux while clicking **Commit**. With two or more files to commit, the agent can group independent changes into separate commits or keep them together. Git Warden commits each group immediately. Only staged changes are included unless nothing is staged, in which case Git Warden stages everything first. If a later commit fails, earlier commits stay in history and the remaining changes stay staged.
+
+  ![The Commit button reads Group 2 files into commits and shows a dot while Alt is held](docs/screenshots/generated/grouped-commit.png)
+
 - **Update from main** fetches the remote’s main branch and merges it into your branch. If the merge stops with conflicts, the agent resolves them. Hold Option on macOS, or Alt on Windows and Linux, while choosing it to pick the remote, such as the original project when you work on a fork. This works for any action in the menu that uses `{remote}`.
 - **Resolve conflicts** appears in the merge or rebase bar and asks the agent to resolve the conflicted files.
 - **Draft commit message** appears under the commit form. It sends the staged diff and your recent commit subjects to the agent and fills in the summary and description.
@@ -174,6 +178,7 @@ Hold Option on macOS, or Alt on Windows and Linux, to see which buttons have an 
 | Ctrl+T | Stage or unstage selected files |
 | Ctrl+U | Unstage selected staged files |
 | Ctrl+J | Review a discard or deletion before confirming |
+| Option-click (macOS) / Alt-click **Commit** | Let the agent group two or more files into commits when the summary and description are empty |
 | Option-click (macOS) / Alt-click | Choose the remote for a fetch, pull, push or **Update from main** |
 | Shift+F10 | Open the focused file’s menu |
 

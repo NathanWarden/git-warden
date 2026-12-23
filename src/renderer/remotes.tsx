@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
-const optionKey = navigator.platform.startsWith('Mac') ? 'Option' : 'Alt';
+export const optionKey = navigator.platform.startsWith('Mac') ? 'Option' : 'Alt';
 
 export const remoteHint = `Hold ${optionKey} to choose a remote`;
 
