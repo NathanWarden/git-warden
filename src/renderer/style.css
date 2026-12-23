@@ -76,8 +76,6 @@ code, pre { font-family: var(--mono); }
 .navbar { height: 56px; flex: none; display: flex; align-items: stretch; gap: 15px; padding: 0 16px 0 18px; background: var(--bar); border-bottom: 1px solid var(--line); }
 .brand { background: transparent; border: none; padding: 0; gap: 10px; font-weight: 740; font-size: 15px; letter-spacing: -.02em; }
 .brand:hover:not(:disabled) { background: transparent; color: var(--accent); }
-.brand span, .welcome-mark { display: grid; place-items: center; border-radius: 9px; color: var(--accent); background: var(--accent-bg); }
-.brand span { width: 31px; height: 31px; }
 .tabs { display: flex; align-items: stretch; min-width: 0; overflow-x: auto; gap: 4px; flex: 1; }
 .repo-tab { display: flex; align-items: center; position: relative; gap: 0; flex: none; }
 .repo-tab button { background: transparent; border-color: transparent; }

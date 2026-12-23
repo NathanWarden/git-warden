@@ -56,7 +56,11 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   window.setContentSize(1360, 820);
   const click = selector => run(`document.querySelector('${selector}').click()`);
   const capture = async (name, selector, top = false) => {
-    await watch("document.querySelector('.live-status').textContent === 'Ready'", 'idle repository');
+    if (name === 'welcome') {
+      await run("document.querySelector('.welcome-mark').decode()");
+    } else {
+      await watch("document.querySelector('.live-status').textContent === 'Ready'", 'idle repository');
+    }
     // Substitute a stable demo path before capture so no local username appears.
     await run(`(async () => {
       document.activeElement.blur();
@@ -151,6 +155,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
     agents: { claude: { name: 'Claude Code', edit: agentCommand, read: agentCommand } },
     actions: require('../dist/agent.cjs').defaultCatalog.actions,
   }, null, 2));
+  await capture('welcome', '.welcome-main');
   await click('.welcome-actions button');
   await waitForConfirmation('Trust this repository?');
   await acceptConfirmation();

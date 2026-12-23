@@ -9,7 +9,7 @@ import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleHelp,
-  CloudDownload, FileDiff, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitFork, GitMerge,
+  CloudDownload, FileDiff, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitMerge,
   History, Layers3, Plus, Radar, RefreshCw, Settings2, Sparkles, Tag, TriangleAlert, X,
 } from 'lucide-react';
 import type {
@@ -247,7 +247,7 @@ function Welcome({ settings, open, pick, busy }: {
   return <main className="welcome">
     <div className="welcome-layout">
       <section className="welcome-main">
-        <div className="welcome-mark"><GitFork size={31} strokeWidth={1.7} /></div>
+        <img className="welcome-mark" src="./icon.png" alt="" />
         <h1>Git Warden</h1><p>Review changes in code and images, then commit with confidence.</p>
         <div className="welcome-actions">
           <button className="primary" disabled={busy} onClick={() => open('open')}><FolderOpen size={17} /> Open repository</button>
@@ -996,7 +996,7 @@ function App() {
 
   return <div className="shell">
     <header className="navbar">
-      <button className="brand" title="Repository home" aria-label="Repository home" onClick={() => selectTab(null)}><span><GitFork size={18} /></span>Git Warden</button>
+      <button className="brand" title="Repository home" aria-label="Repository home" onClick={() => selectTab(null)}><img src="./icon.png" width={32} height={32} alt="" />Git Warden</button>
       <RepositoryTabs tabs={session.tabs} activePath={session.activePath} disabled={busy || !sessionReady}
         select={selectTab} close={closeTab} move={moveTab} open={() => open('open')} />
       <button className="icon settings-button" aria-label="Settings" title="Settings" onClick={() => { loadAgents(); setShowSettings(true); }}><Settings2 size={18} /></button>
@@ -1212,7 +1212,7 @@ function App() {
           dismiss={() => repo && dismissRun(repo)} />}
       </>}
     <footer className="statusbar">
-      <span>{active ? <><GitBranch size={14} /> {active.branch}</> : <><GitFork size={14} /> Git Warden</>}</span>
+      <span>{active ? <><GitBranch size={14} /> {active.branch}</> : <><img src="./icon.png" width={16} height={16} alt="" /> Git Warden</>}</span>
       <span className="live-status" role="status">{busy ? progress || 'Running Git…' : active ? 'Ready' : ''}</span>
       {active && <button className="icon" aria-label="Refresh repository" title="Refresh repository" onClick={() => repo && void refresh(repo)}><RefreshCw size={14} /></button>}
     </footer>

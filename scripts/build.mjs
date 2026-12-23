@@ -30,6 +30,7 @@ await Promise.all([
     jsx: 'automatic',
     outdir: 'dist',
   }),
+  copyFile('assets/icon.png', 'dist/icon.png'),
   copyFile('src/renderer/index.html', 'dist/index.html'),
   copyFile('src/main/askpass.cjs', 'dist/askpass.cjs'),
 ]);

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512">
+<defs>
+ <clipPath id="forestTile"><rect x="12" y="12" width="488" height="488" rx="118"/></clipPath>
+ <linearGradient id="forestDay" x2="0" y2="1"><stop stop-color="#03a7b5"/><stop offset=".58" stop-color="#93f8ce"/><stop offset="1" stop-color="#ffe190"/></linearGradient>
+ <linearGradient id="forestNight" x2="0" y2="1"><stop stop-color="#18175a"/><stop offset=".55" stop-color="#5945be"/><stop offset="1" stop-color="#e990eb"/></linearGradient>
+ <linearGradient id="forestWest" x2=".3" y2="1"><stop stop-color="#048c7c"/><stop offset="1" stop-color="#034752"/></linearGradient>
+ <linearGradient id="forestEast" x2="0" y2="1"><stop stop-color="#5347b6"/><stop offset="1" stop-color="#1c1d59"/></linearGradient>
+ <path id="forestPine" d="M0 0L-17 43L-10 41L-26 72L-16 69L-36 105H36L16 69L26 72L10 41L17 43Z"/>
+</defs>
+<g clip-path="url(#forestTile)">
+ <path fill="url(#forestDay)" d="M0 0H256V355H0Z"/>
+ <path fill="url(#forestNight)" d="M256 0H512V355H256Z"/>
+ <circle cx="158" cy="119" r="49" fill="#ffed99"/>
+ <g fill="#fffce8">
+  <path d="M353 56Q359 107 406 114Q359 121 353 172Q347 121 300 114Q347 107 353 56Z"/>
+  <circle cx="325" cy="48" r="6"/><circle cx="418" cy="80" r="7"/><circle cx="319" cy="177" r="5"/>
+ </g>
+ <path fill="#30bcb0" d="M0 289L150 191L181 219L211 178L256 221V370H0Z"/>
+ <path fill="#7569dd" d="M512 289L362 191L331 219L301 178L256 221V370H512Z"/>
+ <path fill="url(#forestWest)" d="M0 234L67 166L159 344L256 214V512H0Z"/>
+ <path fill="url(#forestEast)" d="M512 234L445 166L353 344L256 214V512H512Z"/>
+ <path fill="#0ab29c" d="M67 166L54 263L106 322L159 344ZM256 214L220 338L156 407L159 344Z"/>
+ <path fill="#6960cf" d="M445 166L458 263L406 322L353 344ZM256 214L292 338L356 407L353 344Z"/>
+ <path fill="#024451" d="M0 314Q112 373 256 426V512H0Z"/>
+ <path fill="#191846" d="M512 314Q400 373 256 426V512H512Z"/>
+ <g fill="#024451"><use xlink:href="#forestPine" transform="translate(30 234) scale(1.3)"/><use xlink:href="#forestPine" transform="translate(83 307) scale(.77)"/><use xlink:href="#forestPine" transform="translate(120 346) scale(.54)"/></g>
+ <g fill="#191846"><use xlink:href="#forestPine" transform="translate(482 234) scale(1.3)"/><use xlink:href="#forestPine" transform="translate(429 307) scale(.77)"/><use xlink:href="#forestPine" transform="translate(392 346) scale(.54)"/></g>
+ <g fill="#092537">
+  <path d="M0 359L256 460L512 359V512H0Z"/>
+  <use xlink:href="#forestPine" transform="translate(73 320) scale(1.14)"/><use xlink:href="#forestPine" transform="translate(126 382) scale(.79)"/><use xlink:href="#forestPine" transform="translate(167 400) scale(.57)"/>
+  <use xlink:href="#forestPine" transform="translate(457 319) scale(1.14)"/><use xlink:href="#forestPine" transform="translate(398 371) scale(.86)"/><use xlink:href="#forestPine" transform="translate(343 399) scale(.57)"/>
+ </g>
+ <path fill="#fffef4" d="M0 220L66 123L104 181L117 213L132 227L160 300L189 255L205 238L229 195L256 162L283 195L307 238L323 255L352 300L380 227L395 213L408 181L446 123L512 220V265L480 230L464 211L452 219L444 180L433 225L417 252L409 246L391 303L354 370L325 327L309 288L291 278L278 247L270 261L256 225L242 261L234 247L221 278L203 288L187 327L158 370L121 303L103 246L95 252L79 225L68 180L60 219L48 211L32 230L0 265Z"/>
+ <path fill="#b4ebed" d="M66 123L68 180L60 219L48 211L32 230L0 265V220ZM256 162L256 225L242 261L234 247L221 278L203 288L187 327L158 370L180 310L212 267L224 235L236 229Z"/>
+ <path fill="#c7c6ff" d="M446 123L444 180L433 225L417 252L409 246L391 303L354 370L387 277L391 250L408 225L414 201ZM256 162L283 195L307 238L323 255L352 300L354 370L332 310L300 267L288 235L276 229Z"/>
+ <path stroke="#e7ecf6" stroke-width="8" d="M256 0V512"/>
+ <circle cx="256" cy="73" r="45" fill="#191f2b" stroke="#e7ecf6" stroke-width="6"/>
+ <path fill="none" stroke="#e7ecf6" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M246 58L231 73L246 88M266 58L281 73L266 88"/>
+ <rect x="12" y="12" width="488" height="488" rx="118" fill="none" stroke="#ffffff" stroke-opacity=".2" stroke-width="6"/>
+</g>
+</svg>

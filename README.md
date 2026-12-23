@@ -1,4 +1,4 @@
-# Git Warden
+# <img src="assets/icon.png" width="48" height="48" align="absmiddle" alt=""> Git Warden
 
 Git Warden is a desktop Git client for reviewing code, artwork and audio in the same commit. It uses your installed Git, credential helpers, SSH agent and signing setup.
 
@@ -194,6 +194,8 @@ npm start
 ```
 
 Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to choose a dark, light or system theme, select a Git executable or pick the coding agent for **Agent** actions. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app.
+
+![Git Warden welcome screen with options to open, clone or initialize a repository](docs/screenshots/generated/welcome.png)
 
 ## Verify and package
 

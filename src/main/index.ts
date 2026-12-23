@@ -688,7 +688,7 @@ function createWindow() {
   const { width = 1440, height = 920, maximized } = settings.windowState ?? {};
   const owner = new BrowserWindow({
     width, height, show: false, minWidth: 850, minHeight: 570, backgroundColor: '#11151d',
-    title: 'Git Warden', autoHideMenuBar: true,
+    title: 'Git Warden', autoHideMenuBar: true, icon: join(__dirname, 'icon.png'),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
     },
@@ -734,6 +734,7 @@ function createWindow() {
 
 if (squirrel) app.quit();
 else void app.whenReady().then(async () => {
+  if (!app.isPackaged) app.dock?.setIcon(join(__dirname, 'icon.png'));
   try {
     const data = JSON.parse(readFileSync(settingsFile(), 'utf8'));
     settings = {
@@ -754,6 +755,7 @@ else void app.whenReady().then(async () => {
   catch (error) { dialog.showErrorBox('Credential prompt unavailable', String(error)); }
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   const assets: Record<string, string> = {
+    'icon.png': 'image/png',
     'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
     'app.css': 'text/css; charset=utf-8', 'image-worker.js': 'text/javascript; charset=utf-8',
   };
