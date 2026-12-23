@@ -259,6 +259,42 @@ async function main() {
   assert.deepEqual(reducedMask[0], [252, 192, 83, 255], 'a reduced exact mask preserves a single edited pixel');
   assert.equal(reducedMask[1].length, 8);
   assert.deepEqual(reducedMask[2], reducedMask[0], 'returning to fit restores the same mask');
+  const matchingTiles = await run(`
+    (async () => {
+      const worker = new Worker('./image-worker.js', { type: 'module' });
+      function send(message) {
+        return new Promise((resolve, reject) => {
+          worker.onerror = () => reject(new Error('Tile worker failed'));
+          worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data);
+          worker.postMessage(message);
+        });
+      }
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 389;
+        canvas.height = 135;
+        const ctx = canvas.getContext('2d');
+        const bytes = () => Uint8Array.from(atob(canvas.toDataURL().split(',')[1]), c => c.charCodeAt(0));
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(128, 0, 261, 135);
+        const before = bytes();
+        ctx.clearRect(255, 127, 4, 5);
+        await send({ before, after: bytes() });
+        for (const mode of ['exact', 'magnitude']) {
+          const render = async (x, width) => (await send({ mode, region: {
+            x, y: 0, width, height: 135, fullWidth: 389, fullHeight: 135
+          }})).frames[2].data;
+          const full = await render(0, 389);
+          for (const [x, width] of [[0, 256], [128, 261], [0, 256]]) {
+            const tile = await render(x, width);
+            if (!tile.every((value, i) => value === full[4 * (x + Math.floor(i / (4 * width)) * (389 - width)) + i])) return false;
+          }
+        }
+        return true;
+      } finally { worker.terminate(); }
+    })()
+  `);
+  assert.ok(matchingTiles, 'overlapping and partial edge tiles match the full mask across mode changes');
   for (const [sample, expected] of [[bad.toString('base64'), /too large/], ['YQ==', /unsupported/]]) {
     const error = await run(`
       new Promise(resolve => {

@@ -1,4 +1,4 @@
-import type { PreviewRegion } from './image-geometry';
+import { tileSize, type PreviewRegion } from './image-geometry';
 interface ImageHeader { width: number; height: number; mime: string; animated: boolean }
 export type PixelDiffMode = 'inversion' | 'exact' | 'magnitude';
 interface Input { before?: Uint8Array; after?: Uint8Array }
@@ -203,7 +203,8 @@ function sourceFrame(source: Uint8ClampedArray, stride: number, region: PreviewR
 }
 
 // Keep the strongest difference in a cell so isolated edits remain visible at fit scale.
-function differenceFrame(pair: PixelPair, request: PreviewRequest, inverted: boolean, base: ImageData | undefined) {
+function differenceFrame(pair: PixelPair, request: PreviewRequest, inverted: boolean, base: ImageData | undefined,
+  baseX = 0, baseY = 0) {
   const { before, after, width, height, oldSize, newSize } = pair;
   const { region, mode } = request;
   const frame = new ImageData(region.width, region.height);
@@ -240,15 +241,43 @@ function differenceFrame(pair: PixelPair, request: PreviewRequest, inverted: boo
         data[out + 3] = alpha;
       } else if (base) {
         const colors = base.data;
-        const gray = 0.2126 * colors[out] + 0.7152 * colors[out + 1] + 0.0722 * colors[out + 2];
+        const pixel = 4 * ((row + baseY) * base.width + column + baseX);
+        const gray = 0.2126 * colors[pixel] + 0.7152 * colors[pixel + 1] + 0.0722 * colors[pixel + 2];
         data[out] = gray + (252 - gray) * strength;
         data[out + 1] = gray + (192 - gray) * strength;
         data[out + 2] = gray + (83 - gray) * strength;
-        data[out + 3] = colors[out + 3] * 0.55 * (1 - strength) + 255 * strength;
+        data[out + 3] = colors[pixel + 3] * 0.55 * (1 - strength) + 255 * strength;
       }
     }
   }
   return frame;
+}
+
+// The source pixels are already resident. Cache only the expensive mask tiles (4 MiB maximum).
+function tiledMask(source: Comparison, request: PreviewRequest, inverted: boolean, base?: ImageData) {
+  const { region, mode } = request;
+  const { fullWidth, fullHeight, width, height } = region;
+  const output = new ImageData(width, height);
+  const tiles = source.tiles;
+  for (let y = 0; y < height; y += tileSize) {
+    for (let x = 0; x < width; x += tileSize) {
+      const tile = { x: region.x + x, y: region.y + y, fullWidth, fullHeight,
+        width: Math.min(tileSize, width - x), height: Math.min(tileSize, height - y) };
+      const key = JSON.stringify([mode, tile]);
+      let frame = tiles.get(key);
+      if (frame) tiles.delete(key);
+      else {
+        frame = differenceFrame(source.pair, { mode, region: tile }, inverted, base, x, y);
+        if (tiles.size >= 64) tiles.delete(tiles.keys().next().value!);
+      }
+      tiles.set(key, frame);
+      for (let row = 0; row < tile.height; row++) {
+        const start = row * tile.width * 4;
+        output.data.set(frame.data.subarray(start, start + tile.width * 4), ((y + row) * width + x) * 4);
+      }
+    }
+  }
+  return output;
 }
 
 // One reduced view per comparison. Two sources and at most three masks fit in 5 MiB.
@@ -282,7 +311,9 @@ function render(source: Comparison, request: PreviewRequest) {
   }
   const before = pair.oldSize[0] ? sourceFrame(pair.before, pair.width, region, pair.height) : undefined;
   const after = pair.newSize[0] ? sourceFrame(pair.after, pair.width, region, pair.height) : undefined;
-  const diff = mode === 'wipe' ? undefined : differenceFrame(pair, request, inverted, inverted ? before : after);
+  const base = inverted ? before : after;
+  const diff = mode === 'wipe' ? undefined : width === fullWidth && height === fullHeight
+    ? differenceFrame(pair, request, inverted, base) : tiledMask(source, request, inverted, base);
   const frames = [before, after, diff];
   self.postMessage({ ...request, frames }, { transfer: frames.flatMap(frame => frame ? [frame.data.buffer] : []) });
 }
@@ -303,10 +334,10 @@ async function compare({ before: beforeBytes, after: afterBytes }: Input) {
   const info: ImageInfo = { width, height, oldSize, newSize, changed: countChanges(pair), inverted,
     animated: [!!before?.animated, !!after?.animated] };
   self.postMessage(info);
-  return { pair, inverted };
+  return { pair, inverted, tiles: new Map<string, ImageData>() };
 }
 
-interface Comparison { pair: PixelPair; inverted: boolean; reduced?: ReducedView }
+interface Comparison { pair: PixelPair; inverted: boolean; reduced?: ReducedView; tiles: Map<string, ImageData> }
 let source: Comparison | undefined;
 self.onmessage = async ({ data }: MessageEvent<Input | PreviewRequest>) => {
   try {

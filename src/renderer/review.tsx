@@ -269,6 +269,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
     const node = viewports.current.find(Boolean);
     if (!node) return;
     const handleWidth = parseFloat(getComputedStyle(node).getPropertyValue('--wipe-handle-size'));
+    let previous: PreviewRequest['region'] | undefined;
     function update() {
       if (!node || !result || !node.clientWidth || !node.clientHeight) return;
       const next = Math.max(0.001, Math.min(1, (node.clientWidth - handleWidth - 2) / result.width,
@@ -276,7 +277,8 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
       setFit(next);
       if (zoom === undefined && next !== scale) return;
       const region = previewRegion(result.width, result.height, scale, devicePixelRatio,
-        node.scrollLeft, node.scrollTop, node.clientWidth, node.clientHeight);
+        node.scrollLeft, node.scrollTop, node.clientWidth, node.clientHeight, previous);
+      previous = region;
       request.current({ region, mode });
     }
     let media: MediaQueryList;
@@ -286,7 +288,7 @@ function ImageDiff({ diff, view }: { diff: Diff; view: ImageView }) {
       update();
     }
     densityChanged();
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(() => { previous = undefined; update(); });
     observer.observe(node);
     node.addEventListener('scroll', update);
     return () => {

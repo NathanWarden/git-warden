@@ -2,6 +2,21 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { previewRegion } = require('../dist/image-geometry.cjs');
 
+test('pan reuses padded tiles and renews them before an edge becomes visible', () => {
+  const region = (offset, previous) => previewRegion(3072, 3072, 1, 1, offset, offset, 384, 512, previous);
+  const initial = region(0);
+  assert.equal(region(50, initial), initial);
+  assert.notEqual(region(100, initial), initial);
+  let previous = initial;
+  for (const offset of [250, 400, 900, 2900, 2400, 150, 0]) {
+    previous = region(offset, previous);
+    assert.ok(previous.x <= offset && previous.y <= offset);
+    assert.ok(previous.x + previous.width >= Math.min(offset + 384, 3072));
+    assert.ok(previous.y + previous.height >= Math.min(offset + 512, 3072));
+  }
+  assert.notEqual(previewRegion(3072, 3072, .5, 1, 0, 0, 384, 512, initial), initial);
+});
+
 test('fit uses physical pixels, preserving the full source for small images', () => {
   const fit = previewRegion(3072, 1536, 0.125, 2, 0, 0, 384, 192);
   assert.deepEqual(fit, { x: 0, y: 0, width: 768, height: 384, fullWidth: 768, fullHeight: 384 });
