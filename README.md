@@ -126,6 +126,16 @@ git-warden --branch winter --file src/routes.js:7
 
 Git Warden marks the line. The number refers to the file as it is in the branch’s latest commit. If the branch didn’t change that line, Git Warden shows the unchanged lines around it, even in a file the branch didn’t touch. If the file or line doesn’t exist, the command says so. For a pull request into another branch, add its name, as in `--base release/2.0`. A plain name uses the remote’s copy when there is one.
 
+### Link to a line
+
+Add `--link` to print a link instead of opening the window. Code review reports and notes can then take you straight to the line when you click it:
+
+```sh
+git-warden --branch winter --file src/routes.js:7 --link
+```
+
+Links start with `git-warden://` and work on computers that have the packaged app and the same folder. Because any web page can hold a link, Git Warden only follows links into repositories you’ve already trusted, and it asks before switching a branch. Some apps show custom links as plain text.
+
 ### Set up the command
 
 The command comes with the packaged app. On macOS, link it into a folder on your `PATH`, using the location of your copy of the app:

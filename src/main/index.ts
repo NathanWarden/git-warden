@@ -4,13 +4,13 @@ import { createServer } from 'node:net';
 import { chmod, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import { agentInputs } from '../shared';
 import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
 import { findBase, reviewBranch } from './branch';
-import { readRequest, sendReply } from './command';
+import { readLink, readRequest, scheme, sendReply } from './command';
 import type { OpenReply, OpenRequest } from './command';
 import { blastCacheLimit, blastResult, branchKey, forgetCodebase, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
 import type { Action, BranchBase, BranchFocus, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal, Requested } from '../shared';
@@ -303,7 +303,16 @@ function finishOpenRequest(error?: string) {
   sendReply(request, reply);
 }
 
-async function openRepositoryAt({ path, branch }: OpenRequest): Promise<Requested> {
+/** Links can come from web pages, so they only reach folders inside repositories the user has already trusted. */
+function checkLink(path: string) {
+  const folder = resolve(path);
+  if (!Object.keys(settings.trustedRepositories).some(root => folder === root || folder.startsWith(root + sep))) {
+    throw new Error('A link asked to open ' + folder + ', which is not in a repository you have trusted. Open it in Git Warden first, then use the link again.');
+  }
+}
+
+async function openRepositoryAt({ path, branch, reply }: OpenRequest): Promise<Requested> {
+  if (!reply) checkLink(path);
   const known = new Set(repos.keys());
   const root = await openRepository(path, 'open');
   if (!root || !branch) return { repository: root };
@@ -318,6 +327,9 @@ async function openRepositoryAt({ path, branch }: OpenRequest): Promise<Requeste
     }
     if (!entry) {
       if (agentRuns.get(root.id)?.done === false) throw new Error('An agent action is running in this repository. Wait for it to finish, then switch branches.');
+      if (!reply && !(await confirm('Switch branches?', `A link asked to switch ${root.path} to ${branch}.`, 'Switch branch'))) {
+        throw new Error(`The link needs ${branch}, and the folder was not switched to it.`);
+      }
       await withRepositoryLock(tree, () => tree.action({ name: 'switch', value: branch }));
     }
     return { repository: root };
@@ -817,7 +829,17 @@ function createWindow() {
 
 let started = false;
 app.on('second-instance', (_event, _argv, _folder, data) => {
-  const request = (data as { request?: OpenRequest } | null)?.request;
+  receive((data as { request?: OpenRequest } | null)?.request);
+});
+// macOS sends clicked links as events, including the one that starts the app.
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  const request = readLink(url);
+  if (request) receive(request);
+});
+
+/** Brings the window forward and queues what a command or link asked for. */
+function receive(request?: OpenRequest) {
   if (request) openRequests.push(request);
   if (!started) return;
   if (!window) createWindow();
@@ -828,7 +850,7 @@ app.on('second-instance', (_event, _argv, _folder, data) => {
     if (request) send('openRequest');
   }
   app.focus({ steal: true });
-});
+}
 
 if (!primary) app.quit();
 else void app.whenReady().then(async () => {
@@ -870,6 +892,7 @@ else void app.whenReady().then(async () => {
   } else Menu.setApplicationMenu(null);
   const version = await git().run(app.getPath('home'), ['--version']).catch(() => undefined);
   settings.gitVersion = version?.toString().trim();
+  if (app.isPackaged) app.setAsDefaultProtocolClient(scheme);
   installRoutes();
   createWindow();
   started = true;

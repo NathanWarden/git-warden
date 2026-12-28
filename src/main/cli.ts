@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseCommand, requestArgument, usage, waitSeconds } from './command';
+import { parseCommand, requestArgument, requestLink, usage, waitSeconds } from './command';
 import type { OpenReply, OpenRequest } from './command';
 
 /** Starts the app. If it is already running, the new process hands over the request and exits. */
-function launch(request: OpenRequest, fail: (message: string) => void) {
+function launch(request: OpenRequest & { reply: string }, fail: (message: string) => void) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     // Git Warden runs agents itself, and Claude Code refuses to start when it seems to be inside another session.
@@ -28,6 +28,8 @@ function main() {
   const command = parseCommand(process.argv.slice(2), process.cwd());
   if (!command) { console.log(usage); return; }
   if (!statSync(command.path, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Folder not found: ' + command.path);
+  const { link, ...request } = command;
+  if (link) { console.log(requestLink(request)); return; }
   const folder = mkdtempSync(join(tmpdir(), 'warden-'));
   const reply = process.platform === 'win32' ? '\\\\.\\pipe\\warden-' + randomUUID() : join(folder, 'reply.sock');
   function finish(code: number, message: string) {
@@ -48,7 +50,7 @@ function main() {
     });
   });
   server.once('error', error => finish(1, error.message));
-  server.listen(reply, () => launch({ ...command, reply }, message => finish(1, message)));
+  server.listen(reply, () => launch({ ...request, reply }, message => finish(1, message)));
   setTimeout(() => finish(2, 'Git Warden has not opened this yet. It may be waiting for you to approve the repository or close a dialog.'), waitSeconds * 1000);
 }
 

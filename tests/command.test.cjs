@@ -4,11 +4,11 @@ const { chmod, mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const test = require('node:test');
-const { parseCommand, readRequest, requestArgument } = require('../dist/command.cjs');
+const { parseCommand, readLink, readRequest, requestArgument, requestLink } = require('../dist/command.cjs');
 
 test('reads a folder and branch relative to the current folder', () => {
   const cwd = resolve('/work/atlas');
-  const none = { branch: undefined, base: undefined, file: undefined, line: undefined };
+  const none = { branch: undefined, base: undefined, file: undefined, line: undefined, link: false };
   assert.deepEqual(parseCommand([], cwd), { ...none, path: cwd });
   assert.deepEqual(parseCommand(['../ridge', '--branch', 'feature/x'], cwd), { ...none, path: resolve('/work/ridge'), branch: 'feature/x' });
   assert.deepEqual(parseCommand(['-b', 'winter'], cwd), { ...none, path: cwd, branch: 'winter' });
@@ -37,6 +37,20 @@ test('passes a request through the app arguments and ignores invalid ones', () =
   assert.equal(readRequest([requestArgument({ ...request, line: '3' })]), undefined);
 });
 
+test('round-trips links that are safe in Markdown and rejects malformed ones', () => {
+  const request = { path: resolve('/work/David (and) Åsa'), branch: "fix/it's+100%", base: 'origin/main', file: 'src/[id]/a+b (c).ts', line: 42 };
+  const link = requestLink(request);
+  assert.match(link, /^git-warden:\/\/open\?[\w=&%.~-]+$/);
+  assert.deepEqual(readLink(link), request);
+  assert.deepEqual(readRequest(['app', '--flag', link]), request);
+  const path = encodeURIComponent(request.path);
+  assert.deepEqual(readLink('git-warden://open?path=' + path), { path: request.path, branch: undefined, base: undefined, file: undefined, line: undefined });
+  for (const bad of ['git-warden://open', 'git-warden://open?path=relative', 'git-warden://run?path=' + path, 'https://open?path=' + path,
+    `git-warden://open?path=${path}&line=4`, `git-warden://open?path=${path}&file=a&line=0`, 'git-warden://open?path=%2Fa%00', 'git-warden://open?path=%', 'nonsense']) {
+    assert.equal(readLink(bad), undefined, bad);
+  }
+});
+
 // A stand-in for macOS's open command answers as the app would.
 test('reports the outcome with its exit code', { skip: process.platform !== 'darwin' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'warden-cli-'));
@@ -56,9 +70,11 @@ test('reports the outcome with its exit code', { skip: process.platform !== 'dar
   assert.match(good.stdout, /^Opened winter in .*warden-cli-\w+\n$/);
   assert.deepEqual(await run('-b', 'bad'), { code: 1, stdout: '', stderr: 'No such branch.\n' });
   assert.deepEqual(await run('-b', 'crash'), { code: 1, stdout: '', stderr: 'Git Warden could not start.\n' });
+  const link = await run('-b', 'winter', '-f', 'src/a.ts:3', '--link');
+  assert.match(link.stdout, /^git-warden:\/\/open\?path=.*warden-cli-\w+&branch=winter&file=src%2Fa\.ts&line=3\n$/);
   const help = await run('--help');
   assert.equal(help.code, 0);
-  for (const text of ['--branch', '--file', '--line', '--base', '--help', 'Exit codes:', '100 seconds', 'Examples:']) assert.ok(help.stdout.includes(text), text);
+  for (const text of ['--branch', '--file', '--line', '--base', '--link', '--help', 'Exit codes:', '100 seconds', 'Examples:']) assert.ok(help.stdout.includes(text), text);
   const missing = await run('nowhere');
   assert.equal(missing.code, 1);
   assert.match(missing.stderr, /Folder not found/);

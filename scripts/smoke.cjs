@@ -1320,6 +1320,19 @@ async function main() {
   assert.match((await at('long.txt', 701)).error, /700 lines/);
   await watch("document.querySelector('.error-bar')?.textContent.includes('700 lines')", 'line error in the window');
   await run("document.querySelector('[aria-label=\"Dismiss error\"]').click()");
+  // Links open the same places, but only in trusted repositories and without switching branches unasked.
+  const followLink = request => app.emit('open-url', { preventDefault() {} }, require('../dist/command.cjs').requestLink(request));
+  followLink({ path: activeFolder, branch: 'review', file: 'long.txt', line: 20 });
+  await lineShown('long.txt', 20, 'edited first');
+  followLink({ path: root });
+  await watch("document.querySelector('.error-bar')?.textContent.includes('not in a repository you have trusted')", 'untrusted link refused');
+  await run("document.querySelector('[aria-label=\"Dismiss error\"]').click()");
+  followLink({ path: activeFolder, branch: 'main' });
+  await waitForConfirmation('Switch branches?');
+  pressKey('Escape');
+  await watch("document.querySelector('.error-bar')?.textContent.includes('was not switched')", 'branch switch declined');
+  assert.equal(inActive('branch', '--show-current').toString().trim(), 'review');
+  await run("document.querySelector('[aria-label=\"Dismiss error\"]').click()");
   assert.match((await at('nowhere.txt', 1)).error, /not on this branch/);
   assert.match((await at('long.txt', 1, 'nowhere')).error, /branch named nowhere/);
   await at(undefined, undefined, 'feature/test');
