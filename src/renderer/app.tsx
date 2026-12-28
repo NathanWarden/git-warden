@@ -1,4 +1,4 @@
-import { fileKey, FileList, isWorktreeFile, useFileSelection } from './files';
+import { FileFilter, fileKey, FileList, isWorktreeFile, matchesFileFilter, useFileSelection } from './files';
 import type { FileAction } from './files';
 import { HistoryList, useHistory } from './history';
 import { message } from './message';
@@ -344,6 +344,9 @@ function App() {
   const branchReview = useBranchReview(active, mode === 'branch', branchBase, branchBase ? undefined : baseRemote, focus);
   const review = mode === 'branch' ? branchReview?.view?.review : historyReview;
   const [findQuery, setFindQuery] = useState('');
+  /** The text in the file list's own filter. Unset while the filter is closed. */
+  const [fileQuery, setFileQuery] = useState<string>();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [findActive, setFindActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
   const findJump = useRef(false);
@@ -357,7 +360,7 @@ function App() {
   const draftKey = identity && 'commit:' + identity;
   const [conflictDrafts, setConflictDrafts] = useState(new Map<string, { original: Conflict; text: string }>());
   const positions = useRef(new RecentViews<[number, number]>());
-  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, amend, head: snapshot?.head };
+  const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, fileQuery, amend, head: snapshot?.head };
   const views = useRef(new RecentViews<typeof view>());
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
@@ -375,6 +378,7 @@ function App() {
     restoreHistory(saved);
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
+    setFileQuery(saved?.fileQuery);
     setAmend(false);
     setFocus(undefined);
     setDiff(undefined);
@@ -498,6 +502,10 @@ function App() {
 
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const allChanges = reviewing ? review?.changes ?? [] : active?.changes ?? [];
+  const fileListShown = mode !== 'history';
+  const nameFilter = fileListShown ? fileQuery?.trim() : undefined;
+  const namedChanges = useMemo(() => nameFilter ? allChanges.filter(item => matchesFileFilter(item, nameFilter)) : allChanges,
+    [allChanges, nameFilter]);
   const findOptions = { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex };
   const messageBody = mode === 'history' && !comparison && review?.message && review.message !== commit?.subject
     ? review.message.split('\n').slice(1).join('\n').trim() : '';
@@ -509,7 +517,7 @@ function App() {
     return findMatches(values, findOptions);
   }, [historyHeader, comparison, commit, messageBody, findQuery, find.caseSensitive, find.regex]);
   const descriptionShown = Boolean(messageBody) && (showDescription || (find.open && headerMatches.segments.has('message')));
-  const { source, scan, pending } = useHistoryDiff(repo, reviewing ? review : undefined,
+  const { source, scan, pending } = useHistoryDiff(repo, reviewing ? review : undefined, namedChanges,
     { ...findOptions, query: find.open ? findQuery : '' }, headerMatches);
   const fileFilter = find.open && find.filterFiles && Boolean(findQuery) && !compile(findOptions).error;
   const searchComparison = reviewing ? review?.comparison : undefined;
@@ -526,10 +534,10 @@ function App() {
   const fileResult = fileFilter && fileSearch?.context === fileSearchContext ? fileSearch : undefined;
   const fileKeys = fileResult?.keys;
   const matchedPaths = fileFilter && !pending ? scan?.paths : undefined;
-  const changes = useMemo(() => fileKeys || matchedPaths ? allChanges.filter(item => item.area === 'conflict' ||
+  const changes = useMemo(() => fileKeys || matchedPaths ? namedChanges.filter(item => item.area === 'conflict' ||
     fileKeys?.has(fileKey(item)) || matchedPaths?.has(item.path) ||
-    findMatches([{ id: 'path', text: item.path }, { id: 'old', text: item.oldPath ?? '' }], findOptions, 1).total > 0) : allChanges,
-    [allChanges, fileKeys, matchedPaths, findQuery, find.caseSensitive, find.regex]);
+    findMatches([{ id: 'path', text: item.path }, { id: 'old', text: item.oldPath ?? '' }], findOptions, 1).total > 0) : namedChanges,
+    [namedChanges, fileKeys, matchedPaths, findQuery, find.caseSensitive, find.regex]);
   const fileStatus = fileFilter ? { shown: changes.length, total: allChanges.length,
     searching: reviewing ? pending : fileResult?.key !== fileSearchKey && !fileResult?.error, error: fileResult?.error } : undefined;
   const selectedFiles = changes.filter(item => fileSelection.keys.has(fileKey(item)));
@@ -646,6 +654,25 @@ function App() {
     requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
   }
 
+  function openFileFilter() {
+    setFileQuery(query => query ?? '');
+    requestAnimationFrame(() => { fileInput.current?.focus(); fileInput.current?.select(); });
+  }
+  function updateFileFilter(value?: string) {
+    setFileQuery(value);
+    document.querySelector('.sidebar-scroll')?.scrollTo(0, 0);
+  }
+  function closeFileFilter() {
+    updateFileFilter();
+    // Return to the list, so the filter can be opened again from there.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.sidebar .file-row[aria-current=true], .sidebar-scroll .file-row')?.focus());
+  }
+  function openFirstFile() {
+    const row = document.querySelector<HTMLElement>('.sidebar .file-row');
+    row?.click();
+    row?.focus();
+  }
+
   const scrollTargets = '.sidebar-scroll,.history-list,.text-diff,.conflict-pane,.audio-review,#working-result';
   const scrollKey = (name: string) => JSON.stringify([identity, mode, name,
     name === 'sidebar-scroll' || name === 'history-list' ? null : [selectionKey, comparisonKey]]);
@@ -669,6 +696,7 @@ function App() {
 
   function switchMode(next: Mode) {
     setFocus(undefined);
+    setFileQuery(undefined);
     setSelected(undefined);
     setFileSelection(selection => ({ keys: new Set(), version: selection.version + 1 }));
     setMode(next);
@@ -797,7 +825,13 @@ function App() {
       const key = event.key.toLowerCase();
       const command = event.ctrlKey || event.metaKey;
       if (active && !creating && !removal && !event.altKey && !target.closest('dialog')) {
-        if (command && !event.shiftKey && key === 'f') { event.preventDefault(); openFind(); return; }
+        if (command && !event.shiftKey && key === 'f') {
+          event.preventDefault();
+          // Focus in the file list filters files. From the filter, or anywhere else, find in the diff.
+          if (fileListShown && target.closest('.sidebar-scroll')) openFileFilter();
+          else openFind();
+          return;
+        }
         if (find.open && (event.key === 'F3' || (command && key === 'g'))) {
           event.preventDefault(); stepFind(event.shiftKey ? -1 : 1); return;
         }
@@ -1023,6 +1057,8 @@ function App() {
   }
 
   const counts = active?.changes.length ?? 0;
+  // Which of the two filters left the file list empty.
+  const noMatch = nameFilter && !namedChanges.length ? nameFilter : findQuery;
   const staged = active?.changes.filter(item => item.area === 'staged').length ?? 0;
   const unstagedChanges = active?.changes.filter(item => isWorktreeFile(item.area)) ?? [];
   // The files Commit includes: the staged ones, or every change when nothing is staged.
@@ -1175,12 +1211,14 @@ function App() {
                 onClick={() => switchMode('branch')}><GitCompareArrows size={16} /> Branch</button>
               <button aria-pressed={mode === 'history'} onClick={() => switchMode('history')}><History size={16} /> History</button>
             </div>
+            {fileListShown && fileQuery !== undefined && <FileFilter query={fileQuery} update={updateFileFilter} input={fileInput}
+              shown={namedChanges.length} total={allChanges.length} open={openFirstFile} close={closeFileFilter} />}
             {mode === 'changes' ? <>
-              <div className="sidebar-scroll">
+              <div className="sidebar-scroll" tabIndex={-1}>
                 {counts ? <FileList key={repo} changes={changes} current={selectionKey} selection={fileSelection.keys}
                   actionsAvailable={fileActionsAvailable} onSelect={selectFile} onAction={runFileAction} />
                   : <p className="sidebar-empty"><Check size={15} /> Working tree clean</p>}
-                {counts > 0 && !changes.length && <p className="sidebar-empty">No files match “{findQuery}”</p>}
+                {counts > 0 && !changes.length && <p className="sidebar-empty">No files match “{noMatch}”</p>}
               </div>
               <div className="stash-bar"><button onClick={() => setShowStashes(true)}><Archive size={15} /> Stashes <span>{active.stashes.length}</span></button>
                 <button className="icon" title="Stash changes" aria-label="Stash changes" disabled={busy || !counts || conflicts}
@@ -1207,10 +1245,10 @@ function App() {
                     ? (staged || committing === 1 ? 'Commit ' : 'Commit all ') + committing + (committing === 1 ? ' file' : ' files') + (agentCommit ? ' with agent message' : '') : 'Commit'}
                 </button>
               </form>
-            </> : mode === 'branch' ? <div className="sidebar-scroll">
+            </> : mode === 'branch' ? <div className="sidebar-scroll" tabIndex={-1}>
               {changes.length ? <FileList key={repo} changes={changes} current={selectionKey} selection={new Set(selectionKey ? [selectionKey] : [])}
                 follow actionsAvailable={false} onSelect={item => { setBlastOpen(false); navigation.current?.jump(item.path); }} onAction={() => {}} />
-                : <p className="sidebar-empty">{allChanges.length ? `No files match “${findQuery}”` : branchReview ? 'No changed files' : 'Loading branch…'}</p>}
+                : <p className="sidebar-empty">{allChanges.length ? `No files match “${noMatch}”` : branchReview ? 'No changed files' : 'Loading branch…'}</p>}
             </div> : <>
               <button className="compare-button" disabled={!active.refs.length} onClick={compare}><GitCompareArrows size={16} /> Compare revisions</button>
               <HistoryList query={query} setQuery={setQuery} searchMode={searchMode} setSearchMode={setSearchMode} commits={history} selected={commitId} path={historyPath} busy={historyLoading} select={item => {
@@ -1224,7 +1262,7 @@ function App() {
             <div className="review-view" id="review-diff" role="tabpanel" aria-labelledby="review-tab-diff" hidden={blastOpen}>
             {find.open && <FindBar state={find} update={setFind} result={findResult} active={findCurrent} step={stepFind}
               searchable={historyHeader || (reviewing && allChanges.length > 0) || segments.length > 0} pending={find.query !== findQuery}
-              progress={pending ? (scan?.done ?? 0) + ' / ' + allChanges.length + ' files scanned' : undefined} skipped={scan?.skipped} input={findInput} files={fileStatus}
+              progress={pending ? (scan?.done ?? 0) + ' / ' + namedChanges.length + ' files scanned' : undefined} skipped={scan?.skipped} input={findInput} files={fileStatus}
               close={() => setFind(state => ({ ...state, open: false }))} />}
             {mode === 'branch' && <BranchHeader active={active} state={branchReview} base={branchBase} setBase={setBranchBase}
               showCommits={() => switchMode('history')} blast={() => openBlast('branch')} />}
@@ -1262,7 +1300,7 @@ function App() {
             </div>}
             {!change && mode === 'branch' && !allChanges.length ? <Empty {...branchEmpty(branchReview)} /> :
               !change ? <Empty title={allChanges.length ? 'No matching files' : mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
-              detail={allChanges.length ? 'No file name or change matches the search. Turn off file filtering to see every file.' : mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
+              detail={allChanges.length ? nameFilter && !namedChanges.length ? `No file name matches “${nameFilter}”. Close the file filter to see every file.` : 'No file name or change matches the search. Turn off file filtering to see every file.' : mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
               : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={conflict} operation={active.operation}
                 busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError}
                 actions={working => conflict && <AgentButtons catalog={agentCatalog} context="conflict" snapshot={active}

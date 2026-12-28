@@ -50,11 +50,11 @@ Switch to the **Blast radius** tab at the bottom of the review pane to see how m
 
 ## Wipe between two versions of text
 
-Text diffs start in **Before / after wipe**, with the original text on the left and the new text on the right. The divider starts halfway across the visible text, even on long lines. New files open with the divider at the left edge so you can see all the added text.
+Text diffs start in **Before / after wipe**, with the original text on the left and the new text on the right. The divider starts at the left edge, so you see all of the new text first. Drag it right to uncover the original. Deleted files have no new text, so they open with the divider at the right edge.
 
-Drag the divider or focus it and use the arrow keys. To read farther along a line, hold the divider near either edge. Scrolling starts before you reach the edge, speeds up as you get closer and stops when you move back or release. The handle stays near the top of each visible hunk as you scroll down. The divider ends above the horizontal scrollbar so you can grab it anywhere.
+You can also focus the divider and use the arrow keys. To read farther along a line, hold the divider near either edge. Scrolling starts before you reach the edge, speeds up as you get closer and stops when you move back or release. If a search match is in text the divider covers completely, the divider moves aside while that match is selected. The handle stays near the top of each visible hunk as you scroll down. The divider ends above the horizontal scrollbar so you can grab it anywhere.
 
-![The centered divider splits a long list of trail markers and stops above the horizontal scrollbar](docs/screenshots/generated/text-wipe.png)
+![The divider at the left edge, showing the whole new list of trail markers and stopping above the horizontal scrollbar](docs/screenshots/generated/text-wipe.png)
 
 In Changes and History, all hunks in a file scroll sideways together. When you use a trackpad or scrollbar, the text moves under the divider and the divider stays in place. Git Warden remembers your last **Text diff** mode, even after a restart.
 
@@ -206,10 +206,13 @@ Use the operation bar to continue after resolving conflicts, abort the operation
 
 ![Side-by-side route edits with both matches for ridge highlighted and the Stage hunk action visible](docs/screenshots/generated/hunks.png)
 
-- Search a diff with **Ctrl+F**. Match case, use a regular expression or limit the file list to matches in names or changes.
+- Filter the file list by name or folder. Click a file or anywhere in the list, then press **Ctrl+F**. Press **Enter** to open the first match or **Esc** to clear the filter. This also works in **Branch**.
+- Search a diff with **Ctrl+F** while the focus is outside the file list, or press it again from the file filter. Match case, use a regular expression or limit the file list to matches in names or changes.
 - Shift-click a range or Ctrl-click individual files. Right-click to stage, unstage, ignore or discard the selection. Check the confirmation carefully when it includes untracked files to delete.
 - Enter a commit summary and optional description, or amend the latest commit. With an agent installed, leave the summary empty to have it write the message.
 - If nothing is staged, **Commit** stages and commits every change, including untracked files.
+
+![The file filter narrowing Changes to the one file under src](docs/screenshots/generated/file-filter.png)
 
 ### Ignore files
 
@@ -249,8 +252,10 @@ Hold Option on macOS, or Alt on Windows and Linux, to see which buttons have an 
 | --- | --- |
 | Ctrl+O / Ctrl+R | Open a repository / refresh the current repository |
 | Ctrl+Shift+Left / Right | Move the focused repository tab |
-| Ctrl+F | Find in the diff |
+| Ctrl+F | Find in the diff, or filter files by name when the file list has focus |
+| Ctrl+F in the file filter | Find in the diff |
 | Enter / Shift+Enter | Next / previous match in the find box |
+| Enter / Esc in the file filter | Open the first matching file / close the filter |
 | Ctrl+T | Stage or unstage selected files |
 | Ctrl+U | Unstage selected staged files |
 | Ctrl+J | Review a discard or deletion before confirming |

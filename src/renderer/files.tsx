@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { Search, X } from 'lucide-react';
 import type { Change } from '../shared';
 import { FileIcon, filename } from './review';
 import { Windowed } from './windowed';
@@ -59,6 +61,31 @@ function FileMenu({ position, area, discardLabel, onClose, onAction }: {
       {discardLabel} <kbd>Ctrl+J</kbd>
     </button>}
   </div>, document.body);
+}
+
+/** Whether a file's path, or its path before a rename, contains the filter text. */
+export function matchesFileFilter(change: Change, query: string) {
+  const text = query.trim().toLowerCase();
+  return change.path.toLowerCase().includes(text) || Boolean(change.oldPath?.toLowerCase().includes(text));
+}
+
+/** The filter above a file list. Enter opens the first match. */
+export function FileFilter({ query, update, shown, total, input, open, close }: {
+  query: string; update: (query: string) => void; shown: number; total: number;
+  input: RefObject<HTMLInputElement | null>; open: () => void; close: () => void;
+}) {
+  return <div className="file-search" role="search" aria-label="Filter files">
+    <label className="search-box"><Search size={15} />
+      <input ref={input} aria-label="Filter files" placeholder="Filter files" value={query} spellCheck={false}
+        onChange={event => update(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === 'Enter') { event.preventDefault(); open(); }
+          else if (event.key === 'Escape') { event.preventDefault(); close(); }
+        }} />
+    </label>
+    <span role="status">{query.trim() ? `${shown.toLocaleString()} of ${total.toLocaleString()}` : ''}</span>
+    <button className="icon" aria-label="Close file filter" title="Close (Esc)" onClick={close}><X size={16} /></button>
+  </div>;
 }
 
 export function FileList({ changes, current, selection, actionsAvailable, onSelect, onAction, follow }: {

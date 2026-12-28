@@ -291,6 +291,16 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await capture('text-wipe');
   write('src/routes.js', revised);
   await watch("document.querySelector('.wipe-after')?.textContent.includes(\"'ridge', 'summit'\")", 'restore route');
+  await run("document.querySelector('.file-row').dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
+  await watch("!!document.querySelector('.file-search input')", 'file filter');
+  await run(`(() => {
+    const input = document.querySelector('.file-search input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'src/');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await watch("document.querySelectorAll('.file-row').length === 1", 'filtered files');
+  await capture('file-filter', '.sidebar');
+  await click('[aria-label="Close file filter"]');
   await textMode('split');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("!!document.querySelector('.find-bar input')", 'find');

@@ -18,7 +18,8 @@ interface Scan {
   done: number;
 }
 
-export function useHistoryDiff(repo: string | undefined, review: Review | undefined, options: FindOptions, header: FindResult) {
+/** `changes` holds the files of `review` to search. Keep its identity while they are unchanged. */
+export function useHistoryDiff(repo: string | undefined, review: Review | undefined, changes: Change[], options: FindOptions, header: FindResult) {
   // Share in-flight requests between the viewport and Find. Only mounted files retain previews.
   const source = useMemo(() => {
     if (!repo || !review) return;
@@ -51,18 +52,18 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
     source?.tokens.forEach(token => void window.warden.cancelRead(token));
   }, [source]);
 
-  const search = useMemo(() => source && options.query && !header.error ? { source, options, header } : undefined,
-    [source, options.query, options.regex, options.caseSensitive, header]);
+  const search = useMemo(() => source && options.query && !header.error ? { source, changes, options, header } : undefined,
+    [source, changes, options.query, options.regex, options.caseSensitive, header]);
   const [progress, setProgress] = useState<{ search: typeof search; scan: Scan }>();
   useEffect(() => {
     if (!search) { setProgress(undefined); return; }
     let canceled = false;
     const token = crypto.randomUUID();
     let filtering = false;
-    async function run({ source, options, header }: NonNullable<typeof search>) {
+    async function run({ source, changes, options, header }: NonNullable<typeof search>) {
       const scan: Scan = { files: new Map(), paths: new Set(), total: header.total, capped: header.capped, skipped: 0, done: 0 };
       // Narrow large reviews in one streamed pass. The preview still decides which lines are searchable.
-      let candidates = source.changes;
+      let candidates = changes;
       if (candidates.length > 4) {
         filtering = true;
         try {
@@ -72,7 +73,7 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
         } catch { /* A patch over the stream limit can still be searched file by file. */ }
         finally { filtering = false; }
         if (canceled) return;
-        scan.done = source.changes.length - candidates.length;
+        scan.done = changes.length - candidates.length;
       }
       // Process a bounded batch in file order so late results never renumber earlier matches.
       for (let i = 0; i < candidates.length; i += 2) {
@@ -101,7 +102,7 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
     return () => { canceled = true; if (filtering) void window.warden.cancelRead(token); };
   }, [search]);
   const scan = search && progress?.search === search ? progress.scan : undefined;
-  const pending = !!search && (scan?.done ?? 0) < search.source.changes.length;
+  const pending = !!search && (scan?.done ?? 0) < search.changes.length;
   return { source, scan, pending };
 }
 

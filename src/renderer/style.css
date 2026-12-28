@@ -167,6 +167,7 @@ button[data-alternate]::after {
 .view-tabs button[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); }
 .view-tabs button span, .stash-bar button span { font: 11px var(--mono); }
 .sidebar-scroll, .history-list { flex: 1; overflow: auto; min-height: 0; }
+.sidebar-scroll:focus { outline: none; }
 .sidebar-empty { display: flex; align-items: center; gap: 8px; padding: 20px 14px; color: var(--muted); }
 .sidebar-empty svg { color: var(--good); }
 .file-list { padding: 5px 8px 12px; }
@@ -206,6 +207,9 @@ button[data-alternate]::after {
 .search-box { position: relative; margin: 7px 12px; }
 .search-box svg { position: absolute; top: 9px; left: 9px; color: var(--muted); }
 .search-box input { padding-left: 30px; }
+.file-search { display: flex; align-items: center; gap: 6px; margin: 7px 12px; }
+.file-search .search-box { flex: 1; min-width: 0; margin: 0; }
+.file-search > span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .history-search { display: flex; gap: 6px; align-items: center; margin: 7px 12px; }
 .history-search .search-box { flex: 1; min-width: 0; margin: 0; }
 .history-search select { width: auto; max-width: 42%; }

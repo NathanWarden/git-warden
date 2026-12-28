@@ -226,14 +226,19 @@ export type HunkActions = (hunk: Hunk, index: number) => ReactNode;
 function TextDiff({ diff, mode, change, action, busy, hunkActions }: {
   diff: Diff; mode: TextDiffMode; change: Change; action: (value: Action) => void; busy: boolean; hunkActions?: HunkActions;
 }) {
-  // A new file has no before text, so start the wipe at the left edge and show all of the after text.
-  const added = diff.before.kind === 'missing';
-  const scroll = useMemo(wipeScroll, [change.path, added]);
-  const [state, setState] = useState({ added, wipe: added ? 0 : 50 });
-  const wipe = state.added === added ? state.wipe : added ? 0 : 50;
-  const setWipe = (value: number) => setState({ added, wipe: value });
+  // Start at the left edge to show all of the after text. A deleted file has none, so show its before text instead.
+  const start = diff.after.kind === 'missing' ? 100 : 0;
+  const scroll = useMemo(wipeScroll, [change.path, start]);
   const active = useActiveHunk();
+  const activeRow = useActiveRow(active);
   const rows = useMemo(() => diff.hunks.map(hunkRows), [diff.hunks]);
+  const match = active + ':' + activeRow;
+  const [state, setState] = useState<{ start: number; wipe: number; match?: string }>({ start, wipe: start });
+  const placed = state.start === start ? state.wipe : start;
+  // Uncover a match that the wipe hides completely, until the divider is moved or the match changes.
+  const side = state.start === start && state.match === match ? undefined : rows[active]?.[activeRow]?.side;
+  const wipe = side === 'removed' && placed === 0 ? 100 : side === 'added' && placed === 100 ? 0 : placed;
+  const setWipe = (value: number) => setState({ start, wipe: value, match });
   const paired = useMemo(() => mode === 'unified' ? undefined : rows.map(pairs), [rows, mode]);
   const counts = useMemo(() => (paired ?? rows).map(hunk => hunk.length), [paired, rows]);
   // Give every hunk the width of the file's longest line, so the shared wipe sits at the same column in each.

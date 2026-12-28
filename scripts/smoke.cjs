@@ -496,7 +496,7 @@ async function main() {
     return widths.length === 2 && widths[0] === widths[1];
   })()`, 'every hunk of a file has the same wipe width');
   const textWipe = "document.querySelector('.text-wipe-control')?.value";
-  assert.equal(await run(textWipe), '50');
+  assert.equal(await run(textWipe), '0', 'text wipes start at the left edge');
   writeFileSync(join(repo, 'brand new.txt'), 'brand new\n' + 'middle\n'.repeat(2000) + 'last visible line\n');
   await watch("[...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('brand new.txt'))", 'new text file listed');
   await selectFile('brand new.txt');
@@ -542,8 +542,11 @@ async function main() {
     const handle = document.querySelector('.text-wipe-divider .wipe-handle').getBoundingClientRect();
     return [handle.x + 11, handle.y + 11, box.left, box.right].map(Math.round);
   })()`;
+  assert.equal(await run(textWipe), '0');
+  await run("document.querySelector('.text-wipe-control').focus()");
+  for (let step = 0; step < 5; step++) pressKey('PageUp');
+  await watch(`Number(${textWipe}) > 40`, 'keys move the text divider off the edge');
   const [center, handleY, leftEdge, rightEdge] = await run(wipePoint);
-  assert.ok(Math.abs(center - (leftEdge + rightEdge) / 2) <= 1, 'centered on the visible line');
   await watch(`(() => {
     const pane = ${wipePane};
     const divider = document.querySelector('.text-wipe-divider').getBoundingClientRect();
@@ -604,7 +607,37 @@ async function main() {
   unlinkSync(join(repo, 'brand new.txt'));
   await watch("![...document.querySelectorAll('.file-row')].some(button => button.textContent.includes('brand new.txt'))", 'new text file removed');
   await selectFile('notes.txt');
-  await watch(`document.body.innerText.includes('Stage hunk') && ${textWipe} === '50'`, 'modified file starts the text wipe in the middle');
+  await watch(`document.body.innerText.includes('Stage hunk') && ${textWipe} === '0'`, 'modified file starts the text wipe on the left');
+  // With focus in the file list, Ctrl+F filters it by name. From the filter, it opens find.
+  const ctrlF = "new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true })";
+  const type = (selector, value) => run(`(() => {
+    const input = document.querySelector('${selector}');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const allRows = await run("document.querySelectorAll('.file-row').length");
+  await run(`document.querySelector('.file-row').dispatchEvent(${ctrlF})`);
+  await watch("document.activeElement === document.querySelector('.file-search input') && !document.querySelector('.find-bar')", 'file filter opened and focused');
+  await type('.file-search input', 'NOTES');
+  await watch(`document.querySelectorAll('.file-row').length === 1 && document.querySelector('.file-search [role=status]').textContent === '1 of ${allRows}'`, 'files filtered by name');
+  await type('.file-search input', 'no such file');
+  await watch("document.querySelector('.sidebar-empty')?.textContent.includes('no such file') && !document.querySelector('.file-row')", 'no files match');
+  await type('.file-search input', 'notes');
+  await watch("document.querySelectorAll('.file-row').length === 1", 'file filter matches again');
+  pressKey('Enter');
+  await watch("document.activeElement?.matches('.file-row[aria-current=true]') && document.querySelector('.file-heading h2')?.textContent === 'notes.txt'", 'Enter opens the first file');
+  await run(`document.activeElement.dispatchEvent(${ctrlF})`);
+  await watch("document.activeElement === document.querySelector('.file-search input')", 'file filter focused again');
+  await run(`document.activeElement.dispatchEvent(${ctrlF})`);
+  await watch("document.activeElement === document.querySelector('.find-bar input')", 'find opened from the file filter');
+  // A match in removed text uncovers it, and the divider returns once find closes.
+  await type('.find-bar input', 'before');
+  await watch(`document.querySelector('.wipe-before mark.find-current')?.textContent === 'before' && ${textWipe} === '100'`, 'a removed match is uncovered');
+  pressKey('Escape');
+  await watch(`!document.querySelector('.find-bar') && ${textWipe} === '0'`, 'the divider returns to the left');
+  await run("document.querySelector('.file-search input').focus()");
+  pressKey('Escape');
+  await watch(`!document.querySelector('.file-search') && document.querySelectorAll('.file-row').length === ${allRows} && document.activeElement?.matches('.file-row')`, 'file filter closed');
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, ctrlKey: true }))");
   await watch("document.activeElement === document.querySelector('.find-bar input')", 'find bar opened and focused');
   await run(`(() => {
