@@ -42,6 +42,32 @@ export function patchFiles(patch: string): { path: string; hunks: Hunk[] }[] {
   });
 }
 
+/**
+ * Adds a hunk of unchanged lines around `line` of the new version, unless a hunk already shows it. The added hunk stops
+ * at its neighbors, so no line is shown twice.
+ */
+export function showLine(hunks: Hunk[], text: string, line: number, radius = 10): Hunk[] {
+  const lines = text.split('\n');
+  if (text.endsWith('\n')) lines.pop();
+  if (line < 1 || line > lines.length) return hunks;
+  let index = 0, first = 1, shift = 0, last = lines.length;
+  for (; index < hunks.length; index++) {
+    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?/.exec(hunks[index].header);
+    if (!match) return hunks;
+    const [oldCount, count] = [Number(match[2] ?? 1), Number(match[4] ?? 1)];
+    // Git names the line before an empty range.
+    const oldStart = Number(match[1]) + (oldCount ? 0 : 1), start = Number(match[3]) + (count ? 0 : 1);
+    if (line < start) { last = start - 1; break; }
+    if (line < start + count) return hunks;
+    first = start + count;
+    shift = oldStart + oldCount - first;
+  }
+  const from = Math.max(first, line - radius), to = Math.min(last, line + radius);
+  const size = to - from + 1;
+  const hunk = { header: `@@ -${from + shift},${size} +${from},${size} @@ Unchanged lines`, lines: lines.slice(from - 1, to).map(value => ' ' + value) };
+  return [...hunks.slice(0, index), hunk, ...hunks.slice(index)];
+}
+
 export function splitPatch(patch: string): { prefix: string; hunks: Hunk[] } {
   const lines = patch.replace(/\n$/, '').split('\n');
   const first = lines.findIndex(value => value.startsWith('@@ '));

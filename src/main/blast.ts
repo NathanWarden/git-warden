@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { baseBranch } from './branch';
 import { checkPath, patchArgs, patchFiles } from './git';
 import type { Worktree } from './git';
 import type { BlastCacheStats, BlastDependent, BlastLevel, BlastMeasure, BlastResult, BlastTarget, Change, Comparison } from '../shared';
@@ -195,32 +196,11 @@ export function patchLines(patch: string): Map<string, number> {
   return counts;
 }
 
-/** The main branch to compare the current branch with: the default branch of the chosen or tracked remote, or a local one. */
-async function mainBranch(tree: Worktree, branch: string, chosen?: string): Promise<{ name: string; ref: string }> {
-  const remotes = line(await tree.run(['remote'])).split('\n').filter(Boolean);
-  if (chosen !== undefined && !remotes.includes(chosen)) throw new Error('Choose a configured remote.');
-  const tracked = line(await tree.run(['config', '--get', `branch.${branch}.remote`], { allowed: [1] }));
-  const remote = chosen ?? remotes.find(item => item === tracked) ?? remotes.find(item => item === 'origin') ?? remotes[0];
-  const refs = line(await tree.run(['for-each-ref', '--format=%(refname)', 'refs/remotes/', 'refs/heads/'])).split('\n');
-  if (remote) {
-    const head = line(await tree.run(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`], { allowed: [1, 128] }));
-    if (head.startsWith(remote + '/')) return { name: head, ref: `refs/remotes/${head}` };
-    for (const candidate of ['main', 'master', 'trunk', 'develop']) {
-      if (refs.includes(`refs/remotes/${remote}/${candidate}`)) return { name: `${remote}/${candidate}`, ref: `refs/remotes/${remote}/${candidate}` };
-    }
-  }
-  if (chosen !== undefined) throw new Error(`Could not find the main branch of ${chosen}. Fetch from ${chosen} first.`);
-  for (const candidate of ['main', 'master', 'trunk', 'develop']) {
-    if (refs.includes(`refs/heads/${candidate}`)) return { name: candidate, ref: `refs/heads/${candidate}` };
-  }
-  throw new Error('Could not find the main branch to compare with.');
-}
-
 /** The branch badge only needs the two commit IDs used to key a saved graph. */
-export async function branchKey(tree: Worktree, remote: string | undefined, salt: string) {
+export async function branchKey(tree: Worktree, remote: string | undefined, salt: string, base?: string) {
   const branch = line(await tree.run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { allowed: [1] }));
   if (!branch) return;
-  const main = await mainBranch(tree, branch, remote);
+  const main = await baseBranch(tree, branch, { base, remote });
   const head = line(await tree.run(['rev-parse', '--verify', 'HEAD']));
   const fork = line(await tree.run(['merge-base', head, main.ref], { allowed: [1] }));
   if (fork && fork !== head) return hash(1, 'branch', [fork, head], salt);
@@ -301,11 +281,11 @@ export async function measure(tree: Worktree, target: BlastTarget, salt: string)
     const { branch, head } = status;
     if (!head) throw new Error('Make a commit first.');
     if (!branch || branch === '(detached)') throw new Error('Switch to a branch first.');
-    const main = await mainBranch(tree, branch, target.remote);
+    const main = await baseBranch(tree, branch, target);
     const fork = line(await tree.run(['merge-base', 'HEAD', main.ref], { allowed: [1] }));
     if (!fork) throw new Error(`${branch} shares no history with ${main.name}.`);
     if (fork === head) {
-      const onMain = target.remote === undefined && (main.ref === `refs/heads/${branch}` || main.name.endsWith('/' + branch));
+      const onMain = target.remote === undefined && target.base === undefined && (main.ref === `refs/heads/${branch}` || main.name.endsWith('/' + branch));
       throw new Error((onMain ? `${branch} is the main branch, so there is no branch to measure.`
         : `${branch} has no commits that aren’t on ${main.name}.`) + ' Choose Working changes or a commit instead.');
     }

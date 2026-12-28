@@ -2,9 +2,9 @@ import { loadHistory, parseChanges } from './history';
 import type { BlobPair, ReviewIndex } from './history';
 import { GitError, GitProcess, previewLimit, redact } from './git-process';
 import type { RunOptions } from './git-process';
-import { patchArgs, patchPath, splitPatch } from './patch';
+import { patchArgs, patchPath, showLine, splitPatch } from './patch';
 export { GitError, redact } from './git-process';
-export { patchFiles, splitPatch, unquotePath } from './patch';
+export { patchFiles, showLine, splitPatch, unquotePath } from './patch';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -705,7 +705,14 @@ export class Worktree {
     return result;
   }
 
-  async diff(change: Change, input?: Comparison): Promise<Diff> {
+  /** The text of a file in a commit. Null means it is not text, and undefined that it does not exist. */
+  async textAt(commit: string, path: string): Promise<string | null | undefined> {
+    const value = await this.entry(commit, path);
+    return value.kind === 'missing' ? undefined : value.kind === 'text' ? value.text ?? '' : null;
+  }
+
+  /** With `line`, the diff also shows the unchanged lines around that line of the new version. */
+  async diff(change: Change, input?: Comparison, line?: number): Promise<Diff> {
     checkPath(change.path);
     if (change.oldPath !== undefined) checkPath(change.oldPath);
     if (input && change.area !== 'history') throw new Error('Invalid comparison view.');
@@ -743,7 +750,8 @@ export class Worktree {
     if (kinds.includes('large')) return { kind: 'binary', before, after, hunks: [], note: 'File exceeds the 24 MiB preview limit.' };
     if (kinds.every(kind => kind === 'text' || kind === 'missing')) {
       const patch = await this.patch(change, comparison);
-      const { hunks } = splitPatch(patch);
+      const { hunks: changed } = splitPatch(patch);
+      const hunks = line !== undefined && comparison && after.kind === 'text' ? showLine(changed, after.text ?? '', line) : changed;
       const partial = !comparison && change.area !== 'untracked' && !change.oldPath && change.status === 'M';
       const token = partial ? this.patchToken(patch, before, after) : undefined;
       // SVG previews need the complete revisions. Git still handles them as editable text.

@@ -39,7 +39,7 @@ Switch to the **Blast radius** tab at the bottom of the review pane to see how m
 
 ![The Blast radius tab fills the review pane and shows the uncommitted route change touching 1.4% of the codebase and reaching 3.4%, with a moderate risk of 46 and the two files that depend on it](docs/screenshots/generated/blast-radius.png)
 
-- Switch between **Hunk**, **File**, **Commit**, **Branch**, **Working changes** and **Revisions**. The tab starts on **Branch**, which compares your branch with the main branch from where they split. If you have more than one remote, **Compare with** picks whose main branch to use, such as the original project when you work on a fork. **Automatic** uses the remote your branch tracks. The choice lasts until you quit. **Working changes** covers everything you haven't committed, including untracked files. **Revisions** measures the two revisions chosen in **Compare revisions**.
+- Switch between **Hunk**, **File**, **Commit**, **Branch**, **Working changes** and **Revisions**. The tab starts on **Branch**, which compares your branch with the main branch from where they split. If you have more than one remote, **Compare with** picks whose main branch to use, such as the original project when you work on a fork. A base chosen in the [Branch tab](#review-everything-a-branch-changes) applies here too. **Automatic** uses the remote your branch tracks. The choice lasts until you quit. **Working changes** covers everything you haven't committed, including untracked files. **Revisions** measures the two revisions chosen in **Compare revisions**.
 - Choose **Blast radius** on a hunk, or in the History header for a commit or revision comparison, to open the tab at that level.
 - Git measures the change and the codebase. **Analyze** asks your coding agent which files depend on the change and how risky it is. The agent only reads the repository, and its progress appears in the agent bar.
 - Graphs are kept in memory and in the `blast-cache` folder inside Git Warden's settings folder. Returning to a change shows its graph without asking the agent again, even after a restart. Editing the code, switching agents or editing the prompt makes a new graph. **Analyze again** asks the agent anyway.
@@ -92,6 +92,16 @@ The agent edits the files but never stages them. Each one stays in **Conflicts**
 
 Git Warden uses the first agent it finds installed, so a computer with only Codex runs Codex. To always use one agent, choose it in **Settings**, where agents that can’t be found are marked. Choose **Edit actions…** to change the actions file, a JSON file in Git Warden’s settings folder. When an update adds a built-in action, Git Warden adds it to your file once; actions you delete stay deleted. **Reset agent actions** in **Settings** restores the built-in file after asking first. Each action lists Git argument lists and agent prompts to run in order, with placeholders such as `{branch}`, `{base}`, `{remote}`, `{conflictedFiles}`, `{stagedDiff}` and `{recentCommits}`. Actions shown on hunks or conflicted files also get `{file}`, `{hunk}` and `{hunkLines}`, and an action with an `input` question asks it first and passes the answer as `{input}`. The Blast radius action gets `{scope}`, `{changedFiles}` and `{diff}`. Each agent has a command for steps that edit files and one for steps that only answer. Git Warden passes the prompt on standard input and uses your login shell’s `PATH` to find the command. Actions that need a clean tree, staged changes or conflicts are disabled until the repository is ready, and the menu says why.
 
+## Review everything a branch changes
+
+Choose the **Branch** tab to see every change on the checked out branch in one diff, whichever commit made it. It compares the branch’s latest commit with the point where it split from the main branch, so later work on main stays out of the way. Use it to review a pull request, and **Changes** for edits you haven’t committed.
+
+![The Branch tab showing two files changed across three commits on winter, opened at line 7 of the route file](docs/screenshots/generated/branch.png)
+
+- Choose a file in the sidebar to jump to it. **Ctrl+F**, text and image modes, and hunk actions work as they do in **History**.
+- **Compared with** picks a different base, such as a release branch. Git Warden remembers it for each branch. **Automatic** uses the main branch of the remote your branch tracks.
+- Choose the commit count to see the commits in **History**, or **Blast radius** to measure the same comparison.
+
 ## Open a branch from the command line
 
 Run `git-warden` in a terminal, or let your coding agent run it, to show a branch in the window you already have open. Ask the agent to “pull down this PR and open it in Git Warden” and you can start reviewing when it finishes.
@@ -106,6 +116,16 @@ If a worktree has the branch checked out, Git Warden opens that worktree. Otherw
 
 The command starts Git Warden if needed and waits until the branch is shown. It exits with 0 and prints the folder it opened, or exits with 1 and prints the reason it couldn’t. Git Warden still asks you to trust a new repository or worktree. If you have a dialog open, the request waits until you close it. The command stops waiting after 100 seconds and exits with 2, but Git Warden still finishes the request. Run `git-warden --help` for the options, exit codes and examples.
 
+### Go to a line from a code review
+
+Add a file and line to open the [Branch tab](#review-everything-a-branch-changes) there. It works with the `file:line` form that reviews and coding agents use:
+
+```sh
+git-warden --branch winter --file src/routes.js:7
+```
+
+Git Warden marks the line. The number refers to the file as it is in the branch’s latest commit. If the branch didn’t change that line, Git Warden shows the unchanged lines around it, even in a file the branch didn’t touch. If the file or line doesn’t exist, the command says so. For a pull request into another branch, add its name, as in `--base release/2.0`. A plain name uses the remote’s copy when there is one.
+
 ### Set up the command
 
 The command comes with the packaged app. On macOS, link it into a folder on your `PATH`, using the location of your copy of the app:
@@ -119,7 +139,7 @@ On Linux, link `/usr/lib/git-warden/resources/git-warden` the same way and put t
 To let a coding agent use it in every project, add a line like this to its instructions, such as `~/.claude/CLAUDE.md`:
 
 ```md
-To open a branch or worktree in Git Warden, run `git-warden <folder> --branch <name>` after checking out or fetching the branch.
+To open a branch or worktree in Git Warden, run `git-warden <folder> --branch <name>` after checking out or fetching the branch. To show a code review finding, add `--file <path>:<line>`.
 ```
 
 ## Switch worktrees without losing your place

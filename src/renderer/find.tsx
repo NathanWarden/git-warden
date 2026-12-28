@@ -8,17 +8,27 @@ export interface FindState extends FindOptions { open: boolean; filterFiles?: bo
 export const closedFind: FindState = { open: false, query: '', caseSensitive: false, regex: false, filterFiles: false };
 export interface FileFilterStatus { shown: number; total: number; searching: boolean; error?: string }
 
-interface Highlights { result?: FindResult; active: number }
+interface Highlights {
+  result?: FindResult; active: number;
+  /** A line to mark, as [hunk, row]. A find match takes its place while there is one. */
+  target?: [number, number];
+}
 const HighlightContext = createContext<Highlights>({ active: 0 });
 /** The segment that holds the current match, as [hunk, row]. Both are NaN for text outside a diff. */
 function useActiveSegment() {
-  const { result, active } = useContext(HighlightContext);
+  const { result, active, target } = useContext(HighlightContext);
   if (result && active >= 0) {
     for (const [id, match] of result.segments) {
       if (match.first <= active && active < match.first + match.ranges.length) return id.split(':').map(Number);
     }
   }
-  return [NaN, NaN];
+  return target ?? [NaN, NaN];
+}
+
+/** The row of `hunk` that the review was opened at, or -1. */
+export function useTargetRow(hunk: number) {
+  const { target } = useContext(HighlightContext);
+  return target?.[0] === hunk ? target[1] : -1;
 }
 
 /** The hunk that holds the current match, or -1. */

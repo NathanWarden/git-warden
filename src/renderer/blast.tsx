@@ -76,11 +76,13 @@ export function ReviewTabs({ blast, show, risk }: { blast: boolean; show: (blast
   </div>;
 }
 
-export function BlastPanel({ choices, level, choose, state, running, agentFound, analyze, remotes, remote, compareWith }: {
+export function BlastPanel({ choices, level, choose, state, running, agentFound, analyze, remotes, remote, base, compareWith }: {
   choices: BlastChoice[]; level: BlastLevel; choose: (level: BlastLevel) => void; state?: BlastState;
   running: boolean; agentFound: boolean; analyze: () => void;
   /** The remote whose main branch the Branch level compares with. Undefined follows the tracked remote. */
-  remotes: string[]; remote?: string; compareWith: (remote?: string) => void;
+  remotes: string[]; remote?: string;
+  /** The name of the branch chosen in the Branch tab, which takes the place of a remote. */
+  base?: string; compareWith: (remote?: string) => void;
 }) {
   const choice = choices.find(item => item.level === level);
   const view = state?.view;
@@ -96,10 +98,12 @@ export function BlastPanel({ choices, level, choose, state, running, agentFound,
         {choices.map(item => <button key={item.level} aria-pressed={item.level === level} disabled={!item.target}
           title={item.target ? undefined : item.reason} onClick={() => choose(item.level)}>{item.label}</button>)}
       </div>
-      {level === 'branch' && remotes.length > 1 && <label className="blast-compare">Compare with
-        <select value={remote ?? ''} onChange={event => compareWith(event.target.value || undefined)}>
+      {level === 'branch' && (remotes.length > 1 || base) && <label className="blast-compare">Compare with
+        <select value={base ? 'base' : remote ? 'remote:' + remote : ''}
+          onChange={event => compareWith(event.target.value.replace(/^remote:/, '') || undefined)}>
+          {base && <option value="base">{base}</option>}
           <option value="">Automatic</option>
-          {remotes.map(name => <option key={name} value={name}>{name}</option>)}
+          {remotes.map(name => <option key={name} value={'remote:' + name}>{name}</option>)}
         </select></label>}
     </div>
     {!choice?.target ? <p className="blast-note">{choice?.reason}</p> : state?.error ? <p className="blast-note" role="alert">{state.error}</p> :

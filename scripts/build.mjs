@@ -11,6 +11,7 @@ await Promise.all([
       command: 'src/main/command.ts',
       git: 'src/main/git.ts',
       agent: 'src/main/agent.ts',
+      branch: 'src/main/branch.ts',
       blast: 'src/main/blast.ts',
       search: 'src/search.ts',
       refresh: 'src/renderer/refresh.ts',

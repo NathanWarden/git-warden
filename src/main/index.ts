@@ -4,15 +4,16 @@ import { createServer } from 'node:net';
 import { chmod, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import { agentInputs } from '../shared';
 import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
+import { findBase, reviewBranch } from './branch';
 import { readRequest, sendReply } from './command';
 import type { OpenReply, OpenRequest } from './command';
 import { blastCacheLimit, blastResult, branchKey, forgetCodebase, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
-import type { Action, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal, Requested } from '../shared';
+import type { Action, BranchBase, BranchFocus, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal, Requested } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 // Packaged copies share one window. Development builds can run beside the installed app.
@@ -302,7 +303,7 @@ function finishOpenRequest(error?: string) {
   sendReply(request, reply);
 }
 
-async function openRequested({ path, branch }: OpenRequest): Promise<Requested> {
+async function openRepositoryAt({ path, branch }: OpenRequest): Promise<Requested> {
   const known = new Set(repos.keys());
   const root = await openRepository(path, 'open');
   if (!root || !branch) return { repository: root };
@@ -323,6 +324,27 @@ async function openRequested({ path, branch }: OpenRequest): Promise<Requested> 
   } catch (error) {
     // Show the folder with the reason its branch could not be opened.
     return { repository: root, error: (error as Error).message };
+  }
+}
+
+async function openRequested(request: OpenRequest): Promise<Requested> {
+  const result = await openRepositoryAt(request);
+  const { repository } = result;
+  if (!repository || result.error || (request.base === undefined && request.file === undefined)) return result;
+  try {
+    const tree = lookup(repository.id);
+    const base = request.base === undefined ? undefined : await findBase(tree, request.base);
+    // An absolute path can point into the folder the command named or the worktree that has the branch.
+    const absolute = request.file !== undefined && isAbsolute(request.file);
+    const roots = absolute ? [repository.path, await realpath(request.path)] : [];
+    const root = roots.find(item => request.file!.startsWith(item + sep));
+    if (absolute && !root) throw new Error(`${request.file} is outside ${repository.path}.`);
+    const path = (root ? request.file!.slice(root.length + 1) : request.file)?.replace(/^\.[\\/]/, '');
+    const wanted = path === undefined ? undefined : { path: process.platform === 'win32' ? path.replaceAll('\\', '/') : path, line: request.line };
+    const { branch, review } = await reviewBranch(tree, { base, focus: wanted });
+    return { repository, view: { branch, base, focus: review.focus } };
+  } catch (error) {
+    return { repository, error: (error as Error).message };
   }
 }
 
@@ -633,8 +655,10 @@ function installRoutes() {
   route('commitTags', (id: string, commit: string) => lookup(id).commitTags(commit));
   route('tagStatus', (id: string, remote: string, tags: CommitTags['tags']) => lookup(id).tagStatus(remote, tags));
   route('cancelRead', (token: string) => { reads.get(token)?.controller.abort('disposed'); });
-  route('diff', (id: string, change: Change, comparison?: Comparison, token?: string) =>
-    readRepository(id, token, tree => tree.diff(change, comparison)));
+  route('diff', (id: string, change: Change, comparison?: Comparison, token?: string, line?: number) =>
+    readRepository(id, token, tree => tree.diff(change, comparison, line)));
+  route('branchReview', (id: string, options: BranchBase & { focus?: BranchFocus }, token?: string) =>
+    readRepository(id, token, tree => reviewBranch(tree, options)));
   route('history', (id: string, path?: string, limit?: number, search?: HistorySearch, token?: string) =>
     readRepository(id, token, tree => tree.history(path, limit, search)));
   route('review', (id: string, target: string, base?: string, parent?: number, token?: string) =>
@@ -678,9 +702,9 @@ function installRoutes() {
   route('runAgentAction', startAgentAction);
   route('cancelAgentAction', (id: string) => { agentRuns.get(id)?.controller.abort(); });
   route('undoAgentAction', undoAgentAction);
-  route('branchRisk', (id: string, remote?: string, token?: string) =>
+  route('branchRisk', (id: string, { base, remote }: BranchBase, token?: string) =>
     readRepository(id, token, async tree => {
-      const key = await branchKey(tree, remote, (await blastSetup()).salt);
+      const key = await branchKey(tree, remote, (await blastSetup()).salt, base);
       return key ? (await blastCache().get(key))?.risk : undefined;
     }));
   route('blastRadius', (id: string, target: BlastTarget, token?: string) =>

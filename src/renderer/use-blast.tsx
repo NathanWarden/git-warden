@@ -10,7 +10,7 @@ import { message } from './message';
 
 export function useBlastRadius(active: Snapshot | undefined, mode: string, change: Change | undefined,
   review: Review | undefined, commit: Commit | undefined, comparison: [string, string] | undefined,
-  latestRepo: RefObject<string | undefined>, { agentRuns, beginRun }: Pick<ReturnType<typeof useAgentRuns>, 'agentRuns' | 'beginRun'>) {
+  latestRepo: RefObject<string | undefined>, branchBase: string | undefined, blastRemote: string | undefined, { agentRuns, beginRun }: Pick<ReturnType<typeof useAgentRuns>, 'agentRuns' | 'beginRun'>) {
   const api = window.warden;
   const repo = active?.repo.id;
   // Whether the review pane shows the Blast radius tab instead of the Diff tab.
@@ -20,12 +20,11 @@ export function useBlastRadius(active: Snapshot | undefined, mode: string, chang
   const [blastState, setBlastState] = useState<BlastState>();
   // The cached risk of each repository's branch, which colors the Blast radius tab.
   const [branchRisk, setBranchRisk] = useState<Record<string, number | undefined>>({});
-  // The remote each repository's branch is compared with, shared by its worktrees. Unset follows the tracked remote.
-  const [blastRemotes, setBlastRemotes] = useState<Record<string, string | undefined>>({});
-  const chosenBlastRemote = active && blastRemotes[active.repo.common];
-  const blastRemote = active?.remotes.some(item => item.name === chosenBlastRemote) ? chosenBlastRemote : undefined;
-  const blastRemoteNow = useRef(blastRemote);
-  blastRemoteNow.current = blastRemote;
+  // A base chosen in the Branch tab takes the place of a remote's main branch.
+  const against = branchBase ? { base: branchBase } : { remote: blastRemote };
+  const againstKey = JSON.stringify(against);
+  const againstNow = useRef(againstKey);
+  againstNow.current = againstKey;
   const blastChoices = blastLevels.map(({ level, label }): BlastChoice => {
     const pick = (target?: BlastTarget, reason?: string) => ({ level, label, target, reason });
     const shown = review?.comparison;
@@ -37,7 +36,7 @@ export function useBlastRadius(active: Snapshot | undefined, mode: string, chang
         ? pick({ level, change, comparison: change.area === 'history' ? shown : undefined }) : pick(undefined, 'Select a file to measure it.');
       case 'commit': return mode === 'history' && commit && !comparison && shown
         ? pick({ level, comparison: shown }) : pick(undefined, 'Select a commit in History to measure it.');
-      case 'branch': return pick({ level, remote: blastRemote });
+      case 'branch': return pick({ level, ...against });
       case 'working': return active?.changes.some(item => item.area !== 'conflict')
         ? pick({ level }) : pick(undefined, 'There are no uncommitted changes.');
       case 'range': return mode === 'history' && comparison && shown
@@ -63,8 +62,8 @@ export function useBlastRadius(active: Snapshot | undefined, mode: string, chang
     if (!repo || !branchHead) return;
     const id = repo;
     const show = (risk?: number) => setBranchRisk(risks => ({ ...risks, [id]: risk }));
-    return startRead(token => api.branchRisk(id, blastRemote, token), show, () => show());
-  }, [repo, branchHead, active?.branch, active?.upstream, active?.refsVersion, blastRemote]);
+    return startRead(token => api.branchRisk(id, against, token), show, () => show());
+  }, [repo, branchHead, active?.branch, active?.upstream, active?.refsVersion, againstKey]);
   function openBlast(level: BlastLevel) {
     setBlastLevel(level);
     setBlastOpen(true);
@@ -86,13 +85,13 @@ export function useBlastRadius(active: Snapshot | undefined, mode: string, chang
       finish(run);
       if (!view) return;
       if (blastKeyNow.current === key) setBlastState({ key, view, loading: false });
-      // The tab's color belongs to the remote being compared now, which can change while the agent works.
-      if (target.level === 'branch' && (latestRepo.current !== id || blastRemoteNow.current === target.remote)) {
+      // The tab's color belongs to the base being compared now, which can change while the agent works.
+      if (target.level === 'branch' && (latestRepo.current !== id || againstNow.current === againstKey)) {
         setBranchRisk(risks => ({ ...risks, [id]: view.result?.risk }));
       }
     }, failure => finish({ status: 'failed', message: message(failure), undo: false }));
   }
 
-  return { blastOpen, setBlastOpen, blastLevel, setBlastLevel, blastChoices, blastRemote, setBlastRemotes,
+  return { blastOpen, setBlastOpen, blastLevel, setBlastLevel, blastChoices,
     blastHunkButton, openBlast, analyzeBlast, branchRisk, blastState: blastState?.key === blastKey ? blastState : undefined };
 }

@@ -1,7 +1,7 @@
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 import type { Change, Diff, Hunk, Review } from '../shared';
-import { diffSegments, findMatches, matchLimit } from '../search';
+import { diffSegments, findMatches, hunkRows, matchLimit } from '../search';
 import type { FindOptions, FindResult } from '../search';
 import { HighlightProvider } from './find';
 import { ReviewPane } from './review';
@@ -37,13 +37,14 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
       if (existing) return existing;
       const token = crypto.randomUUID();
       tokens.set(change.path, token);
-      const request = window.warden.diff(repo, change, review.comparison, token)
+      const request = window.warden.diff(repo, change, review.comparison, token,
+        change.path === review.focus?.path ? review.focus.line : undefined)
         .then(diff => ({ diff }), error => ({ error: String(error) }))
         .finally(() => { pending.delete(change.path); tokens.delete(change.path); });
       pending.set(change.path, request);
       return request;
     };
-    return { repo, comparison: review.comparison, load, visible, tokens, changes: review.changes };
+    return { repo, comparison: review.comparison, load, visible, tokens, changes: review.changes, focus: review.focus };
   }, [repo, review]);
 
   useEffect(() => () => {
@@ -114,12 +115,20 @@ const defaultView: ImageView = { wipe: 50 };
 /** Extra controls for one hunk of a file in the review, such as agent actions. */
 export type HistoryHunkActions = (change: Change, hunk: Hunk) => ReactNode;
 
-const FileSection = memo(function FileSection({ change, preview, height, matches, active, textMode, setTextMode, view, hunkActions }: {
-  change: Change; preview?: Preview; height: number; matches?: Matches; active: number; hunkActions?: HistoryHunkActions;
+const FileSection = memo(function FileSection({ change, preview, height, matches, active, line, textMode, setTextMode, view, hunkActions }: {
+  line?: number; change: Change; preview?: Preview; height: number; matches?: Matches; active: number; hunkActions?: HistoryHunkActions;
   textMode: TextDiffMode; setTextMode: (value: TextDiffMode) => void; view: ImageView;
 }) {
+  const hunks = preview?.diff?.hunks;
+  const target = useMemo((): [number, number] | undefined => {
+    if (line === undefined || !hunks) return;
+    for (const [index, hunk] of hunks.entries()) {
+      const row = hunkRows(hunk).find(item => item.after === line);
+      if (row) return [index, row.index];
+    }
+  }, [hunks, line]);
   return <section className="history-file" data-path={change.path} style={preview ? undefined : { height }}>
-    <HighlightProvider value={{ result: matches?.result, active }}>
+    <HighlightProvider value={{ result: matches?.result, active, target }}>
       <ReviewPane change={change} diff={preview?.diff} error={preview?.error} busy={false}
         textMode={textMode} setTextMode={setTextMode} imageView={view} onAction={noop}
         hunkActions={hunkActions && (hunk => hunkActions(change, hunk))} />
@@ -242,6 +251,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
       const view = views.get(key) ?? defaultView;
       return <FileSection key={item.path} change={item} preview={preview} height={heights.current.get(item.path) ?? estimate}
         matches={matches} active={matches && local >= 0 && local < matches.result.total ? local : -1}
+        line={item.path === source.focus?.path ? source.focus.line : undefined}
         textMode={textMode} setTextMode={setTextMode} view={view} hunkActions={hunkActions} />;
     })}
     <div style={{ height: offsets.at(-1)! - offsets[end] + Math.max(0, viewport - (offsets.at(-1)! - offsets.at(-2)!)) }} />

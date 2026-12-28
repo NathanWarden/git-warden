@@ -32,6 +32,7 @@ const api: Warden = {
   tagStatus: (...args) => ipcRenderer.invoke('tagStatus', ...args),
   cancelRead: token => ipcRenderer.invoke('cancelRead', token),
   diff: (...args) => ipcRenderer.invoke('diff', ...args),
+  branchReview: (...args) => ipcRenderer.invoke('branchReview', ...args),
   history: (...args) => ipcRenderer.invoke('history', ...args),
   review: (...args) => ipcRenderer.invoke('review', ...args),
   searchChanges: (...args) => ipcRenderer.invoke('searchChanges', ...args),

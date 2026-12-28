@@ -131,6 +131,14 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   write('guide.md', '# North Pass\n\nTake the winter detour.\n');
   git('stash', 'push', '-m', 'Winter detour notes');
   git('worktree', 'add', join(root, 'Winter routes'), '-b', 'winter');
+  const winter = (message, file, before, after) => {
+    const path = join(root, 'Winter routes', file);
+    writeFileSync(path, readFileSync(path, 'utf8').replace(before, after));
+    git('-C', join(root, 'Winter routes'), 'commit', '-am', message);
+  };
+  winter('Mark the ranger hut', 'src/markers.js', "'ridge'", "'ridge', 'ranger hut'");
+  winter('Shorten the winter route', 'src/routes.js', 'distance: 8.4', 'distance: 6.1');
+  winter('Set the winter season', 'src/routes.js', "season: 'summer'", "season: 'winter'");
   writeFileSync(join(root, 'Winter routes', 'guide.md'), '# North Pass\n\nTake the winter detour past the ranger hut.\n');
   await draw(true);
   git('add', 'north-pass.png');
@@ -311,7 +319,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await run("[...document.querySelectorAll('.blast-panel .segmented button')].find(b => b.textContent === 'Branch').click()");
   const compareWith = remote => run(`(() => {
     const choice = document.querySelector('.blast-compare select');
-    choice.value = '${remote}';
+    choice.value = '${remote && 'remote:' + remote}';
     choice.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await compareWith('upstream');
@@ -342,7 +350,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await capture('worktrees', '.worktrees .popover', true);
   await click('.branch-context');
   // The git-warden command reaches a running window as a second instance. Nothing listens for this reply.
-  const openBranch = branch => app.emit('second-instance', {}, [], root, { request: { path: repo, branch, reply: join(root, 'reply') } });
+  const openBranch = (branch, review) => app.emit('second-instance', {}, [], root, { request: { path: repo, branch, ...review, reply: join(root, 'reply') } });
   const shownBranch = branch => watch(`document.querySelector('.branch-menu .menu-label')?.textContent === '${branch}'`, branch + ' opened');
   openBranch('winter');
   await waitForConfirmation('Trust this repository?');
@@ -350,6 +358,10 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await shownBranch('winter');
   await watch("document.querySelector('.text-diff')?.textContent.includes('ranger hut')", 'winter edit');
   await capture('open-command');
+  openBranch('winter', { file: 'src/routes.js', line: 7 });
+  await watch("document.querySelector('.branch-header .description-toggle')?.textContent === '3 commits' && document.querySelectorAll('tr[data-target]').length === 2 && document.querySelectorAll('.history-file .hunk').length === 2", 'branch review');
+  await capture('branch');
+  await click('.view-tabs button');
   openBranch('main');
   await shownBranch('main');
   await click('.branch-menu summary');

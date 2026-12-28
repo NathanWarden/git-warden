@@ -13,7 +13,7 @@ import {
   History, Layers3, Plus, Radar, RefreshCw, Settings2, Sparkles, Tag, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, AgentAction, AgentInputs, Change, Commit, Hunk, CommitTags, TagStatus, Confirmation, Conflict, Credentials, Diff, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal, Repository,
+  Action, ActionName, AgentAction, AgentInputs, Change, Commit, Hunk, CommitTags, TagStatus, Confirmation, Conflict, Credentials, Diff, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal, Repository, BranchFocus, Requested,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, ImageModeProvider, ReviewPane, useTextMode } from './review';
@@ -27,6 +27,7 @@ import { AgentBar, AgentButtons, AgentMenu, AgentStatus, conflictInputs, editsFi
 import { useAgentRuns } from './agent-runs';
 import { BlastPanel, ReviewTabs } from './blast';
 import { useBlastRadius } from './use-blast';
+import { BranchHeader, branchEmpty, useBranchBase, useBranchReview } from './branch';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
 import { compile, conflictSegments, diffSegments, findMatches } from '../search';
@@ -39,7 +40,7 @@ import './style.css';
 declare global { interface Window { warden: Warden } }
 const api = window.warden;
 const initialSettings: Settings = { recent: [], theme: 'dark' };
-type Mode = 'changes' | 'history';
+type Mode = 'changes' | 'branch' | 'history';
 type OpenMode = 'open' | 'init' | 'clone';
 interface TabSession { tabs: RepositoryTab[]; activePath: string | null }
 
@@ -330,7 +331,18 @@ function App() {
   const { fileSelection, setFileSelection, movedFiles, selectFile, reconcile } = useFileSelection();
   const { history, historyLoading, historyPath, setHistoryPath, historyLimit, setHistoryLimit,
     query, setQuery, searchMode, setSearchMode, commit, commitId, setCommit, parent, setParent,
-    comparison, setComparison, review, restoreHistory } = useHistory(active, mode, setFind, setError);
+    comparison, setComparison, review: historyReview, restoreHistory } = useHistory(active, mode, setFind, setError);
+  // The Branch and History tabs both review committed changes in one continuous diff.
+  const reviewing = mode !== 'changes';
+  const [branchBase, setBranchBase] = useBranchBase(active);
+  // The remote whose main branch each repository is compared with, shared by its worktrees. Unset follows the tracked remote.
+  const [baseRemotes, setBaseRemotes] = useState<Record<string, string | undefined>>({});
+  const chosenRemote = active && baseRemotes[active.repo.common];
+  const baseRemote = active?.remotes.some(item => item.name === chosenRemote) ? chosenRemote : undefined;
+  const [focus, setFocus] = useState<BranchFocus>();
+  const [requestedView, setRequestedView] = useState<NonNullable<Requested['view']> & { repo: string }>();
+  const branchReview = useBranchReview(active, mode === 'branch', branchBase, branchBase ? undefined : baseRemote, focus);
+  const review = mode === 'branch' ? branchReview?.view?.review : historyReview;
   const [findQuery, setFindQuery] = useState('');
   const [findActive, setFindActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
@@ -364,6 +376,7 @@ function App() {
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
     setAmend(false);
+    setFocus(undefined);
     setDiff(undefined);
     setConflict(undefined);
     setSnapshot(undefined);
@@ -484,9 +497,9 @@ function App() {
   }, []);
 
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const allChanges = mode === 'history' ? review?.changes ?? [] : active?.changes ?? [];
+  const allChanges = reviewing ? review?.changes ?? [] : active?.changes ?? [];
   const findOptions = { query: findQuery, caseSensitive: find.caseSensitive, regex: find.regex };
-  const messageBody = !comparison && review?.message && review.message !== commit?.subject
+  const messageBody = mode === 'history' && !comparison && review?.message && review.message !== commit?.subject
     ? review.message.split('\n').slice(1).join('\n').trim() : '';
   const historyHeader = mode === 'history' && Boolean(commit || comparison);
   const headerMatches = useMemo(() => {
@@ -496,15 +509,15 @@ function App() {
     return findMatches(values, findOptions);
   }, [historyHeader, comparison, commit, messageBody, findQuery, find.caseSensitive, find.regex]);
   const descriptionShown = Boolean(messageBody) && (showDescription || (find.open && headerMatches.segments.has('message')));
-  const { source, scan, pending } = useHistoryDiff(repo, mode === 'history' ? review : undefined,
+  const { source, scan, pending } = useHistoryDiff(repo, reviewing ? review : undefined,
     { ...findOptions, query: find.open ? findQuery : '' }, headerMatches);
   const fileFilter = find.open && find.filterFiles && Boolean(findQuery) && !compile(findOptions).error;
-  const searchComparison = mode === 'history' ? review?.comparison : undefined;
+  const searchComparison = reviewing ? review?.comparison : undefined;
   const fileSearchContext = JSON.stringify([repo, mode, searchComparison ?? null]);
   const fileSearchKey = JSON.stringify([fileSearchContext, revision, findQuery, find.caseSensitive, find.regex]);
   const [fileSearch, setFileSearch] = useState<{ context: string; key: string; keys?: Set<string>; error?: string }>();
   useEffect(() => {
-    if (!fileFilter || !repo || !active || mode === 'history') return;
+    if (!fileFilter || !repo || !active || reviewing) return;
     const done = (value: { keys?: Set<string>; error?: string }) =>
       setFileSearch({ context: fileSearchContext, key: fileSearchKey, ...value });
     return startRead(token => api.searchChanges(repo, findOptions, searchComparison, token),
@@ -518,9 +531,9 @@ function App() {
     findMatches([{ id: 'path', text: item.path }, { id: 'old', text: item.oldPath ?? '' }], findOptions, 1).total > 0) : allChanges,
     [allChanges, fileKeys, matchedPaths, findQuery, find.caseSensitive, find.regex]);
   const fileStatus = fileFilter ? { shown: changes.length, total: allChanges.length,
-    searching: mode === 'history' ? pending : fileResult?.key !== fileSearchKey && !fileResult?.error, error: fileResult?.error } : undefined;
+    searching: reviewing ? pending : fileResult?.key !== fileSearchKey && !fileResult?.error, error: fileResult?.error } : undefined;
   const selectedFiles = changes.filter(item => fileSelection.keys.has(fileKey(item)));
-  const currentKey = mode === 'history' ? selected : fileSelection.current;
+  const currentKey = reviewing ? selected : fileSelection.current;
   const change = changes.find(item => fileKey(item) === currentKey) ?? selectedFiles[0] ?? changes[0];
   const selectionKey = change ? fileKey(change) : undefined;
   const changeSignature = JSON.stringify(change);
@@ -534,12 +547,12 @@ function App() {
   const idle = !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
   const fileActionsAvailable = mode === 'changes' && Boolean(active) && idle;
 
-  const { blastOpen, setBlastOpen, blastLevel, setBlastLevel, blastChoices, blastRemote, setBlastRemotes,
+  const { blastOpen, setBlastOpen, blastLevel, setBlastLevel, blastChoices,
     blastHunkButton, openBlast, analyzeBlast, branchRisk, blastState } =
-    useBlastRadius(active, mode, change, review, commit, comparison, latestRepo, { agentRuns, beginRun });
+    useBlastRadius(active, mode, change, review, commit, comparison, latestRepo, branchBase, baseRemote, { agentRuns, beginRun });
 
   useEffect(() => {
-    if (mode === 'history' || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
+    if (reviewing || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
     setDiffError(undefined);
     const failed = (failure: unknown) => setDiffError(message(failure));
     if (change.area === 'conflict') return startRead(token => api.conflict(repo, change, token), setConflict, failed);
@@ -560,11 +573,11 @@ function App() {
   }
   const shownConflict = change?.area === 'conflict' ? conflict : undefined;
   const shownDiff = change && change.area !== 'conflict' && !diffError ? diff : undefined;
-  const segments = useMemo(() => !find.open || mode === 'history' ? [] : shownConflict ? conflictSegments(shownConflict)
+  const segments = useMemo(() => !find.open || reviewing ? [] : shownConflict ? conflictSegments(shownConflict)
     : shownDiff?.kind === 'text' ? diffSegments(shownDiff.hunks) : [], [find.open, mode, shownConflict, shownDiff]);
   const localMatches = useMemo(() => findMatches(find.open ? segments : [], findOptions),
     [find.open, segments, findQuery, find.caseSensitive, find.regex]);
-  const findResult = mode === 'history' ? scan ? { ...headerMatches, total: scan.total, capped: scan.capped } : headerMatches : localMatches;
+  const findResult = reviewing ? scan ? { ...headerMatches, total: scan.total, capped: scan.capped } : headerMatches : localMatches;
   const findCurrent = findResult.total ? Math.min(findActive, findResult.total - 1) : 0;
   useEffect(() => {
     if (find.query === findQuery) return;
@@ -575,6 +588,34 @@ function App() {
     setFindActive(0);
     findJump.current = true;
   }, [find.open, findQuery, find.caseSensitive, find.regex, identity, mode, mode === 'changes' ? selectionKey : null, comparisonKey, commitId]);
+  const focusJump = useRef(false);
+  /** Scrolls to the line the review was opened at, once it is drawn. */
+  function revealLine() {
+    if (!focusJump.current) return;
+    const row = document.querySelector('.review-panel tr[data-target] .line-number');
+    if (!row) return;
+    focusJump.current = false;
+    // The jump put the file at the top. Leave it there when its line already shows, so the sidebar names the right file.
+    const { top, bottom } = row.getBoundingClientRect();
+    const pane = row.closest('.history-diffs')!.getBoundingClientRect();
+    if (top < pane.top || bottom > pane.bottom - 40) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+  useEffect(() => {
+    if (!focus || source?.focus?.path !== focus.path || source.focus.line !== focus.line) return;
+    focusJump.current = focus.line !== undefined;
+    navigation.current?.jump(focus.path);
+  }, [source, focus]);
+  // The snapshot can arrive after the command's reply, so wait until the window shows the requested branch.
+  useEffect(() => {
+    if (!requestedView || active?.repo.id !== requestedView.repo || active.branch !== requestedView.branch) return;
+    setRequestedView(undefined);
+    setBlastOpen(false);
+    setFind(closedFind);
+    setFindQuery('');
+    if (requestedView.base) setBranchBase(requestedView.base);
+    switchMode('branch');
+    setFocus(requestedView.focus && { ...requestedView.focus });
+  }, [requestedView, active]);
   function revealMatch() {
     if (!findJump.current || !find.open || !findResult.total) return;
     const mark = document.querySelector('.review-panel mark.find-current');
@@ -627,6 +668,7 @@ function App() {
   }, [identity, Boolean(active), mode, history, selectionKey, comparisonKey, diff, conflict]);
 
   function switchMode(next: Mode) {
+    setFocus(undefined);
     setSelected(undefined);
     setFileSelection(selection => ({ keys: new Set(), version: selection.version + 1 }));
     setMode(next);
@@ -638,7 +680,7 @@ function App() {
       views.current.set(identity, {
         ...view,
         fileSelection: mode === 'changes' ? { ...fileSelection, current: selectionKey } : fileSelection,
-        selected: mode === 'history' ? selectionKey : selected,
+        selected: reviewing ? selectionKey : selected,
       });
     }
     updateSession(next);
@@ -831,6 +873,7 @@ function App() {
       try {
         const result = await api.takeOpenRequest();
         if (result?.repository) await showRepository(result.repository);
+        if (result?.repository && result.view) setRequestedView({ repo: result.repository.id, ...result.view });
         await api.finishOpenRequest(result?.error);
         if (result?.error) throw new Error(result.error);
       } catch (failure) {
@@ -1128,6 +1171,8 @@ function App() {
           <aside className="sidebar">
             <div className="view-tabs" aria-label="Repository views">
               <button aria-pressed={mode === 'changes'} onClick={() => switchMode('changes')}><Layers3 size={16} /> Changes <span>{counts}</span></button>
+              <button aria-pressed={mode === 'branch'} title="Everything this branch changes, across all of its commits"
+                onClick={() => switchMode('branch')}><GitCompareArrows size={16} /> Branch</button>
               <button aria-pressed={mode === 'history'} onClick={() => switchMode('history')}><History size={16} /> History</button>
             </div>
             {mode === 'changes' ? <>
@@ -1162,7 +1207,11 @@ function App() {
                     ? (staged || committing === 1 ? 'Commit ' : 'Commit all ') + committing + (committing === 1 ? ' file' : ' files') + (agentCommit ? ' with agent message' : '') : 'Commit'}
                 </button>
               </form>
-            </> : <>
+            </> : mode === 'branch' ? <div className="sidebar-scroll">
+              {changes.length ? <FileList key={repo} changes={changes} current={selectionKey} selection={new Set(selectionKey ? [selectionKey] : [])}
+                follow actionsAvailable={false} onSelect={item => { setBlastOpen(false); navigation.current?.jump(item.path); }} onAction={() => {}} />
+                : <p className="sidebar-empty">{allChanges.length ? `No files match “${findQuery}”` : branchReview ? 'No changed files' : 'Loading branch…'}</p>}
+            </div> : <>
               <button className="compare-button" disabled={!active.refs.length} onClick={compare}><GitCompareArrows size={16} /> Compare revisions</button>
               <HistoryList query={query} setQuery={setQuery} searchMode={searchMode} setSearchMode={setSearchMode} commits={history} selected={commitId} path={historyPath} busy={historyLoading} select={item => {
                 setCommit(item); setComparison(undefined); setParent(0); setSelected(undefined);
@@ -1174,9 +1223,11 @@ function App() {
             {/* The Diff tab stays mounted while Blast radius shows, so its scroll position and previews are kept. */}
             <div className="review-view" id="review-diff" role="tabpanel" aria-labelledby="review-tab-diff" hidden={blastOpen}>
             {find.open && <FindBar state={find} update={setFind} result={findResult} active={findCurrent} step={stepFind}
-              searchable={historyHeader || segments.length > 0} pending={find.query !== findQuery}
+              searchable={historyHeader || (reviewing && allChanges.length > 0) || segments.length > 0} pending={find.query !== findQuery}
               progress={pending ? (scan?.done ?? 0) + ' / ' + allChanges.length + ' files scanned' : undefined} skipped={scan?.skipped} input={findInput} files={fileStatus}
               close={() => setFind(state => ({ ...state, open: false }))} />}
+            {mode === 'branch' && <BranchHeader active={active} state={branchReview} base={branchBase} setBase={setBranchBase}
+              showCommits={() => switchMode('history')} blast={() => openBlast('branch')} />}
             {mode === 'history' && (commit || comparison) && <div className="history-header">
               <div><h2>{comparison ? 'Revision comparison' : <Marked id="subject" text={commit?.subject || '(no subject)'} />}</h2>
                 <div className="history-meta"><p>{comparison ? comparison.map(ref => choices([ref])[0].name).join(' → ') : [
@@ -1209,7 +1260,8 @@ function App() {
                 {changes.map(item => <option key={fileKey(item)} value={fileKey(item)}>{item.status} · {item.oldPath ? item.oldPath + ' → ' : ''}{item.path}</option>)}
               </select>}
             </div>}
-            {!change ? <Empty title={allChanges.length ? 'No matching files' : mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
+            {!change && mode === 'branch' && !allChanges.length ? <Empty {...branchEmpty(branchReview)} /> :
+              !change ? <Empty title={allChanges.length ? 'No matching files' : mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
               detail={allChanges.length ? 'No file name or change matches the search. Turn off file filtering to see every file.' : mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
               : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={conflict} operation={active.operation}
                 busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError}
@@ -1219,7 +1271,7 @@ function App() {
                   select={path => setSelected(fileKey({ area: 'history', path }))} navigation={navigation}
                   textMode={textMode} setTextMode={setTextMode} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}
                   hunkActions={historyHunkActions}
-                  viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={revealMatch} /> :
+                  viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={() => { revealLine(); revealMatch(); }} /> :
                 <ReviewPane key={imageKey} imageView={imageView} textMode={textMode} setTextMode={setTextMode} change={change} diff={diff} busy={busy} error={diffError}
                   hunkActions={mode === 'changes' ? (hunk, _index) => <><AgentButtons catalog={agentCatalog} context="hunk" snapshot={active}
                     running={agentRunning} small start={action => startAgent(action, hunkInputs(change, hunk))}
@@ -1229,8 +1281,9 @@ function App() {
             {blastOpen && <div className="review-view" id="review-blast" role="tabpanel" aria-labelledby="review-tab-blast">
               <BlastPanel choices={blastChoices} level={blastLevel} choose={setBlastLevel}
                 state={blastState} running={agentRunning} agentFound={agentFound}
-                analyze={analyzeBlast} remotes={active.remotes.map(item => item.name)} remote={blastRemote}
-                compareWith={remote => setBlastRemotes(chosen => ({ ...chosen, [active.repo.common]: remote }))} /></div>}
+                analyze={analyzeBlast} remotes={active.remotes.map(item => item.name)} remote={baseRemote}
+                base={branchBase?.replace(/^refs\/(?:heads|remotes)\//, '')}
+                compareWith={remote => { setBranchBase(undefined); setBaseRemotes(chosen => ({ ...chosen, [active.repo.common]: remote })); }} /></div>}
             <ReviewTabs blast={blastOpen} show={setBlastOpen} risk={repo ? branchRisk[repo] : undefined} />
           </HighlightProvider></section>
         </main>

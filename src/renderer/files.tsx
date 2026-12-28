@@ -61,12 +61,17 @@ function FileMenu({ position, area, discardLabel, onClose, onAction }: {
   </div>, document.body);
 }
 
-export function FileList({ changes, current, selection, actionsAvailable, onSelect, onAction }: {
-  changes: Change[]; current?: string; selection: Set<string>; actionsAvailable: boolean;
+export function FileList({ changes, current, selection, actionsAvailable, onSelect, onAction, follow }: {
+  /** Keep the current file in view as it changes. */
+  follow?: boolean; changes: Change[]; current?: string; selection: Set<string>; actionsAvailable: boolean;
   onSelect: (change: Change, group: Change[], toggle?: boolean, extend?: boolean) => void;
   onAction: (action: FileAction) => void;
 }) {
   const [menu, setMenu] = useState<FileMenuPosition>();
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (follow) root.current!.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [follow, current]);
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const menuChange = menu && changes.find(item => fileKey(item) === menu.key);
   const unstaged = changes.filter(item => item.area === 'unstaged');
@@ -85,17 +90,17 @@ export function FileList({ changes, current, selection, actionsAvailable, onSele
     if (!selection.has(key)) onSelect(change, group);
     setMenu({ key, trigger, x, y });
   }
-  return <div className="file-list">
+  return <div className="file-list" ref={root}>
     {(Object.keys(areaNames) as Change['area'][]).map(area => {
       const files = changes.filter(change => change.area === area);
       const group = isWorktreeFile(area) ? worktreeFiles : files;
       return files.length ? <section key={area}>
         <h3>{areaNames[area]} <span>{files.length}</span></h3>
-        <Windowed rows={files}>{change => {
+        <Windowed rows={files} active={follow ? files.findIndex(item => fileKey(item) === current) : -1}>{change => {
           const key = fileKey(change);
           const directory = change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
           return <button key={key} className="file-row" aria-current={key === current ? 'true' : undefined}
-            aria-pressed={selection.has(key)} aria-haspopup={change.area !== 'conflict' ? 'menu' : undefined}
+            aria-pressed={selection.has(key)} aria-haspopup={change.area !== 'conflict' && change.area !== 'history' ? 'menu' : undefined}
             title={(change.oldPath ? change.oldPath + ' → ' : '') + change.path}
             onClick={event => onSelect(change, group, event.ctrlKey || event.metaKey, event.shiftKey)}
             onContextMenu={event => {
@@ -111,7 +116,7 @@ export function FileList({ changes, current, selection, actionsAvailable, onSele
             <FileIcon path={change.path} /><span className="file-name"><strong>{filename(change.path)}</strong>
               {directory && <small>{directory}</small>}</span>
             <span className={'file-status status-' + (change.area === 'conflict' ? 'conflict' : change.status[0])}
-              aria-label={{ A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', '?': 'Untracked' }[change.status[0]] ?? change.status}>
+              aria-label={{ A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', '?': 'Untracked', '=': 'Unchanged' }[change.status[0]] ?? change.status}>
               {change.area === 'conflict' ? '!' : change.status[0]}</span>
           </button>;
         }}</Windowed>

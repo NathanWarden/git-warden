@@ -23,7 +23,20 @@ export interface Commit {
   lane: number; from: string[]; to: string[];
 }
 export interface Comparison { base?: string; target: string }
-export interface Review { comparison: Comparison; changes: Change[]; message?: string }
+export interface Review {
+  comparison: Comparison; changes: Change[]; message?: string;
+  /** A place to scroll to, in the new version of the file. */
+  focus?: BranchFocus;
+}
+/** What a branch is compared with: a branch ref, or else the main branch of a remote. Neither picks one automatically. */
+export interface BranchBase { base?: string; remote?: string }
+export interface BranchFocus { path: string; line?: number }
+/** Every change on the checked out branch since it split from its base. */
+export interface BranchReview {
+  branch: string; base: { name: string; ref: string }; commits: number; review: Review;
+  /** True when the branch is itself the main branch that Git Warden would compare with. */
+  onMain: boolean;
+}
 export interface Hunk { header: string; lines: string[] }
 export interface FindOptions { query: string; caseSensitive: boolean; regex: boolean }
 export interface FileMatch { area: Area; path: string }
@@ -225,6 +238,8 @@ export interface BlastTarget {
   hunk?: string;
   /** For a branch: the remote whose main branch it is compared with, instead of the tracked one. */
   remote?: string;
+  /** For a branch: the full ref of the branch it is compared with, instead of a main branch. */
+  base?: string;
 }
 /** A file the agent says depends on the change. */
 export interface BlastDependent { path: string; reason: string; lines: number }
@@ -254,7 +269,11 @@ export function riskBand(score: number): number {
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string; agent?: string }
 export interface Workspace { paths: string[]; activePath: string | null; worktrees?: Record<string, string> }
 /** The outcome of a `git-warden` command: the repository to show, a problem to report, or both. */
-export interface Requested { repository?: Repository; error?: string }
+export interface Requested {
+  repository?: Repository; error?: string;
+  /** The branch review to show, once the repository is on `branch`. */
+  view?: { branch: string; base?: string; focus?: BranchFocus };
+}
 export interface Progress { repo?: string; message: string }
 export interface Credentials { id: string; prompt: string; secret: boolean }
 export interface Confirmation { id: string; title: string; detail: string; button: string; enterConfirms: boolean }
@@ -284,7 +303,8 @@ export interface Warden {
   commitTags(repo: string, commit: string): Promise<CommitTags>;
   tagStatus(repo: string, remote: string, tags: CommitTags['tags']): Promise<Record<string, TagStatus>>;
   cancelRead(token: string): Promise<void>;
-  diff(repo: string, change: Change, comparison?: Comparison, token?: string): Promise<Diff>;
+  diff(repo: string, change: Change, comparison?: Comparison, token?: string, line?: number): Promise<Diff>;
+  branchReview(repo: string, options: BranchBase & { focus?: BranchFocus }, token?: string): Promise<BranchReview>;
   history(repo: string, path?: string, limit?: number, search?: HistorySearch, token?: string): Promise<Commit[]>;
   review(repo: string, target: string, base?: string, parent?: number, token?: string): Promise<Review>;
   searchChanges(repo: string, options: FindOptions, comparison?: Comparison, token?: string): Promise<FileMatch[]>;
@@ -307,8 +327,9 @@ export interface Warden {
   cancelAgentAction(repo: string): Promise<void>;
   undoAgentAction(repo: string): Promise<boolean>;
   onAgentEvent(callback: (event: AgentEvent) => void): () => void;
+  /** Returns the cached risk of the checked out branch, if there is one. */
+  branchRisk(repo: string, base: BranchBase, token?: string): Promise<number | undefined>;
   /** Measures a change with Git and returns the cached agent estimate for it, if there is one. */
-  branchRisk(repo: string, remote?: string, token?: string): Promise<number | undefined>;
   blastRadius(repo: string, target: BlastTarget, token?: string): Promise<BlastView>;
   /** Asks the agent for a new estimate and caches it. */
   analyzeBlastRadius(repo: string, target: BlastTarget): Promise<BlastRun>;

@@ -1031,7 +1031,7 @@ async function main() {
   const blastNote = text => watch(`document.querySelector('.blast-panel .blast-note')?.textContent.includes(${JSON.stringify(text)})`, text);
   await run("document.querySelector('#review-tab-blast').click()");
   await blastNote('main is the main branch');
-  await setControl('.blast-compare select', 'secondary');
+  await setControl('.blast-compare select', 'remote:secondary');
   await blastNote('main has no commits that aren’t on secondary/main');
   await setControl('.blast-compare select', '');
   await blastNote('main is the main branch');
@@ -1238,7 +1238,7 @@ async function main() {
 
   // Requests from the git-warden command arrive from a second instance and answer on a socket.
   let requests = 0;
-  const openFromCommand = (path, branch) => new Promise((accept, reject) => {
+  const openFromCommand = (path, branch, review = {}) => new Promise((accept, reject) => {
     const name = 'warden-open-' + process.pid + '-' + requests++;
     const reply = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : join(require('node:os').tmpdir(), name);
     const server = createSocketServer(socket => {
@@ -1247,7 +1247,7 @@ async function main() {
       socket.on('end', () => { server.close(); accept(JSON.parse(packet)); });
     });
     server.once('error', reject);
-    server.listen(reply, () => app.emit('second-instance', {}, [], root, { request: { path, branch, reply } }));
+    server.listen(reply, () => app.emit('second-instance', {}, [], root, { request: { path, branch, ...review, reply } }));
   });
   const currentBranch = "document.querySelector('.branch-menu .menu-label')?.textContent";
   assert.deepEqual(await openFromCommand(activeFolder), { path: activeFolder });
@@ -1273,6 +1273,79 @@ async function main() {
   await waitTree(linkedFolder, 'Linked draft');
   assert.equal(inActive('branch', '--show-current').toString().trim(), 'main');
   inActive('branch', '-D', 'from-command');
+
+  // The Branch tab combines every commit, and the command can open it at a line.
+  const lines = edits => Array.from({ length: 700 }, (_, index) => (edits[index + 1] ?? 'line ' + (index + 1)) + '\n').join('');
+  const saveLines = (message, edits, other) => {
+    writeFileSync(join(activeFolder, 'long.txt'), lines(edits));
+    if (other) writeFileSync(join(activeFolder, 'other.txt'), lines({}));
+    inActive('add', 'long.txt', 'other.txt');
+    inActive('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', message);
+  };
+  saveLines('Add long files', {}, true);
+  inActive('switch', '-c', 'review');
+  saveLines('First edit', { 20: 'edited first' });
+  saveLines('Second edit', { 20: 'edited first', 600: 'edited second' });
+  inActive('switch', 'main');
+  const lineShown = (path, line, text) => watch(`(() => {
+    const rows = [...document.querySelectorAll('.history-file[data-path="${path}"] tr[data-target]')];
+    const box = rows[0]?.getBoundingClientRect(), pane = document.querySelector('.history-diffs')?.getBoundingClientRect();
+    return rows.length && rows.at(-1).querySelector('.line-number:nth-last-child(3)').textContent === '${line}'
+      && rows.at(-1).textContent.includes(${JSON.stringify(text)}) && box.top >= pane.top && box.bottom <= pane.bottom
+      && document.querySelector('.view-tabs [aria-pressed=true]').textContent.includes('Branch');
+  })()`, path + ':' + line);
+  const at = (file, line, base) => openFromCommand(activeFolder, 'review', { file, line, base });
+  assert.deepEqual(await at('long.txt', 20), { path: activeFolder });
+  await lineShown('long.txt', 20, 'edited first');
+  assert.equal(await run("document.querySelector('.branch-header .description-toggle').textContent"), '2 commits');
+  assert.deepEqual(await run("[...document.querySelectorAll('.sidebar .file-row strong')].map(item => item.textContent)"), ['long.txt']);
+  assert.match(await run("document.querySelector('.sidebar .file-row[aria-current=true]').textContent"), /long\.txt/);
+  const fullSize = window.getContentSize();
+  window.setContentSize(850, 570);
+  await watch('innerWidth === 850', 'smallest window');
+  assert.ok(await run("[...document.querySelectorAll('.view-tabs, .view-tabs button')].every(item => item.scrollWidth <= item.clientWidth)"), 'the view tabs fit the smallest window');
+  if (process.env.WARDEN_NARROW) writeFileSync(process.env.WARDEN_NARROW, (await window.webContents.capturePage()).toPNG());
+  window.setContentSize(...fullSize);
+  assert.match(await run("document.querySelector('.history-diffs').textContent"), /edited first.*edited second/);
+  for (const mode of ['unified', 'wipe', 'split']) {
+    await textMode(mode);
+    await at('long.txt', 600);
+    await lineShown('long.txt', 600, 'edited second');
+    await at(join(activeFolder, 'long.txt'), 300);
+    await lineShown('long.txt', 300, 'line 300');
+  }
+  await at('other.txt', 650);
+  await lineShown('other.txt', 650, 'line 650');
+  assert.match(await run("document.querySelector('.sidebar .file-list').textContent"), /other\.txt=/);
+  assert.match((await at('long.txt', 701)).error, /700 lines/);
+  await watch("document.querySelector('.error-bar')?.textContent.includes('700 lines')", 'line error in the window');
+  await run("document.querySelector('[aria-label=\"Dismiss error\"]').click()");
+  assert.match((await at('nowhere.txt', 1)).error, /not on this branch/);
+  assert.match((await at('long.txt', 1, 'nowhere')).error, /branch named nowhere/);
+  await at(undefined, undefined, 'feature/test');
+  await watch("document.querySelector('.branch-base select')?.value === 'refs/heads/feature/test' && document.querySelector('.branch-header .description-toggle')?.textContent === '4 commits' && document.querySelectorAll('.sidebar .file-row').length === 3", 'chosen base');
+  await watch("!document.querySelector('tr[data-target]')", 'line mark cleared');
+  await run("document.querySelector('.branch-header .file-actions button').click()");
+  await watch("document.querySelector('.blast-scope')?.textContent === 'Review compared with feature/test (4 commits)'", 'Blast radius uses the same base');
+  await run("[...document.querySelectorAll('.sidebar .file-row')].find(row => row.textContent.includes('other.txt')).click()");
+  await watch("document.querySelector('.sidebar .file-row[aria-current=true]')?.textContent.includes('other.txt') && !document.querySelector('#review-blast')", 'file chosen in the Branch tab');
+  await run(`(() => {
+    const base = document.querySelector('.branch-base select');
+    base.value = '';
+    base.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await watch("document.querySelector('.branch-header .description-toggle')?.textContent === '2 commits'", 'automatic base');
+  await run("document.querySelector('.branch-header .description-toggle').click()");
+  await watch("document.querySelectorAll('.commit-row').length >= 3", 'commits in History');
+  await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('Branch')).click()");
+  await openFromCommand(activeFolder, 'main');
+  await watch("document.querySelector('.review-panel .empty')?.textContent.includes('main is the main branch')", 'main has no branch changes');
+  inActive('branch', '-D', 'review');
+  await run("document.querySelector('.view-tabs button').click()");
+  await run("[...document.querySelectorAll('.file-row')].find(row => row.textContent.includes('edit.txt')).click()");
+  await openFromCommand(linkedFolder);
+  await waitTree(linkedFolder, 'Linked draft');
+  console.log('Branch review checks passed.');
   assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
   console.log('Command requests passed.');
   inActive('config', 'user.name', 'Test');

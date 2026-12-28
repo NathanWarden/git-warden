@@ -43,7 +43,7 @@ function main() {
       try {
         const result = JSON.parse(packet) as OpenReply;
         if ('error' in result) finish(1, result.error);
-        else finish(0, 'Opened ' + (command!.branch ? command!.branch + ' in ' : '') + result.path);
+        else finish(0, 'Opened ' + [command!.file && command!.file + (command!.line ? ':' + command!.line : ''), command!.branch, result.path].filter(Boolean).join(' in '));
       } catch { finish(1, 'Git Warden sent an unreadable reply.'); }
     });
   });

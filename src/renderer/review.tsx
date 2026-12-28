@@ -6,7 +6,7 @@ import type { Action, AudioVersion, Change, Conflict, Diff, Hunk, Operation, Ver
 import type { ImageInfo, PixelDiffMode, PreviewReply, PreviewRequest } from './image-worker';
 import { checkSize, previewRegion } from './image-geometry';
 import { iconChoices } from './icons';
-import { Marked, useActiveHunk, useActiveRow } from './find';
+import { Marked, useActiveHunk, useActiveRow, useTargetRow } from './find';
 import { Windowed, WindowedHunks } from './windowed';
 import { conflictId, headerId, hunkRows, rowId, textSize } from '../search';
 import type { TextRow, TextSize } from '../search';
@@ -103,6 +103,7 @@ function WipeCode({ index, rows, size, wipe, setWipe, scroll }: {
   scroll: ReturnType<typeof wipeScroll>;
 }) {
   const active = useActiveRow(index);
+  const target = useTargetRow(index);
   const current = active >= 0 ? rows.findIndex(pair => pair.some(row => row?.index === active)) : -1;
   const pane = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
@@ -157,7 +158,7 @@ function WipeCode({ index, rows, size, wipe, setWipe, scroll }: {
           className={'wipe-layer wipe-' + layer} style={{ clipPath: side ? `inset(0 0 0 ${split})` : `inset(0 calc(100% - ${split}) 0 0)` }}>
           <CodeSize size={size} /><Windowed table rows={rows} active={current}>{(pair, row) => {
             const item = pair[side];
-            return <tr className={item?.side ?? 'gap'} key={row}>
+            return <tr className={item?.side ?? 'gap'} key={row} data-target={pair[1]?.index === target || undefined}>
               <td className="line-number">{side ? item?.after : item?.before}</td>
               <td className="marker">{marker(item)}</td>
               <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
@@ -183,6 +184,7 @@ function WipeCode({ index, rows, size, wipe, setWipe, scroll }: {
 function SplitCode({ index, rows }: { index: number; rows: Pair[] }) {
   const sizes = useMemo(() => [0, 1].map(side => textSize(rows.flatMap(pair => pair[side] ?? []))), [rows]);
   const active = useActiveRow(index);
+  const target = useTargetRow(index);
   const current = active >= 0 ? rows.findIndex(pair => pair.some(row => row?.index === active)) : -1;
   const panes = useRef<(HTMLDivElement | null)[]>([]);
   // Keep both versions at the same horizontal position so aligned rows stay comparable.
@@ -196,7 +198,7 @@ function SplitCode({ index, rows }: { index: number; rows: Pair[] }) {
     <div className="split-pane" key={title} ref={node => { panes.current[side] = node; }} onScroll={sync}>
       <table aria-label={title + ' text'} className="split-code"><CodeSize size={sizes[side]} /><Windowed table rows={rows} active={current}>{(pair, row) => {
         const item = pair[side];
-        return <tr className={item?.side ?? 'gap'} key={row}>
+        return <tr className={item?.side ?? 'gap'} key={row} data-target={pair[1]?.index === target || undefined}>
           <td className="line-number">{side ? item?.after : item?.before}</td>
           <td className="marker">{marker(item)}</td>
           <td><code>{item ? <Marked id={rowId(index, item.index)} text={item.text} /> : ' '}</code></td>
@@ -207,9 +209,10 @@ function SplitCode({ index, rows }: { index: number; rows: Pair[] }) {
 
 function UnifiedCode({ index, values }: { index: number; values: TextRow[] }) {
   const size = useMemo(() => textSize(values), [values]);
+  const target = useTargetRow(index);
   return <table aria-label="Unified diff" className="unified-code"><CodeSize size={size} numbers={2} />
     <Windowed table rows={values} active={useActiveRow(index)}>{row =>
-      <tr className={row.side} key={row.index}>
+      <tr className={row.side} key={row.index} data-target={row.index === target || undefined}>
         <td className="line-number">{row.before}</td><td className="line-number">{row.after}</td>
         <td className="marker">{marker(row)}</td><td><code><Marked id={rowId(index, row.index)} text={row.text} /></code></td>
       </tr>}
