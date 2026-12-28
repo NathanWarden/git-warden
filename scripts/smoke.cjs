@@ -1273,6 +1273,14 @@ async function main() {
   await waitTree(linkedFolder, 'Linked draft');
   assert.equal(inActive('branch', '--show-current').toString().trim(), 'main');
   inActive('branch', '-D', 'from-command');
+  const nested = join(activeFolder, 'nested');
+  inActive('worktree', 'add', nested, '-b', 'nested');
+  assert.deepEqual(await openFromCommand(activeFolder, 'nested'), { path: nested }, 'a worktree inside a trusted repository opens without asking');
+  await waitTree(nested, '');
+  assert.deepEqual(await openFromCommand(linkedFolder), { path: linkedFolder });
+  await waitTree(linkedFolder, 'Linked draft');
+  inActive('worktree', 'remove', nested);
+  inActive('branch', '-D', 'nested');
 
   // The Branch tab combines every commit, and the command can open it at a line.
   const lines = edits => Array.from({ length: 700 }, (_, index) => (edits[index + 1] ?? 'line ' + (index + 1)) + '\n').join('');

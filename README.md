@@ -114,7 +114,7 @@ If a worktree has the branch checked out, Git Warden opens that worktree. Otherw
 
 ![The winter branch opened in its own worktree, showing an edit to the trail guide](docs/screenshots/generated/open-command.png)
 
-The command starts Git Warden if needed and waits until the branch is shown. It exits with 0 and prints the folder it opened, or exits with 1 and prints the reason it couldn’t. Git Warden still asks you to trust a new repository or worktree. If you have a dialog open, the request waits until you close it. The command stops waiting after 100 seconds and exits with 2, but Git Warden still finishes the request. Run `git-warden --help` for the options, exit codes and examples.
+The command starts Git Warden if needed and waits until the branch is shown. It exits with 0 and prints the folder it opened, or exits with 1 and prints the reason it couldn’t. Git Warden still asks you to trust a new repository or worktree, unless it’s inside the folder of a repository you’ve already trusted. If you have a dialog open, the request waits until you close it. The command stops waiting after 100 seconds and exits with 2, but Git Warden still finishes the request. Run `git-warden --help` for the options, exit codes and examples.
 
 ### Go to a line from a code review
 
@@ -267,7 +267,7 @@ npm ci
 npm start
 ```
 
-Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to choose a dark, light or system theme, select a Git executable or pick the coding agent for **Agent** actions. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app.
+Open an existing repository, clone into an empty folder, or initialize a new repository from the welcome screen. Use **Settings** to choose a dark, light or system theme, select a Git executable or pick the coding agent for **Agent** actions. Git Warden asks you to trust each repository before running commands that can invoke configured helpers, filters, or hooks. It remembers your approval when you reopen that repository, even after restarting the app. Your approval also covers any repositories, submodules and worktrees inside that repository’s folder.
 
 ![Git Warden welcome screen with options to open, clone or initialize a repository](docs/screenshots/generated/welcome.png)
 

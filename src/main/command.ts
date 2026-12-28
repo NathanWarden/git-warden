@@ -40,8 +40,9 @@ Opens a repository or worktree in Git Warden and waits until it is shown.
   -h, --help           Show this help.
 
 Git Warden starts if it isn't running. It may ask you to trust a new repository
-or worktree, and it waits for open dialogs to close. The command stops waiting
-after ${waitSeconds} seconds, but Git Warden still finishes the request.
+or worktree, unless it is inside the folder of a repository you have trusted.
+It also waits for open dialogs to close. The command stops waiting after
+${waitSeconds} seconds, but Git Warden still finishes the request.
 
 Exit codes:
   0  Opened. Prints the folder, or the link with --link.

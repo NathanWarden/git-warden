@@ -13,6 +13,7 @@ await Promise.all([
       agent: 'src/main/agent.ts',
       branch: 'src/main/branch.ts',
       blast: 'src/main/blast.ts',
+      trust: 'src/main/trust.ts',
       search: 'src/search.ts',
       refresh: 'src/renderer/refresh.ts',
       'image-geometry': 'src/renderer/image-geometry.ts',

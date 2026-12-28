@@ -1,15 +1,16 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { createServer } from 'node:net';
-import { chmod, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import { agentInputs } from '../shared';
 import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
 import { findBase, reviewBranch } from './branch';
+import { findTrustedRepository, isTrusted, repositoryIdentity } from './trust';
 import { readLink, readRequest, scheme, sendReply } from './command';
 import type { OpenReply, OpenRequest } from './command';
 import { blastCacheLimit, blastResult, branchKey, forgetCodebase, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
@@ -196,33 +197,6 @@ async function installAskpass() {
   }
 }
 
-async function gitMarker(path: string) {
-  return lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-}
-
-async function repositoryIdentity(folder: string) {
-  const marker = await gitMarker(join(folder, '.git'));
-  if (!marker) return;
-  const { dev, ino, birthtimeNs, ctimeNs } = marker;
-  return [dev, ino, birthtimeNs, marker.isDirectory() ? 0n : ctimeNs].join(':');
-}
-
-async function findTrustedRepository(folder: string) {
-  // Check the nearest Git marker before running Git, including when a subfolder was selected.
-  for (let current = folder; ; current = dirname(current)) {
-    const identity = await repositoryIdentity(current);
-    if (identity) {
-      if (settings.trustedRepositories[current] === identity) return { path: current, identity };
-      return;
-    }
-    if (current === dirname(current)) return;
-    if (await gitMarker(join(current, 'HEAD')) &&
-      (await gitMarker(join(current, 'objects')) || await gitMarker(join(current, 'commondir')))) return;
-  }
-}
-
 async function openRepository(path: string, mode: 'open' | 'init' | 'clone', source?: string, restoring?: BrowserWindow, linked?: Worktree) {
   if (typeof path !== 'string' || !isAbsolute(path) || !['open', 'init', 'clone'].includes(mode)) {
     throw new Error('Choose a folder for the repository.');
@@ -240,11 +214,11 @@ async function openRepository(path: string, mode: 'open' | 'init' | 'clone', sou
   if (mode === 'open' && existing && !restoring && !linked) return existing.tree.repo;
   const url = source?.trim();
   if (mode === 'clone' && (!url || /^\s*-/.test(url) || /[\r\n\0]/.test(url))) throw new Error('Enter a valid Git remote URL or local path.');
-  const trusted = mode === 'open' ? await findTrustedRepository(folder) : undefined;
+  const trusted = mode === 'open' ? await findTrustedRepository(settings.trustedRepositories, folder) : undefined;
   if (restoring && trusted?.path !== path) throw new Error('This repository needs your approval. Retry to open it.');
   if (!trusted) {
     const detail = folder + (mode === 'clone' ? '\nSource: ' + redact(url!) : '') +
-      '\n\nGit can invoke configured credential helpers, hooks, and filters. Git Warden will remember your approval for this repository.';
+      '\n\nGit can invoke configured credential helpers, hooks, and filters. Git Warden will remember your approval for this repository and any repositories or worktrees inside its folder.';
     if (!(await confirm(mode === 'clone' ? 'Clone this repository?' : 'Trust this repository?', detail,
       mode === 'clone' ? 'Clone and trust' : 'Trust and open', mode !== 'clone'))) return;
   }
@@ -405,7 +379,7 @@ async function listWorktrees(tree: Worktree): Promise<WorktreeEntry[]> {
       const path = await realpath(entry.path);
       const identity = await repositoryIdentity(path);
       if (!identity || path !== entry.path) return { ...entry, state: 'missing' as const };
-      return settings.trustedRepositories[path] === identity ? entry : { ...entry, state: 'untrusted' as const };
+      return await isTrusted(settings.trustedRepositories, path, identity) ? entry : { ...entry, state: 'untrusted' as const };
     } catch { return { ...entry, state: 'missing' as const }; }
   }));
 }
@@ -423,7 +397,7 @@ async function withRepositoryLock<T>(tree: Worktree, operation: () => Promise<T>
 
 async function trustedIdentity(path: string) {
   if (!isAbsolute(path) || await realpath(path) !== path) throw new Error('The worktree folder changed.');
-  const trusted = await findTrustedRepository(path);
+  const trusted = await findTrustedRepository(settings.trustedRepositories, path);
   if (trusted?.path !== path) throw new Error('Open and trust this worktree before removing it.');
   return trusted.identity;
 }
@@ -652,7 +626,7 @@ function installRoutes() {
   });
   route('changeCount', async (id: string, path: string) => {
     const source = lookup(id);
-    if (await realpath(path) !== path || (await findTrustedRepository(path))?.path !== path) {
+    if (await realpath(path) !== path || (await findTrustedRepository(settings.trustedRepositories, path))?.path !== path) {
       throw new Error('Trust this worktree first.');
     }
     const target = await git().open(path);
