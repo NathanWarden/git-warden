@@ -9,10 +9,15 @@ import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import { agentInputs } from '../shared';
 import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
+import { readRequest, sendReply } from './command';
+import type { OpenReply, OpenRequest } from './command';
 import { blastCacheLimit, blastResult, branchKey, forgetCodebase, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
-import type { Action, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal } from '../shared';
+import type { Action, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal, Requested } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
+// Packaged copies share one window. Development builds can run beside the installed app.
+const startRequest = readRequest(process.argv);
+const primary = !squirrel && (!app.isPackaged || app.requestSingleInstanceLock({ request: startRequest }));
 const origin = 'warden://app';
 const page = origin + '/index.html';
 const repos = new Map<string, { tree: Worktree; stop(): void; acknowledge(): void }>();
@@ -285,6 +290,57 @@ async function restoreRepository(path: string, owner: BrowserWindow) {
   return root;
 }
 
+/** Requests from the `git-warden` command that the window has not taken yet, and the one it is showing. */
+const openRequests: OpenRequest[] = startRequest ? [startRequest] : [];
+let showing: { request: OpenRequest; path?: string } | undefined;
+
+function finishOpenRequest(error?: string) {
+  if (!showing) return;
+  const { request, path } = showing;
+  showing = undefined;
+  const reply: OpenReply = error || !path ? { error: error || 'Git Warden could not open this folder.' } : { path };
+  sendReply(request, reply);
+}
+
+async function openRequested({ path, branch }: OpenRequest): Promise<Requested> {
+  const known = new Set(repos.keys());
+  const root = await openRepository(path, 'open');
+  if (!root || !branch) return { repository: root };
+  const tree = lookup(root.id);
+  try {
+    const entry = (await listWorktrees(tree)).find(item => !item.detached && item.branch === branch);
+    if (entry?.state === 'missing') throw new Error(`The worktree folder for ${branch} is unavailable: ${entry.path}`);
+    if (entry && entry.path !== root.path) {
+      const repository = await openRepository(entry.path, 'open', undefined, undefined, tree);
+      if (!known.has(root.id)) closeRepository(root.id);
+      return { repository };
+    }
+    if (!entry) {
+      if (agentRuns.get(root.id)?.done === false) throw new Error('An agent action is running in this repository. Wait for it to finish, then switch branches.');
+      await withRepositoryLock(tree, () => tree.action({ name: 'switch', value: branch }));
+    }
+    return { repository: root };
+  } catch (error) {
+    // Show the folder with the reason its branch could not be opened.
+    return { repository: root, error: (error as Error).message };
+  }
+}
+
+async function takeOpenRequest(): Promise<Requested | undefined> {
+  const request = openRequests.shift();
+  if (!request) return;
+  finishOpenRequest('Git Warden moved on to another request.');
+  const current = showing = { request, path: undefined as string | undefined };
+  try {
+    const result = await openRequested(request);
+    current.path = result.repository?.path;
+    if (!result.repository) finishOpenRequest('The repository was not approved in Git Warden.');
+    return result;
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+}
+
 const reads = new Map<string, { id: string; controller: AbortController }>();
 
 async function readRepository<T>(id: string, token: string | undefined, read: (tree: Worktree) => Promise<T>) {
@@ -520,6 +576,9 @@ function installRoutes() {
     return result.canceled ? undefined : result.filePaths[0];
   });
   route('open', (path: string, mode: 'open' | 'init' | 'clone', source?: string) => openRepository(path, mode, source));
+  route('hasOpenRequest', () => openRequests.length > 0);
+  route('takeOpenRequest', takeOpenRequest);
+  route('finishOpenRequest', finishOpenRequest);
   route('close', closeRepository);
   route('worktrees', (id: string) => listWorktrees(lookup(id)));
   route('createWorktree', (id: string, input: NewWorktree) => {
@@ -732,7 +791,22 @@ function createWindow() {
   void window.loadURL(page);
 }
 
-if (squirrel) app.quit();
+let started = false;
+app.on('second-instance', (_event, _argv, _folder, data) => {
+  const request = (data as { request?: OpenRequest } | null)?.request;
+  if (request) openRequests.push(request);
+  if (!started) return;
+  if (!window) createWindow();
+  else {
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    if (request) send('openRequest');
+  }
+  app.focus({ steal: true });
+});
+
+if (!primary) app.quit();
 else void app.whenReady().then(async () => {
   if (!app.isPackaged) app.dock?.setIcon(join(__dirname, 'icon.png'));
   try {
@@ -774,6 +848,7 @@ else void app.whenReady().then(async () => {
   settings.gitVersion = version?.toString().trim();
   installRoutes();
   createWindow();
+  started = true;
   app.on('activate', () => { if (!window) createWindow(); });
 });
 app.on('before-quit', () => {

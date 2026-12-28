@@ -4,7 +4,8 @@ module.exports = {
     icon: 'assets/icon',
     executableName: 'git-warden',
     appCopyright: 'Copyright © 2026 Nathan Warden',
-    ignore: [/^\/(assets|src|tests|scripts|docs|\.github)(\/|$)/],
+    extraResource: ['bin/git-warden', 'bin/git-warden.cmd'],
+    ignore: [/^\/(assets|bin|src|tests|scripts|docs|\.github|\.claude)(\/|$)/],
   },
   makers: [
     { name: '@electron-forge/maker-squirrel', config: { name: 'git_warden', setupIcon: 'assets/icon.ico' } },

@@ -13,7 +13,7 @@ import {
   History, Layers3, Plus, Radar, RefreshCw, Settings2, Sparkles, Tag, TriangleAlert, X,
 } from 'lucide-react';
 import type {
-  Action, ActionName, AgentAction, AgentInputs, Change, Commit, Hunk, CommitTags, TagStatus, Confirmation, Conflict, Credentials, Diff, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal,
+  Action, ActionName, AgentAction, AgentInputs, Change, Commit, Hunk, CommitTags, TagStatus, Confirmation, Conflict, Credentials, Diff, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal, Repository,
 } from '../shared';
 import type { ImageView } from './review';
 import { ConflictPane, Empty, ImageModeProvider, ReviewPane, useTextMode } from './review';
@@ -308,6 +308,7 @@ function App() {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
+  const [openRequested, setOpenRequested] = useState(false);
   const [error, setError] = useState('');
   const [form, setForm] = useState<Form>();
   const [creating, setCreating] = useState<WorktreeEntry[]>();
@@ -421,7 +422,9 @@ function App() {
     const stopProgress = api.onProgress(event => setProgress(event.message));
     const stopCredential = api.onCredential(prompt => setPrompts(items => [...items, prompt]));
     const stopConfirmation = api.onConfirmation(prompt => setConfirmations(items => [...items, prompt]));
-    return () => { stopRefresh(); stopProgress(); stopCredential(); stopConfirmation(); };
+    const stopOpen = api.onOpenRequest(() => setOpenRequested(true));
+    void api.hasOpenRequest().then(waiting => { if (waiting) setOpenRequested(true); });
+    return () => { stopRefresh(); stopProgress(); stopCredential(); stopConfirmation(); stopOpen(); };
   }, [refresh]);
 
   const updateSession = useCallback((next: TabSession) => {
@@ -528,8 +531,8 @@ function App() {
     if (comparisonKey) reading.current.set(readingKey, saved);
     return saved;
   }, [readingKey]);
-  const fileActionsAvailable = mode === 'changes' && Boolean(active) &&
-    !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
+  const idle = !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
+  const fileActionsAvailable = mode === 'changes' && Boolean(active) && idle;
 
   const { blastOpen, setBlastOpen, blastLevel, setBlastLevel, blastChoices, blastRemote, setBlastRemotes,
     blastHunkButton, openBlast, analyzeBlast, branchRisk, blastState } =
@@ -789,32 +792,53 @@ function App() {
       const directory = path ?? await api.directory();
       if (!directory) return;
       const opened = await api.open(directory, kind, source);
-      if (!opened) return;
-      const latest = sessionRef.current;
-      const existing = latest.tabs.find(tab => tab.repository?.common === opened.common)
-        ?? latest.tabs.find(tab => tab.path === opened.path);
-      if (existing?.repository) {
-        const tabs = latest.tabs.filter(tab => tab === existing || tab.path !== retryPath)
-          .map(tab => tab === existing ? { ...tab, repository: opened } : tab);
-        saveSession({ tabs, activePath: existing.path });
-        if (existing.repository.id !== opened.id) await api.close(existing.repository.id);
-        return;
-      }
-      const placeholder = retryPath && latest.tabs.find(tab => tab.path === retryPath);
-      if (retryPath && !placeholder) {
-        if (!existing) await api.close(opened.id);
-        return;
-      }
-      const ready = { name: opened.name, path: opened.path, repository: opened };
-      const replace = existing ?? placeholder;
-      const tabs = replace
-        ? latest.tabs.filter(tab => tab !== placeholder || replace === placeholder).map(tab => tab === replace ? ready : tab)
-        : [...latest.tabs, ready];
-      const activePath = !retryPath || latest.activePath === retryPath ? opened.path : latest.activePath;
-      saveSession({ tabs, activePath });
-      setSettings(await api.settings());
+      if (opened) await showRepository(opened, retryPath);
     });
   }
+
+  /** Shows an opened repository in its tab, or in a new one. A tab holds one worktree of a repository at a time. */
+  async function showRepository(opened: Repository, retryPath?: string) {
+    const latest = sessionRef.current;
+    const existing = latest.tabs.find(tab => tab.repository?.common === opened.common)
+      ?? latest.tabs.find(tab => tab.path === opened.path);
+    if (existing?.repository) {
+      const tabs = latest.tabs.filter(tab => tab === existing || tab.path !== retryPath)
+        .map(tab => tab === existing ? { ...tab, repository: opened } : tab);
+      await saveSession({ tabs, activePath: existing.path });
+      if (existing.repository.id !== opened.id) await api.close(existing.repository.id);
+      return;
+    }
+    const placeholder = retryPath && latest.tabs.find(tab => tab.path === retryPath);
+    if (retryPath && !placeholder) {
+      if (!existing) await api.close(opened.id);
+      return;
+    }
+    const ready = { name: opened.name, path: opened.path, repository: opened };
+    const replace = existing ?? placeholder;
+    const tabs = replace
+      ? latest.tabs.filter(tab => tab !== placeholder || replace === placeholder).map(tab => tab === replace ? ready : tab)
+      : [...latest.tabs, ready];
+    const activePath = !retryPath || latest.activePath === retryPath ? opened.path : latest.activePath;
+    await saveSession({ tabs, activePath });
+    setSettings(await api.settings());
+  }
+
+  // A request from the git-warden command waits for saved tabs, the current operation and open dialogs.
+  const canShowRequest = openRequested && idle && sessionReady && session.tabs.every(tab => tab.repository || tab.error);
+  useEffect(() => {
+    if (!canShowRequest) return;
+    void guarded(async () => {
+      try {
+        const result = await api.takeOpenRequest();
+        if (result?.repository) await showRepository(result.repository);
+        await api.finishOpenRequest(result?.error);
+        if (result?.error) throw new Error(result.error);
+      } catch (failure) {
+        await api.finishOpenRequest(message(failure));
+        throw failure;
+      } finally { setOpenRequested(await api.hasOpenRequest()); }
+    });
+  }, [canShowRequest]);
 
   function closeTab(path: string) {
     if (running.current) return;

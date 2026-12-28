@@ -253,6 +253,8 @@ export function riskBand(score: number): number {
 
 export interface Settings { theme: Theme; recent: string[]; git?: string; gitVersion?: string; agent?: string }
 export interface Workspace { paths: string[]; activePath: string | null; worktrees?: Record<string, string> }
+/** The outcome of a `git-warden` command: the repository to show, a problem to report, or both. */
+export interface Requested { repository?: Repository; error?: string }
 export interface Progress { repo?: string; message: string }
 export interface Credentials { id: string; prompt: string; secret: boolean }
 export interface Confirmation { id: string; title: string; detail: string; button: string; enterConfirms: boolean }
@@ -266,6 +268,12 @@ export interface Warden {
   directory(): Promise<string | undefined>;
   open(path: string, mode: 'open' | 'init' | 'clone', source?: string): Promise<Repository | undefined>;
   close(repo: string): Promise<void>;
+  /** Whether a `git-warden` command is waiting to be shown. */
+  hasOpenRequest(): Promise<boolean>;
+  /** Opens the next waiting command's repository and branch. Call `finishOpenRequest` once it is shown. */
+  takeOpenRequest(): Promise<Requested | undefined>;
+  finishOpenRequest(error?: string): Promise<void>;
+  onOpenRequest(callback: () => void): () => void;
   worktrees(repo: string): Promise<WorktreeEntry[]>;
   createWorktree(repo: string, input: NewWorktree): Promise<string>;
   inspectRemoval(repo: string, path: string): Promise<Removal>;

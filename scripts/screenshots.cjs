@@ -1,6 +1,7 @@
 const { mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
+const { app } = require('electron');
 const { setTimeout: delay } = require('node:timers/promises');
 
 // A trail badge with an inverted palette and a new stand of trees.
@@ -130,6 +131,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   write('guide.md', '# North Pass\n\nTake the winter detour.\n');
   git('stash', 'push', '-m', 'Winter detour notes');
   git('worktree', 'add', join(root, 'Winter routes'), '-b', 'winter');
+  writeFileSync(join(root, 'Winter routes', 'guide.md'), '# North Pass\n\nTake the winter detour past the ranger hut.\n');
   await draw(true);
   git('add', 'north-pass.png');
   write('arrival.wav', wav(6));
@@ -339,6 +341,17 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("document.querySelectorAll('.tree-choice').length === 2", 'worktrees');
   await capture('worktrees', '.worktrees .popover', true);
   await click('.branch-context');
+  // The git-warden command reaches a running window as a second instance. Nothing listens for this reply.
+  const openBranch = branch => app.emit('second-instance', {}, [], root, { request: { path: repo, branch, reply: join(root, 'reply') } });
+  const shownBranch = branch => watch(`document.querySelector('.branch-menu .menu-label')?.textContent === '${branch}'`, branch + ' opened');
+  openBranch('winter');
+  await waitForConfirmation('Trust this repository?');
+  await acceptConfirmation();
+  await shownBranch('winter');
+  await watch("document.querySelector('.text-diff')?.textContent.includes('ranger hut')", 'winter edit');
+  await capture('open-command');
+  openBranch('main');
+  await shownBranch('main');
   await click('.branch-menu summary');
   await watch("document.querySelectorAll('.ref-list').length === 2 && document.querySelectorAll('.ref-rows button').length >= 10", 'branch menu');
   await capture('branches', '.branch-menu .popover', true);

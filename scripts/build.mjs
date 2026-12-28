@@ -7,6 +7,8 @@ await Promise.all([
     entryPoints: {
       main: 'src/main/index.ts',
       preload: 'src/main/preload.ts',
+      cli: 'src/main/cli.ts',
+      command: 'src/main/command.ts',
       git: 'src/main/git.ts',
       agent: 'src/main/agent.ts',
       blast: 'src/main/blast.ts',

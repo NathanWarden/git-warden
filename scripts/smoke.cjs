@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
+const { createServer: createSocketServer } = require('node:net');
 const { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
@@ -1234,6 +1235,46 @@ async function main() {
   await watch("!!document.querySelector('.split-code')", 'remembered split diff');
   assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
   await watch("document.querySelector('.text-diff')?.scrollTop === 300", 'diff scroll restored');
+
+  // Requests from the git-warden command arrive from a second instance and answer on a socket.
+  let requests = 0;
+  const openFromCommand = (path, branch) => new Promise((accept, reject) => {
+    const name = 'warden-open-' + process.pid + '-' + requests++;
+    const reply = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : join(require('node:os').tmpdir(), name);
+    const server = createSocketServer(socket => {
+      let packet = '';
+      socket.on('data', data => { packet += data; });
+      socket.on('end', () => { server.close(); accept(JSON.parse(packet)); });
+    });
+    server.once('error', reject);
+    server.listen(reply, () => app.emit('second-instance', {}, [], root, { request: { path, branch, reply } }));
+  });
+  const currentBranch = "document.querySelector('.branch-menu .menu-label')?.textContent";
+  assert.deepEqual(await openFromCommand(activeFolder), { path: activeFolder });
+  await waitTree(activeFolder, 'Main draft');
+  assert.deepEqual(await openFromCommand(activeFolder, 'feature/test'), { path: linkedFolder }, 'a branch opens its worktree');
+  await waitTree(linkedFolder, 'Linked draft');
+  inActive('branch', 'from-command');
+  assert.deepEqual(await openFromCommand(activeFolder, 'from-command'), { path: activeFolder }, 'other branches switch the folder');
+  await watch(`${currentBranch} === 'from-command'`, 'switched branch');
+  assert.match((await openFromCommand(activeFolder, 'no-such-branch')).error, /no-such-branch/);
+  await watch("document.querySelector('.error-bar')?.textContent.includes('no-such-branch')", 'command error in the window');
+  await run("document.querySelector('[aria-label=\"Dismiss error\"]').click()");
+  assert.ok((await openFromCommand(join(root, 'nowhere'))).error);
+  await run("document.querySelector('.settings-button').click()");
+  let answered = false;
+  const queued = openFromCommand(activeFolder, 'main').finally(() => { answered = true; });
+  const last = openFromCommand(linkedFolder, 'feature/test');
+  await delay(500);
+  assert.equal(answered, false, 'requests wait for an open dialog');
+  await run("document.querySelector('dialog[open] [aria-label=\"Close dialog\"]').click()");
+  assert.deepEqual(await queued, { path: activeFolder });
+  assert.deepEqual(await last, { path: linkedFolder }, 'waiting requests run in order');
+  await waitTree(linkedFolder, 'Linked draft');
+  assert.equal(inActive('branch', '--show-current').toString().trim(), 'main');
+  inActive('branch', '-D', 'from-command');
+  assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
+  console.log('Command requests passed.');
   inActive('config', 'user.name', 'Test');
   inActive('config', 'user.email', 'test@example.org');
   const conflictPath = join(activeFolder, 'collision.txt');

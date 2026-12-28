@@ -2,7 +2,7 @@
 
 Git Warden is a desktop Git client for reviewing code, artwork and audio in the same commit. It uses your installed Git, credential helpers, SSH agent and signing setup.
 
-[Run locally](#run-locally) · [Keyboard shortcuts](#keyboard-shortcuts) · [Verify and package](#verify-and-package)
+[Run locally](#run-locally) · [Command line](#open-a-branch-from-the-command-line) · [Keyboard shortcuts](#keyboard-shortcuts) · [Verify and package](#verify-and-package)
 
 ## See what changed after a color inversion
 
@@ -91,6 +91,36 @@ The agent edits the files but never stages them. Each one stays in **Conflicts**
 ![The Agent menu with Update from main available and the other actions explaining what they need](docs/screenshots/generated/agent-menu.png)
 
 Git Warden uses the first agent it finds installed, so a computer with only Codex runs Codex. To always use one agent, choose it in **Settings**, where agents that can’t be found are marked. Choose **Edit actions…** to change the actions file, a JSON file in Git Warden’s settings folder. When an update adds a built-in action, Git Warden adds it to your file once; actions you delete stay deleted. **Reset agent actions** in **Settings** restores the built-in file after asking first. Each action lists Git argument lists and agent prompts to run in order, with placeholders such as `{branch}`, `{base}`, `{remote}`, `{conflictedFiles}`, `{stagedDiff}` and `{recentCommits}`. Actions shown on hunks or conflicted files also get `{file}`, `{hunk}` and `{hunkLines}`, and an action with an `input` question asks it first and passes the answer as `{input}`. The Blast radius action gets `{scope}`, `{changedFiles}` and `{diff}`. Each agent has a command for steps that edit files and one for steps that only answer. Git Warden passes the prompt on standard input and uses your login shell’s `PATH` to find the command. Actions that need a clean tree, staged changes or conflicts are disabled until the repository is ready, and the menu says why.
+
+## Open a branch from the command line
+
+Run `git-warden` in a terminal, or let your coding agent run it, to show a branch in the window you already have open. Ask the agent to “pull down this PR and open it in Git Warden” and you can start reviewing when it finishes.
+
+```sh
+git-warden --branch winter
+```
+
+If a worktree has the branch checked out, Git Warden opens that worktree. Otherwise it switches the folder to the branch, and Git refuses if that would overwrite your changes. Leave out `--branch` to open the folder as it is. To use a different folder, put it first, as in `git-warden ~/Projects/atlas --branch winter`.
+
+![The winter branch opened in its own worktree, showing an edit to the trail guide](docs/screenshots/generated/open-command.png)
+
+The command starts Git Warden if needed and waits until the branch is shown. It exits with 0 and prints the folder it opened, or exits with 1 and prints the reason it couldn’t. Git Warden still asks you to trust a new repository or worktree. If you have a dialog open, the request waits until you close it. The command stops waiting after 100 seconds and exits with 2, but Git Warden still finishes the request. Run `git-warden --help` for the options, exit codes and examples.
+
+### Set up the command
+
+The command comes with the packaged app. On macOS, link it into a folder on your `PATH`, using the location of your copy of the app:
+
+```sh
+ln -s "/Applications/Git Warden.app/Contents/Resources/git-warden" ~/.local/bin/git-warden
+```
+
+On Linux, link `/usr/lib/git-warden/resources/git-warden` the same way and put that folder ahead of `/usr/bin`, where `git-warden` starts the app without opening a branch. On Windows, add the `resources` folder beside `git-warden.exe` to your `PATH`.
+
+To let a coding agent use it in every project, add a line like this to its instructions, such as `~/.claude/CLAUDE.md`:
+
+```md
+To open a branch or worktree in Git Warden, run `git-warden <folder> --branch <name>` after checking out or fetching the branch.
+```
 
 ## Switch worktrees without losing your place
 

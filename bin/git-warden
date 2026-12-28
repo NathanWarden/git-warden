@@ -1,0 +1,14 @@
+#!/bin/sh
+# Opens a folder or branch in Git Warden. Follows links, so this file can be linked into a folder on PATH.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+resources=$(cd "$(dirname "$self")" && pwd -P) || exit 1
+app=$resources/../git-warden
+[ -x "$resources/../MacOS/git-warden" ] && app=$resources/../MacOS/git-warden
+ELECTRON_RUN_AS_NODE=1 exec "$app" "$resources/app.asar/dist/cli.cjs" "$@"

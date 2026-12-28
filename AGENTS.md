@@ -6,6 +6,8 @@ List the least common features first. Use GitKraken, Fork, Sourcetree, GitHub De
 
 When a button does something different while Option (Alt on Windows and Linux) is held, mark it with the alternate behavior dot. The dot appears in the button's upper right corner only while the key is held, and only when the alternate action is available. Use `useOptionKey` from `src/renderer/remotes.tsx` and set `data-alternate` on the button; `style.css` draws the dot. Name the alternate action in the button's tooltip, read `event.altKey` in the click handler, and list the action under Keyboard shortcuts in the README. Don't use this dot for anything else.
 
+Document every command-line command and option in its `--help` output in the same change. Include arguments and their defaults, exit codes, waits or time limits, prompts that need the user, and examples. Write it so a person or a coding agent can use the command from `--help` alone, and keep the README consistent with it.
+
 After every change to the repository, run `npm run package` to rebuild the runnable desktop app in `out` before handing off. Run `npm run make` when an installer or other distributable is needed.
 
 After every change to the repository, ask the user in the final response to commit and push the changes. Ask even when the change only updates documentation or repository instructions.
