@@ -353,6 +353,28 @@ test('checks out a tag with a detached HEAD, even when a branch shares its name'
   await assert.rejects(tree.action({ name: 'switchTag', value: 'main' }), /Choose a local tag/);
 });
 
+test('switches to a remote branch by creating or reusing its local branch', async t => {
+  const { tree, command } = await fixture(t);
+  command('commit', '--allow-empty', '-m', 'First');
+  for (const remote of ['origin', 'team/fork']) command('remote', 'add', remote, '../missing');
+  for (const name of ['origin/topic', 'team/fork/topic', 'team/fork/fix/one']) command('update-ref', 'refs/remotes/' + name, 'HEAD');
+  const choose = name => tree.action({ name: 'switchRemote', value: 'refs/remotes/' + name });
+  await choose('team/fork/fix/one');
+  assert.equal(command('branch', '--show-current'), 'fix/one');
+  assert.equal(command('rev-parse', '--abbrev-ref', '@{upstream}'), 'team/fork/fix/one');
+  command('branch', 'topic');
+  for (const upstream of [undefined, 'origin/topic']) {
+    if (upstream) command('branch', '--set-upstream-to', upstream, 'topic');
+    command('switch', 'main');
+    await choose('origin/topic');
+    assert.equal(command('branch', '--show-current'), 'topic');
+  }
+  command('switch', 'main');
+  await assert.rejects(choose('team/fork/topic'), /topic tracks origin\/topic/);
+  assert.equal(command('branch', '--show-current'), 'main');
+  await assert.rejects(tree.action({ name: 'switchRemote', value: 'refs/heads/main' }), /Choose a remote branch/);
+});
+
 test('moves lightweight and annotated tags, preserving messages and blocking stale or signed tags', async t => {
   const { tree, command } = await fixture(t);
   command('commit', '--allow-empty', '-m', 'First');

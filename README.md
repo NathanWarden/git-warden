@@ -160,13 +160,13 @@ Open the repository menu to see branches, folders and change counts for trusted 
 
 Each worktree keeps its own commit draft. When you switch back during a session, Git Warden restores your selected file and scroll position. It also keeps unfinished conflict edits available for recovery if the file changes elsewhere.
 
-## Find a branch or tag from the branch menu
+## Find a local branch, remote branch or tag from the branch menu
 
-Open the branch menu to see your local branches and, right below them, your local tags. Each list shows about five at a time and scrolls. Type in its search box to filter every branch or tag by name.
+Open the branch menu to see your local branches, then the remote branches from your last fetch, then your local tags. Each list shows about five at a time and scrolls. Type in its search box to filter every branch or tag by name.
 
-![Branch menu with searchable lists of branches and tags above the other branch actions](docs/screenshots/generated/branches.png)
+![Branch menu with searchable lists of local branches, remote branches and tags above the other branch actions](docs/screenshots/generated/branches.png)
 
-Choose a branch to switch to it. Choose a tag to check out its commit with a detached HEAD, and create a branch there before you commit. The default branch comes first, followed by the current branch. Tags with the highest version come first.
+Choose a local branch to switch to it. Choose a remote branch to create a local branch that tracks it and switch there. If you already have a local branch with that name, Git Warden switches to it, unless it tracks a different remote branch. Choose a tag to check out its commit with a detached HEAD, and create a branch there before you commit. The default branch comes first, followed by the current branch. Tags with the highest version come first.
 
 ## Find the commit that changed a line
 

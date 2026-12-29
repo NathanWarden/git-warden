@@ -913,6 +913,7 @@ async function main() {
   const startBranch = command('branch', '--show-current').trim();
   const startHead = command('rev-parse', 'HEAD').trim();
   for (let index = 1; index <= 8; index++) command('branch', 'listed/' + index);
+  command('update-ref', 'refs/remotes/origin/listed/9', 'HEAD');
   await run(`document.querySelector('[aria-label="Refresh repository"]').click()`);
   const refList = title => `document.querySelector('.ref-list[aria-label="${title}"]')`;
   const refNames = title => `[...(${refList(title)}?.querySelectorAll('.ref-rows button') ?? [])].map(button => button.textContent)`;
@@ -937,12 +938,15 @@ async function main() {
   await watch(`${refNames('Branches')}.includes('listed/8')`, 'branch list on another branch');
   assert.deepEqual(await run(`${refNames('Branches')}.slice(0, 2)`), [startBranch, 'listed/7']);
   await run(`${branchMenu}.querySelector('summary').click()`);
+  await chooseRef('Remote branches', 'ED/9', 'origin/listed/9');
+  assert.equal(command('rev-parse', '--abbrev-ref', 'HEAD@{upstream}').trim(), 'origin/listed/9');
   await chooseRef('Tags', 'smoke', 'smoke-v1');
   assert.equal(command('branch', '--show-current').trim(), '');
   await chooseRef('Branches', startBranch, startBranch);
   assert.equal(command('branch', '--show-current').trim(), startBranch);
   assert.equal(command('rev-parse', 'HEAD').trim(), startHead);
-  for (let index = 1; index <= 8; index++) command('branch', '-D', 'listed/' + index);
+  for (let index = 1; index <= 9; index++) command('branch', '-D', 'listed/' + index);
+  command('update-ref', '-d', 'refs/remotes/origin/listed/9');
   await run(`${branchMenu}.querySelector('summary').click()`);
   await clickTagButton('Edit Tags', '.repo-toolbar');
   await tagState('Pushed');
@@ -1394,7 +1398,7 @@ async function main() {
   await run("document.querySelector('.sidebar-resizer').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))");
   await waitWidth(defaultWidth, 'default sidebar width');
   assert.equal(await run("localStorage.getItem('sidebar-width')"), null);
-  assert.match(await run("document.querySelector('.history-diffs').textContent"), /edited first.*edited second/);
+  await watch("/edited first.*edited second/.test(document.querySelector('.history-diffs')?.textContent)", 'both edits after resizing');
   for (const mode of ['unified', 'wipe', 'split']) {
     await textMode(mode);
     await at('long.txt', 600);

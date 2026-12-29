@@ -372,12 +372,15 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("document.querySelector('.branch-header .description-toggle')?.textContent === '3 commits' && document.querySelectorAll('tr[data-target]').length === 2 && document.querySelectorAll('.history-file .hunk').length === 2", 'branch review');
   await capture('branch');
   await click('.view-tabs button');
+  const remoteBranches = ['origin/autumn-colors', 'origin/hut-hours', 'origin/main', 'upstream/main', 'upstream/trail-signs'];
+  for (const name of remoteBranches) git('update-ref', 'refs/remotes/' + name, 'main');
   openBranch('main');
   await shownBranch('main');
   await click('.branch-menu summary');
-  await watch("document.querySelectorAll('.ref-list').length === 2 && document.querySelectorAll('.ref-rows button').length >= 10", 'branch menu');
+  await watch("document.querySelectorAll('.ref-list').length === 3 && document.querySelectorAll('.ref-rows button').length >= 15", 'branch menu');
   await capture('branches', '.branch-menu .popover', true);
   await click('.branch-menu summary');
+  for (const name of remoteBranches) git('update-ref', '-d', 'refs/remotes/' + name);
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   git('branch', '--set-upstream-to=origin/main', 'main');
   await click('[aria-label="Refresh repository"]');

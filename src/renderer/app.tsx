@@ -9,7 +9,7 @@ import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleHelp,
-  CloudDownload, FileDiff, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitMerge,
+  Cloud, CloudDownload, FileDiff, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, GitCompareArrows, GitMerge,
   History, Layers3, Plus, Radar, RefreshCw, Settings2, Sparkles, Tag, TriangleAlert, X,
 } from 'lucide-react';
 import type {
@@ -1073,6 +1073,8 @@ function App() {
     const rank = (name: string) => name === active?.defaultBranch ? 0 : name === active?.branch ? 1 : 2;
     return [...active?.branches ?? []].sort((a, b) => rank(a) - rank(b));
   }, [active?.branches, active?.branch, active?.defaultBranch]);
+  const remoteBranchNames = useMemo(() => (active?.refs ?? []).filter(ref => ref.startsWith('refs/remotes/'))
+    .map(ref => ref.slice('refs/remotes/'.length)), [active?.refs]);
   const tagNames = useMemo(() => (active?.refs ?? []).filter(ref => ref.startsWith('refs/tags/')).map(ref => ref.slice('refs/tags/'.length))
     .sort(newestVersionFirst), [active?.refs]);
   const remotes = choices(active?.remotes.map(remote => remote.name) ?? []);
@@ -1131,6 +1133,9 @@ function App() {
               {branchMenuOpen && <>
                 <RefList title="Branches" noun="branch" icon={<GitBranch size={14} />} names={branchNames} current={active.branch}
                   disabled={busy} autoFocus describe={name => 'Switch to ' + name} choose={value => void run({ name: 'switch', value })} />
+                {remoteBranchNames.length > 0 && <RefList title="Remote branches" noun="remote branch" icon={<Cloud size={14} />}
+                  names={remoteBranchNames} disabled={busy} describe={name => `Switch to a local branch that tracks ${name}`}
+                  choose={name => void run({ name: 'switchRemote', value: 'refs/remotes/' + name })} />}
                 <RefList title="Tags" noun="tag" icon={<Tag size={14} />} names={tagNames} disabled={busy}
                   describe={name => `Check out ${name} with a detached HEAD`}
                   choose={name => void run({ name: 'switchTag', value: 'refs/tags/' + name })} />

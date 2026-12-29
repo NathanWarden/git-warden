@@ -1000,6 +1000,22 @@ export class Worktree {
         if (!ref.startsWith('refs/tags/')) throw new Error('Choose a local tag.');
         await run(['switch', '--detach', '--', ref]); return;
       }
+      case 'switchRemote': {
+        const ref = argument(value);
+        // A remote's name can contain slashes, so match it against the configured names.
+        const remote = line(await this.run(['remote'])).split('\n').find(item => item && ref.startsWith(`refs/remotes/${item}/`));
+        if (!remote) throw new Error('Choose a remote branch.');
+        const branch = ref.slice(`refs/remotes/${remote}/`.length);
+        const local = 'refs/heads/' + branch;
+        const [found, upstream] = line(await run(['for-each-ref', '--format=%(refname)%00%(upstream)', local])).split('\0');
+        if (found !== local) { await run(['switch', '-c', branch, '--track', ref]); return; }
+        // The local branch may follow another remote's branch of the same name, which is not the one chosen.
+        if (upstream && upstream !== ref) {
+          throw new Error(`The local branch ${branch} tracks ${upstream.replace(/^refs\/(?:heads|remotes)\//, '')}. ` +
+            `Use Create branch to start a branch with another name from ${remote}/${branch}.`);
+        }
+        await run(['switch', '--', branch]); return;
+      }
       case 'renameBranch': await run(['branch', '-m', '--', argument(value), argument(secondary)]); return;
       case 'deleteBranch': await run(['branch', '-d', '--', argument(value)]); return;
       case 'merge': await run(['merge', '--no-edit', '--', argument(value)]); return;
