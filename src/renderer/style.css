@@ -105,8 +105,8 @@ code, pre { font-family: var(--mono); }
 .worktrees .popover header, .worktrees .popover p { display: block; margin: 7px 10px; color: var(--muted); overflow-wrap: anywhere; }
 .worktrees .popover .tree-choice { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 9px; text-align: left; padding: 9px; }
 .worktrees button[aria-current=true] { color: var(--accent); background: var(--accent-bg); }
-.worktrees button strong, .worktrees button small { display: block; overflow: hidden; text-overflow: ellipsis; }
-.worktrees button small { margin-top: 3px; color: var(--muted); text-align: left; }
+.worktrees button strong, .worktrees button small { display: block; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.worktrees button small { margin-top: 3px; color: var(--muted); }
 .worktrees button span:last-child { font-size: 12px; }
 .tracking { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; color: var(--muted); font-size: 12px; }
 .tracking span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
@@ -124,6 +124,7 @@ button[data-alternate]::after {
 .menu { position: relative; min-width: 0; max-width: 245px; }
 .menu summary { list-style: none; max-width: 100%; overflow: hidden; }
 .menu summary::-webkit-details-marker { display: none; }
+/* Names that end in the significant part use dir="rtl" with a <bdi> inside, so the ellipsis replaces the front. */
 .menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .popover { position: absolute; z-index: 4; top: calc(100% + 8px); min-width: 224px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 5px; box-shadow: 0 8px 30px var(--shadow); }
 .popover button { display: flex; width: 100%; justify-content: flex-start; border: 0; background: transparent; }

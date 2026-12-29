@@ -913,6 +913,8 @@ async function main() {
   const startBranch = command('branch', '--show-current').trim();
   const startHead = command('rev-parse', 'HEAD').trim();
   for (let index = 1; index <= 8; index++) command('branch', 'listed/' + index);
+  const longBranch = 'listed/' + 'long-prefix-'.repeat(6) + 'ending';
+  command('branch', longBranch);
   command('update-ref', 'refs/remotes/origin/listed/9', 'HEAD');
   await run(`document.querySelector('[aria-label="Refresh repository"]').click()`);
   const refList = title => `document.querySelector('.ref-list[aria-label="${title}"]')`;
@@ -931,6 +933,19 @@ async function main() {
   assert.equal(await run(`document.activeElement === ${refList('Branches')}.querySelector('input')`), true);
   const shownRows = await run(`(() => { const list = ${refList('Branches')}.querySelector('.ref-rows'); return list.clientHeight / list.firstChild.offsetHeight; })()`);
   assert.ok(shownRows >= 4.9 && shownRows <= 5.1, 'shows about five branches, not ' + shownRows);
+  assert.deepEqual(await run(`(() => {
+    const label = [...${refList('Branches')}.querySelectorAll('.menu-label')].find(item => item.textContent === '${longBranch}');
+    const text = document.createTreeWalker(label, NodeFilter.SHOW_TEXT).nextNode();
+    const box = label.getBoundingClientRect();
+    const shown = index => {
+      const range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + 1);
+      const letter = range.getBoundingClientRect();
+      return letter.width > 0 && letter.left >= box.left - 1 && letter.right <= box.right + 1;
+    };
+    return [shown(0), shown(text.length - 1)];
+  })()`), [false, true], 'a long branch name is cut off at the front');
   await run(`${branchMenu}.querySelector('summary').click()`);
   await chooseRef('Branches', 'ED/7', 'listed/7');
   assert.equal(command('branch', '--show-current').trim(), 'listed/7');
@@ -946,6 +961,7 @@ async function main() {
   assert.equal(command('branch', '--show-current').trim(), startBranch);
   assert.equal(command('rev-parse', 'HEAD').trim(), startHead);
   for (let index = 1; index <= 9; index++) command('branch', '-D', 'listed/' + index);
+  command('branch', '-D', longBranch);
   command('update-ref', '-d', 'refs/remotes/origin/listed/9');
   await run(`${branchMenu}.querySelector('summary').click()`);
   await clickTagButton('Edit Tags', '.repo-toolbar');

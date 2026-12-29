@@ -166,9 +166,9 @@ Each worktree keeps its own commit draft. When you switch back during a session,
 
 ## Find a local branch, remote branch or tag from the branch menu
 
-Open the branch menu to see your local branches, then the remote branches from your last fetch, then your local tags. Each list shows about five at a time and scrolls. Type in its search box to filter every branch or tag by name.
+Open the branch menu to see your local branches, then the remote branches from your last fetch, then your local tags. Each list shows about five at a time and scrolls. Type in its search box to filter every branch or tag by name. Long names are cut off at the front so the end stays visible. Hover over one to see it in full.
 
-![Branch menu with searchable lists of local branches, remote branches and tags above the other branch actions](docs/screenshots/generated/branches.png)
+![Branch menu with searchable lists of local branches, remote branches and tags, including a long remote branch name cut off at the front](docs/screenshots/generated/branches.png)
 
 Choose a local branch to switch to it. Choose a remote branch to create a local branch that tracks it and switch there. If you already have a local branch with that name, Git Warden switches to it, unless it tracks a different remote branch. Choose a tag to check out its commit with a detached HEAD, and create a branch there before you commit. The default branch comes first, followed by the current branch. Tags with the highest version come first.
 

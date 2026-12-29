@@ -21,7 +21,7 @@ export function RefList({ title, noun, icon, names, current, disabled, autoFocus
       {matches.slice(0, shownLimit).map(name => <button key={name} disabled={disabled} aria-current={name === current || undefined}
         title={name === current ? `${name} (current ${noun})` : describe(name)}
         onClick={() => { if (name !== current) choose(name); }}>
-        <span className="ref-check">{name === current && <Check size={14} />}</span><span className="menu-label">{name}</span>
+        <span className="ref-check">{name === current && <Check size={14} />}</span><span className="menu-label" dir="rtl"><bdi>{name}</bdi></span>
       </button>)}
       {!matches.length && <p>{names.length ? `No ${title.toLowerCase()} match “${query.trim()}”` : `No local ${title.toLowerCase()}`}</p>}
       {matches.length > shownLimit && <p>{matches.length - shownLimit} more. Filter to find them.</p>}

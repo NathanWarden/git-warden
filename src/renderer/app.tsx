@@ -1133,7 +1133,7 @@ function App() {
             create={entries => { setCreationError(''); setCreating(entries); void refresh(active.repo.id); }}
             remove={inspectRemoval} />
           <details className="menu branch-menu" onToggle={event => setBranchMenuOpen(event.currentTarget.open)}>
-            <summary title={active.branch === '(detached)' ? 'Detached HEAD' : active.branch}><GitBranch size={16} /><span className="menu-label">{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}</span><ChevronDown size={14} /></summary>
+            <summary title={active.branch === '(detached)' ? 'Detached HEAD' : active.branch}><GitBranch size={16} /><span className="menu-label" dir="rtl"><bdi>{active.branch === '(detached)' ? 'Detached HEAD' : active.branch}</bdi></span><ChevronDown size={14} /></summary>
             <div className="popover" onClick={event => { if ((event.target as HTMLElement).closest('button')) event.currentTarget.parentElement?.removeAttribute('open'); }}>
               {branchMenuOpen && <>
                 <RefList title="Branches" noun="branch" icon={<GitBranch size={14} />} names={branchNames} current={active.branch}

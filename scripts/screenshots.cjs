@@ -378,7 +378,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await capture('branch-summary');
   await click('[aria-label="Dismiss agent result"]');
   await click('.view-tabs button');
-  const remoteBranches = ['origin/autumn-colors', 'origin/hut-hours', 'origin/main', 'upstream/main', 'upstream/trail-signs'];
+  const remoteBranches = ['origin/autumn-colors', 'origin/feature/winter-season/avalanche-warnings', 'origin/main', 'upstream/main', 'upstream/trail-signs'];
   for (const name of remoteBranches) git('update-ref', 'refs/remotes/' + name, 'main');
   openBranch('main');
   await shownBranch('main');

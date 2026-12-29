@@ -90,7 +90,7 @@ export function WorktreeMenu({ active, name, busy, choose, create, remove }: {
               if (!selected) choose(row.path);
             }}>
             <span>{selected && <Check size={16} />}</span>
-            <span><strong>{row.branch}</strong><small dir="rtl"><bdi>{row.path}</bdi></small></span>
+            <span><strong dir="rtl"><bdi>{row.branch}</bdi></strong><small dir="rtl"><bdi>{row.path}</bdi></small></span>
             <span>{status}</span>
           </button>
           {!row.main && <button className="tree-more icon" aria-label={'Actions for ' + row.branch}
