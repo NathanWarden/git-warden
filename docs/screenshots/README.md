@@ -2,7 +2,9 @@
 
 From the project root, run `npm run screenshots` after installing dependencies. On headless Linux, use `npm run screenshots -- --ozone-platform=headless`.
 
-The command builds the app and opens a disposable Alpine Atlas repository in Electron with an isolated profile. It writes PNGs to [generated](generated/) and removes the temporary repository. It does not need a network remote. Leave the window visible and move the pointer away from the app while it runs.
+The command builds the app and opens a disposable Alpine Atlas repository in a hidden Electron window with an isolated profile. It writes PNGs to [generated](generated/) and removes the temporary repository. You can keep working during capture. It does not need a network remote.
+
+To watch a capture for debugging, set `WARDEN_SHOW_WINDOW=1` for that run. In visible mode, keep the pointer outside the window to avoid hover effects.
 
 To refresh only the SVG and cursor examples, set `WARDEN_PREVIEWS_ONLY=1` for the command. This also checks icon sizes, AVIF transparency and animation, SVG fallback, zoom and the History pixel comparison.
 

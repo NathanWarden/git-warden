@@ -753,18 +753,24 @@ function readWindowState(value?: WindowState): WindowState | undefined {
   return { width: value.width, height: value.height, maximized: value.maximized === true };
 }
 
+const hidden = !app.isPackaged && !!process.env.WARDEN_SMOKE_ROOT && process.env.WARDEN_SHOW_WINDOW !== '1';
+
 function createWindow() {
   const { width = 1440, height = 920, maximized } = settings.windowState ?? {};
   const owner = new BrowserWindow({
     width, height, show: false, minWidth: 850, minHeight: 570, backgroundColor: '#11151d',
     title: 'Git Warden', autoHideMenuBar: true, icon: join(__dirname, 'icon.png'),
     webPreferences: {
+      // Offscreen rendering keeps animation frames running during hidden drag tests.
+      offscreen: hidden && process.env.WARDEN_SCREENSHOTS !== '1', backgroundThrottling: !hidden,
       preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
     },
   });
   window = owner;
-  if (maximized) owner.maximize();
-  owner.show();
+  if (!hidden) {
+    if (maximized) owner.maximize();
+    owner.show();
+  }
   // The native macOS app menu already provides Command+Q.
   if (process.platform !== 'darwin') {
     owner.webContents.on('before-input-event', (event, input) => {
@@ -818,12 +824,14 @@ function receive(request?: OpenRequest) {
   if (!started) return;
   if (!window) createWindow();
   else {
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+    if (!hidden) {
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    }
     if (request) send('openRequest');
   }
-  app.focus({ steal: true });
+  if (!hidden) app.focus({ steal: true });
 }
 
 if (!primary) app.quit();

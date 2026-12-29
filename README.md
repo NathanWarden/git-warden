@@ -294,7 +294,9 @@ npm run make
 
 Use `npm run benchmark:memory -- --runs=3 --cycles=5 --idle=30` to repeat with fresh profiles, change the number of image cycles and set the final idle reading in seconds. Compare medians on the same machine with the same display scaling and GPU acceleration.
 
-The Git and agent tests use disposable local repositories and a stand-in agent script. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint. On headless Linux, run `npm run smoke -- --ozone-platform=headless`.
+The Git and agent tests use disposable local repositories and a stand-in agent script. The desktop smoke test uses Electron, disposable repositories, and a local authentication endpoint.
+
+`npm run smoke` and [`npm run screenshots`](docs/screenshots/README.md) run with a hidden, muted Electron window. Set `WARDEN_SHOW_WINDOW=1` for a run to watch it or test maximized window restoration on Windows. The hidden smoke test still checks that the window size survives a restart on Windows. On Linux without a display, append `-- --ozone-platform=headless` to either command.
 
 `npm run package` builds the runnable app in `out/`. Run `npm run make` on each target OS for distribution. Electron Forge writes a Windows Squirrel installer, a macOS DMG, or a Debian package under `out/make/`. Linux packaging requires `fakeroot` and `dpkg-deb`. The desktop workflow builds and checks all three platforms. Signing and notarization credentials can be configured for public distribution.
 

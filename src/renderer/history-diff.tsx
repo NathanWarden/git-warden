@@ -178,6 +178,9 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
   useLayoutEffect(() => {
     const node = container.current!;
     const observer = new ResizeObserver(() => {
+      // Keep the last viewport height while Blast radius hides the diff.
+      // A zero height removes the space needed to jump to the final file.
+      if (!node.clientHeight) return;
       setViewport(node.clientHeight);
       resize(value => value + 1);
     });

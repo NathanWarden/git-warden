@@ -10,6 +10,9 @@ const root = process.env.WARDEN_SMOKE_ROOT;
 assert.ok(root, 'Run the smoke test with npm run smoke');
 const restart = process.env.WARDEN_SMOKE_RESTART === '1';
 const screenshots = process.env.WARDEN_SCREENSHOTS === '1';
+const hidden = process.env.WARDEN_SHOW_WINDOW !== '1';
+if (hidden) app.dock?.hide();
+app.commandLine.appendSwitch('mute-audio');
 const repoName = screenshots ? 'Alpine Atlas' : 'David and His Mighty Men';
 const repo = join(root, repoName);
 const subfolder = join(repo, 'src');
@@ -27,7 +30,8 @@ let selectedDirectory = repo;
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selectedDirectory] });
 dialog.showMessageBox = async () => { throw new Error('Expected an in-app confirmation dialog.'); };
 
-const command = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString();
+const git = (args, cwd = repo) => execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' }).toString();
+const command = (...args) => git(args);
 if (!restart) {
   mkdirSync(subfolder, { recursive: true });
   command('init', '-b', 'main');
@@ -115,6 +119,12 @@ async function main() {
   await until(() => BrowserWindow.getAllWindows().length, 'window');
   const window = BrowserWindow.getAllWindows()[0];
   window.webContents.setBackgroundThrottling(false);
+  if (hidden) {
+    assert.ok(!window.isVisible());
+    window.on('show', () => assert.fail('Unexpected visible test window'));
+    // Match the screenshot viewport while preserving the saved size on restart.
+    if (!restart && !screenshots) window.setContentSize(1360, 820);
+  }
   const run = (code, userGesture) => window.webContents.executeJavaScript(code, userGesture);
   const watch = async (value, label) => until(() => run(value), label);
   const confirmation = "document.querySelector('dialog[open]:has(.confirmation-detail)')";
@@ -127,8 +137,10 @@ async function main() {
   const activeTab = "document.querySelector('.repo-tab-button[aria-current=page] .repo-tab-name')?.textContent";
   const retry = () => run("document.querySelector('[aria-label=\"Repository unavailable\"] .primary').click()");
   const pressKey = keyCode => {
-    window.focus();
-    window.webContents.focus();
+    if (!hidden) {
+      window.focus();
+      window.webContents.focus();
+    }
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode });
     if (keyCode === 'Enter') window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode });
@@ -140,12 +152,18 @@ async function main() {
   if (screenshots) {
     return require('./screenshots.cjs')({ window, run, watch, repo, root, command, wav, acceptConfirmation, waitForConfirmation });
   }
+  if (hidden) {
+    window.webContents.debugger.attach();
+    await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  }
 
   if (restart) {
     if (process.platform === 'win32') {
-      assert.ok(window.isMaximized(), 'restored maximized window');
-      window.unmaximize();
-      await until(() => !window.isMaximized(), 'restore normal size');
+      if (!hidden) {
+        assert.ok(window.isMaximized(), 'restored maximized window');
+        window.unmaximize();
+        await until(() => !window.isMaximized(), 'restore normal size');
+      }
       assert.deepEqual(window.getSize(), [1000, 700]);
     }
     await watch("!!document.querySelector('.repo-toolbar')", 'trusted repository restored');
@@ -1094,7 +1112,7 @@ async function main() {
   for (const name of [missingName, closedName, activeName]) {
     selectedDirectory = join(root, name);
     mkdirSync(selectedDirectory);
-    execFileSync('git', ['init', '-b', 'main'], { cwd: selectedDirectory, stdio: 'pipe' });
+    git(['init', '-b', 'main'], selectedDirectory);
     await watch("!document.querySelector('.new-tab').disabled", 'open tab button available');
     await run("document.querySelector('.new-tab').click()");
     await waitForConfirmation('Trust this repository?');
@@ -1144,7 +1162,7 @@ async function main() {
   }, 'tab order and active tab saved');
 
   const activeFolder = join(root, activeName);
-  const inActive = (...args) => execFileSync('git', ['-C', activeFolder, ...args], { stdio: 'pipe' });
+  const inActive = (...args) => git(['-C', activeFolder, ...args]);
   inActive('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'Base');
   inActive('worktree', 'add', '-b', 'feature/test', linkedFolder);
   const unavailable = join(root, 'Unavailable worktree');
@@ -1210,8 +1228,8 @@ async function main() {
   writeFileSync(join(generated, '.gitignore'), '.env\n');
   inActive('config', 'user.name', 'Test');
   inActive('config', 'user.email', 'test@example.org');
-  execFileSync('git', ['-C', generated, 'add', '.gitignore']);
-  execFileSync('git', ['-C', generated, 'commit', '-m', 'Ignore local files'], { stdio: 'pipe' });
+  git(['-C', generated, 'add', '.gitignore']);
+  git(['-C', generated, 'commit', '-m', 'Ignore local files']);
   writeFileSync(join(generated, '.env'), 'local');
   await openRemoval();
   assert.ok(await run(`${removeDialog}.textContent.includes('unfinished commit') && ${removeDialog}.textContent.includes('.env')`));
@@ -1542,9 +1560,9 @@ async function main() {
   })()`), 'commit fields and agent actions fit the narrowest sidebar');
   await run(`${commitButton}.click()`);
   await agentDone('Committed “Add the linked edit”.');
-  assert.equal(execFileSync('git', ['-C', linkedFolder, 'log', '-1', '--format=%B']).toString().trim(), 'Add the linked edit\n\nWritten by the stand-in agent.');
+  assert.equal(git(['-C', linkedFolder, 'log', '-1', '--format=%B']).trim(), 'Add the linked edit\n\nWritten by the stand-in agent.');
   await watch("document.querySelector('#commit-summary').value === ''", 'commit form cleared');
-  assert.equal(execFileSync('git', ['-C', linkedFolder, 'status', '--porcelain']).toString(), '', 'every change was committed');
+  assert.equal(git(['-C', linkedFolder, 'status', '--porcelain']), '', 'every change was committed');
   await dismissAgent();
   // In History, hunks offer only the actions that leave files alone.
   await run("document.querySelector('.view-tabs button:last-child').click()");
@@ -1564,7 +1582,7 @@ async function main() {
   await watch(`${commitButton}.textContent.includes('Commit all 2 files') && !${commitButton}.disabled`, 'grouped agent commit');
   await run(`${commitButton}.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }))`);
   await agentDone('Created 2 commits.');
-  assert.equal(execFileSync('git', ['-C', linkedFolder, 'log', '-2', '--format=%s']).toString().trim(), 'Add tests\nAdd guide');
+  assert.equal(git(['-C', linkedFolder, 'log', '-2', '--format=%s']).trim(), 'Add tests\nAdd guide');
   await dismissAgent();
   await setDraft('Linked draft');
   await run("document.querySelector('.settings-button').click()");
@@ -1585,10 +1603,12 @@ async function main() {
   console.log('Electron smoke passed: image and audio comparisons, text hunk, batch file actions, history, and Git askpass cancellation.');
   if (process.platform === 'win32') {
     window.setSize(1000, 700);
-    window.maximize();
-    await until(() => window.isMaximized(), 'maximize before restart');
-    window.focus();
-    window.webContents.focus();
+    if (!hidden) {
+      window.maximize();
+      await until(() => window.isMaximized(), 'maximize before restart');
+      window.focus();
+      window.webContents.focus();
+    }
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Q', modifiers: ['control'] });
     await until(() => window.isDestroyed(), 'Ctrl+Q');
   }
