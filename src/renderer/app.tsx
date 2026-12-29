@@ -306,6 +306,8 @@ function useMenuDismissal() {
   }, []);
 }
 
+interface ShownDiff { key: string; diff: Diff }
+
 function App() {
   useMenuDismissal();
   const [settings, setSettings] = useState(initialSettings);
@@ -376,6 +378,9 @@ function App() {
   const positions = useRef(new RecentViews<[number, number]>());
   const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, fileQuery, amend, head: snapshot?.head };
   const views = useRef(new RecentViews<typeof view>());
+  /** What each background tab last showed. Drawn on return while a refresh runs, so switching tabs does not flash a loading message. */
+  const lastShown = useRef(new Map<string, { snapshot: Snapshot; diff?: ShownDiff }>());
+  const [restoredDiff, setRestoredDiff] = useState<ShownDiff>();
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
   const running = useRef(false);
@@ -386,6 +391,8 @@ function App() {
 
   useLayoutEffect(() => {
     const saved = identity ? views.current.get(identity) : undefined;
+    const shown = identity ? lastShown.current.get(identity) : undefined;
+    const pending = pendingSnapshot.current?.repo.id === repo ? pendingSnapshot.current : undefined;
     setMode(saved?.mode ?? 'changes');
     setSelected(saved?.selected);
     setFileSelection(saved?.fileSelection ?? { keys: new Set(), version: 0 });
@@ -393,11 +400,13 @@ function App() {
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
     setFileQuery(saved?.fileQuery);
-    setAmend(false);
+    setAmend(Boolean(shown && saved?.amend));
     setFocus(undefined);
     setDiff(undefined);
+    setRestoredDiff(shown?.diff);
+    setDiffError(undefined);
     setConflict(undefined);
-    setSnapshot(undefined);
+    setSnapshot(pending ?? shown?.snapshot);
     setError('');
     movedFiles.current = undefined;
     try {
@@ -432,8 +441,10 @@ function App() {
         reconcile(id, data.changes, move);
         const key = JSON.stringify([id, data.repo.identity]);
         const saved = views.current.get(key);
+        const shown = lastShown.current.delete(key);
         if (saved) {
-          setAmend(saved.amend && saved.head === data.head);
+          // A tab drawn from its last view already restored this, and it may have been changed since.
+          if (!shown || saved.head !== data.head) setAmend(saved.amend && saved.head === data.head);
           views.current.delete(key);
         }
         setSnapshot(data);
@@ -559,6 +570,8 @@ function App() {
   const change = changes.find(item => fileKey(item) === currentKey) ?? selectedFiles[0] ?? changes[0];
   const selectionKey = change ? fileKey(change) : undefined;
   const changeSignature = JSON.stringify(change);
+  const diffKey = JSON.stringify([identity, selectionKey]);
+  const currentDiff = diff ?? (!reviewing && restoredDiff?.key === diffKey ? restoredDiff.diff : undefined);
   const comparisonKey = JSON.stringify(review?.comparison);
   const readingKey = JSON.stringify([identity, comparisonKey]);
   const position = useMemo(() => {
@@ -579,7 +592,11 @@ function App() {
     const failed = (failure: unknown) => setDiffError(message(failure));
     if (change.area === 'conflict') return startRead(token => api.conflict(repo, change, token), setConflict, failed);
     return startRead(token => api.diff(repo, change, undefined, token), value => {
-      setDiff(previous => previous && sameDiff(previous, value) ? previous : value);
+      setDiff(previous => {
+        const shown = previous ?? currentDiff;
+        return shown && sameDiff(shown, value) ? shown : value;
+      });
+      setRestoredDiff(undefined);
     }, failed);
   }, [repo, revision, changeSignature, comparisonKey, mode]);
 
@@ -594,7 +611,7 @@ function App() {
     });
   }
   const shownConflict = change?.area === 'conflict' ? conflict : undefined;
-  const shownDiff = change && change.area !== 'conflict' && !diffError ? diff : undefined;
+  const shownDiff = change && change.area !== 'conflict' && !diffError ? currentDiff : undefined;
   const segments = useMemo(() => !find.open || reviewing ? [] : shownConflict ? conflictSegments(shownConflict)
     : shownDiff?.kind === 'text' ? diffSegments(shownDiff.hunks) : [], [find.open, mode, shownConflict, shownDiff]);
   const localMatches = useMemo(() => findMatches(find.open ? segments : [], findOptions),
@@ -693,8 +710,8 @@ function App() {
   const imageKey = scrollKey('image');
   const imageView = imageViews.current.get(imageKey) ?? { wipe: 50 };
   useLayoutEffect(() => {
-    if (diff?.kind === 'image' || diff?.svg) imageViews.current.set(imageKey, imageView);
-  }, [diff, imageKey, imageView]);
+    if (currentDiff?.kind === 'image' || currentDiff?.svg) imageViews.current.set(imageKey, imageView);
+  }, [currentDiff, imageKey, imageView]);
   function rememberScroll(node: HTMLElement) {
     if (!node.matches(scrollTargets) || node.closest('.history-diffs')) return;
     positions.current.set(scrollKey(node.id || node.classList[0]), [node.scrollLeft, node.scrollTop]);
@@ -706,7 +723,7 @@ function App() {
       const position = positions.current.get(scrollKey(node.id || node.classList[0]));
       if (position) node.scrollTo(...position);
     }
-  }, [identity, Boolean(active), mode, history, selectionKey, comparisonKey, diff, conflict]);
+  }, [identity, Boolean(active), mode, history, selectionKey, comparisonKey, currentDiff, conflict]);
 
   function switchMode(next: Mode) {
     setFocus(undefined);
@@ -723,6 +740,10 @@ function App() {
         ...view,
         fileSelection: mode === 'changes' ? { ...fileSelection, current: selectionKey } : fileSelection,
         selected: reviewing ? selectionKey : selected,
+      });
+      // Only text is kept, because image and audio previews can be large. A tab that is closing keeps nothing.
+      if (next.tabs.some(tab => tab.repository?.id === repo)) lastShown.current.set(identity, {
+        snapshot: active, diff: shownDiff?.kind === 'text' && !reviewing ? { key: diffKey, diff: shownDiff } : undefined,
       });
     }
     updateSession(next);
@@ -795,6 +816,7 @@ function App() {
   function forgetWorktree(common: string, { path, identity }: { path: string; identity: string }) {
     const owner = JSON.stringify([path, identity]);
     views.current.delete(owner);
+    lastShown.current.delete(owner);
     for (const cache of [positions.current, imageViews.current, reading.current]) {
       for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
     }
@@ -952,6 +974,7 @@ function App() {
     if (agentRuns[id]?.result && !agentRuns[id].result.undo) dismissRun(id);
     const owner = JSON.stringify([tab.repository?.id ?? path, tab.repository?.identity]);
     views.current.delete(owner);
+    lastShown.current.delete(owner);
     for (const cache of [positions.current, imageViews.current, reading.current]) {
       for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
     }
@@ -1154,7 +1177,7 @@ function App() {
           <button onClick={() => closeTab(current.path)}>Close tab</button>
         </div>
       </section> :
-      !active ? <Empty title="Loading repository…" detail={current.path} /> : <>
+      !active ? <div className="loading-repository"><Empty title="Loading repository…" detail={current.path} /></div> : <>
         <div className="repo-toolbar">
           <WorktreeMenu key={repo} active={active} name={current.name} busy={busy}
             choose={path => void guarded(async () => { await activateWorktree(path); })}
@@ -1353,7 +1376,7 @@ function App() {
                   textMode={textMode} setTextMode={setTextMode} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}
                   hunkActions={historyHunkActions}
                   viewKey={path => JSON.stringify([identity, comparisonKey, path])} onRendered={() => { revealLine(); revealMatch(); }} /> :
-                <ReviewPane key={imageKey} imageView={imageView} textMode={textMode} setTextMode={setTextMode} change={change} diff={diff} busy={busy} error={diffError}
+                <ReviewPane key={imageKey} imageView={imageView} textMode={textMode} setTextMode={setTextMode} change={change} diff={currentDiff} busy={busy} error={diffError}
                   hunkActions={mode === 'changes' ? (hunk, _index) => <><AgentButtons catalog={agentCatalog} context="hunk" snapshot={active}
                     running={agentRunning} small start={action => startAgent(action, hunkInputs(change, hunk))}
                     only={action => !editsFiles(action) || change.area === 'unstaged' || change.area === 'untracked'} />{blastHunkButton(change, hunk)}</> : undefined}

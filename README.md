@@ -251,7 +251,7 @@ Use the **+** beside **Stashes** to save changes, including untracked files, wit
 
 ## Repositories, branches and remotes
 
-- **Repositories.** Open recent projects in tabs, drag tabs to reorder them and retry disconnected repositories when they become available. Git Warden restores open tabs on restart.
+- **Repositories.** Open recent projects in tabs, drag tabs to reorder them and retry disconnected repositories when they become available. Returning to a tab shows its last view right away while Git Warden checks for changes. Open tabs are restored on restart.
 - **Branches.** Create, switch, rename or delete merged branches, or [clean up all of them at once](#hand-a-merge-to-your-coding-agent). Merge into the current branch or rebase it onto another revision.
 - **Remotes.** Add or remove remotes, edit fetch and push URLs separately, publish a branch, fetch and push. Ahead and behind counts show how the branch compares with its upstream.
 - **Pull.** A normal pull only fast-forwards. If the histories diverge, choose **Pull with merge** or **Pull with rebase**.

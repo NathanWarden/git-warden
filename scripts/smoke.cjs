@@ -1181,6 +1181,29 @@ async function main() {
       workspace.activePath === join(root, activeName);
   }, 'tab order and active tab saved');
 
+  // Going back to a tab draws its last view in the next frame, then picks up what changed in the meantime.
+  const nextFrame = async name => {
+    await selectTab(name);
+    return run(`new Promise(resolve => requestAnimationFrame(() => resolve({
+      loading: [...document.querySelectorAll('.empty h2')].map(item => item.textContent).filter(text => text.startsWith('Loading')),
+      files: [...document.querySelectorAll('.sidebar .file-row strong')].map(item => item.textContent),
+      diff: document.querySelector('.text-diff')?.textContent ?? '',
+    })))`);
+  };
+  await selectTab(missingName);
+  await watch("!!document.querySelector('.repo-toolbar')", 'clean repository');
+  assert.deepEqual(await nextFrame(activeName), { loading: [], files: [], diff: '' });
+  writeFileSync(join(missingRepo, 'away.txt'), 'written while away\n');
+  assert.deepEqual(await nextFrame(missingName), { loading: [], files: [], diff: '' });
+  await watch("document.querySelector('.text-diff')?.textContent.includes('written while away')", 'change made while the tab was in the background');
+  await selectTab(activeName);
+  const returned = await nextFrame(missingName);
+  assert.deepEqual([returned.loading, returned.files], [[], ['away.txt']]);
+  assert.match(returned.diff, /written while away/);
+  rmSync(join(missingRepo, 'away.txt'));
+  await selectTab(activeName);
+  await watch("!!document.querySelector('.repo-toolbar')", 'original tab active again');
+
   const activeFolder = join(root, activeName);
   const inActive = (...args) => git(['-C', activeFolder, ...args]);
   inActive('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'Base');

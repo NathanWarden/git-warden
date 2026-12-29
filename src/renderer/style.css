@@ -371,6 +371,9 @@ mark.find-current { background: var(--warn); color: var(--primary-ink); outline:
 .empty { min-height: 120px; display: flex; flex: 1; flex-direction: column; gap: 8px; align-items: center; justify-content: center; text-align: center; padding: 24px; }
 .empty-icon { width: 50px; height: 50px; display: grid; place-items: center; background: var(--raised); color: var(--accent); border: 1px solid var(--line); border-radius: 13px; margin-bottom: 3px; }
 .empty h2 { font-size: 16px; }
+/* Most repositories open before this shows, so opening one does not flash the message. */
+.loading-repository { flex: 1; min-height: 0; display: flex; animation: appear 0s 300ms backwards; }
+@keyframes appear { from { visibility: hidden; } }
 .empty p { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 640px; }
 .statusbar { height: 31px; border-top: 1px solid var(--line); background: var(--bar); flex: none; padding: 0 17px; color: var(--muted); display: flex; align-items: center; gap: 8px; font-size: 11px; }
 .statusbar span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
