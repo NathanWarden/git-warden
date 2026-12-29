@@ -90,12 +90,14 @@ export function conflictInputs(change: Change, conflict: Conflict, working?: str
 }
 
 /** Buttons for actions shown in a context other than the Agent menu. */
-export function AgentButtons({ catalog, context, snapshot, running, start, small, only }: {
+export function AgentButtons({ catalog, context, snapshot, running, start, small, only, unavailable }: {
   catalog?: AgentCatalog; context: AgentContext; snapshot: Snapshot; running: boolean; start: (action: AgentAction) => void;
   small?: boolean; only?: (action: AgentAction) => boolean;
+  /** Why every action here is disabled, when the view has nothing for them to work on. */
+  unavailable?: string;
 }) {
   return <>{agentActions(catalog, context).filter(action => only?.(action) ?? true).map(action => {
-    const blocker = running ? 'An agent action is already running.' : agentBlocker(action, snapshot);
+    const blocker = unavailable ?? (running ? 'An agent action is already running.' : agentBlocker(action, snapshot));
     return <button type="button" key={action.name} className={'agent-button' + (small ? ' small' : '')} disabled={Boolean(blocker)}
       title={blocker ?? action.description} onClick={() => start(action)}><Sparkles size={small ? 13 : 15} /> {action.name}</button>;
   })}</>;

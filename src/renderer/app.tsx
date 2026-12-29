@@ -999,6 +999,11 @@ function App() {
       .finally(() => { if (latestRepo.current === id) void refresh(id); });
   }
 
+  /** Runs a Branch tab action against the base chosen there, so the agent reads the same changes the tab shows. */
+  function startBranchAgent(action: AgentAction) {
+    startAgent(action, branchBase ? { baseRef: branchBase } : baseRemote ? { remote: baseRemote } : {});
+  }
+
   function undoAgent() {
     if (!repo) return;
     const id = repo;
@@ -1178,7 +1183,8 @@ function App() {
               onClick={() => ask('Publish branch', 'publish', [{ label: 'Remote', options: remotes, value: destination?.remote }], { branch: active.branch })}><ArrowUp size={15} /> Publish</button>}
             <button onClick={() => setShowRemotes(true)}>Remotes</button>
           </div>
-          <AgentMenu catalog={agentCatalog} snapshot={active} running={agentRunning} reload={loadAgents} start={startAgent}
+          <AgentMenu catalog={agentCatalog} snapshot={active} running={agentRunning} reload={loadAgents}
+            start={action => action.contexts.includes('branch') ? startBranchAgent(action) : startAgent(action)}
             chooseRemote={action => setForm({ title: action.name, button: action.name,
               fields: [{ label: 'Remote', options: remotes, value: upstreamRemote ?? destination?.remote }],
               submit: ([remote]) => startAgent(action, { remote }) })}
@@ -1272,7 +1278,9 @@ function App() {
               progress={pending ? (scan?.done ?? 0) + ' / ' + namedChanges.length + ' files scanned' : undefined} skipped={scan?.skipped} input={findInput} files={fileStatus}
               close={() => setFind(state => ({ ...state, open: false }))} />}
             {mode === 'branch' && <BranchHeader active={active} state={branchReview} base={branchBase} setBase={setBranchBase}
-              showCommits={() => switchMode('history')} blast={() => openBlast('branch')} />}
+              showCommits={() => switchMode('history')} blast={() => openBlast('branch')}
+              actions={<AgentButtons catalog={agentCatalog} context="branch" snapshot={active} running={agentRunning} start={startBranchAgent}
+                unavailable={branchReview?.view?.commits ? undefined : 'There are no branch commits to send to the agent.'} />} />}
             {mode === 'history' && (commit || comparison) && <div className="history-header">
               <div><h2>{comparison ? 'Revision comparison' : <Marked id="subject" text={commit?.subject || '(no subject)'} />}</h2>
                 <div className="history-meta"><p>{comparison ? comparison.map(ref => choices([ref])[0].name).join(' → ') : [

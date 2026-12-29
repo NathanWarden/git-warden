@@ -1499,6 +1499,7 @@ async function main() {
     writeFileSync(${JSON.stringify(join(root, 'agent-prompt.txt'))}, prompt);
     const revise = /^In (.+), change/.exec(prompt);
     if (prompt.includes('Explain what each side changed')) console.log('Both sides rewrote collision.txt.');
+    else if (prompt.startsWith('Summarize what this branch')) console.log('Visitors get a new guide.');
     else if (prompt.startsWith('Explain what this change')) console.log('It repeats the linked edit.');
     else if (revise) { writeFileSync(revise[1], 'revised by agent\\n'); console.log('Shortened ' + revise[1]); }
     else if (prompt.startsWith('Group these staged files')) console.log(JSON.stringify([
@@ -1617,6 +1618,27 @@ async function main() {
   await agentDone('Created 2 commits.');
   assert.equal(git(['-C', linkedFolder, 'log', '-2', '--format=%s']).trim(), 'Add tests\nAdd guide');
   await dismissAgent();
+  // The Branch tab and the Agent menu both summarize against the base chosen in the tab.
+  git(['-C', linkedFolder, 'branch', 'summary-base', 'HEAD^']);
+  await run("document.querySelector('[aria-label=\"Refresh repository\"]').click()");
+  await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('Branch')).click()");
+  await watch("!!document.querySelector('.branch-base option[value=\"refs/heads/summary-base\"]')", 'summary base listed');
+  await setControl('.branch-base select', 'refs/heads/summary-base');
+  await watch("document.querySelector('.branch-header .description-toggle')?.textContent === '1 commit'", 'summary base chosen');
+  const summarizeButtons = ["document.querySelector('.branch-header .agent-button')", agentItem('Summarize branch')];
+  for (const button of summarizeButtons) {
+    writeFileSync(join(root, 'agent-prompt.txt'), '');
+    await watch(`!!${button} && !${button}.disabled`, 'Summarize branch available');
+    await run(`${button}.click()`);
+    await agentDone('The agent replied.');
+    assert.equal(await run("document.querySelector('.agent-answer').textContent"), 'Visitors get a new guide.');
+    assert.match(agentPrompt(), /compared with summary-base,[\s\S]*oldest first:\n- Add tests\n\nAll changes/);
+    await dismissAgent();
+  }
+  await setControl('.branch-base select', '');
+  await run("document.querySelector('.view-tabs button:first-child').click()");
+  await watch("!!document.querySelector('#commit-summary')", 'back to Changes after the summary');
+  git(['-C', linkedFolder, 'branch', '-D', 'summary-base']);
   await setDraft('Linked draft');
   await run("document.querySelector('.settings-button').click()");
   await run("[...document.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Reset agent actions').click()");

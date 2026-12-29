@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Radar } from 'lucide-react';
 import type { BranchFocus, BranchReview, Snapshot } from '../shared';
 import { message } from './message';
@@ -55,8 +56,8 @@ export function branchEmpty(state: BranchState | undefined): { title: string; de
     : `${branch} has no commits that aren’t on ${base.name}.` };
 }
 
-export function BranchHeader({ active, state, base, setBase, showCommits, blast }: {
-  active: Snapshot; state?: BranchState; base?: string; setBase: (base?: string) => void; showCommits: () => void; blast: () => void;
+export function BranchHeader({ active, state, base, setBase, showCommits, blast, actions }: {
+  active: Snapshot; state?: BranchState; base?: string; setBase: (base?: string) => void; showCommits: () => void; blast: () => void; actions?: ReactNode;
 }) {
   const view = state?.view;
   const branch = active.branch === '(detached)' ? 'Detached HEAD' : active.branch;
@@ -77,6 +78,7 @@ export function BranchHeader({ active, state, base, setBase, showCommits, blast 
     <div className="file-actions">
       <button disabled={!view?.commits} onClick={blast} title="Show what depends on this branch’s changes and how risky they are">
         <Radar size={15} /> Blast radius</button>
+      {actions}
     </div>
   </div>;
 }

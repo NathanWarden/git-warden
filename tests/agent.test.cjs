@@ -62,7 +62,7 @@ async function fixture(t) {
 
 test('the default actions file parses, and bad files name the problem', () => {
   const parsed = parseCatalog(JSON.stringify(defaultCatalog));
-  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
+  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
   assert.equal(parsed.agents.claude.name, 'Claude Code');
   assert.throws(() => parseCatalog('{'), /not valid JSON/);
   assert.throws(() => parseCatalog(JSON.stringify({ agents: {}, actions: [] })), /at least one agent/);
@@ -193,6 +193,38 @@ test('Draft commit message sends the staged diff and returns only the message', 
   assert.match(text, /recent commit subjects:\nStart the guide\n/);
 });
 
+test('Summarize branch sends only the commits since the branch left its base', async t => {
+  const { work, other, run, prompt } = await fixture(t);
+  await writeFile(join(other, 'notes.md'), 'Later work on main.\n');
+  git(other, 'add', '.');
+  git(other, 'commit', '-qm', 'Add notes');
+  git(other, 'push', '-q', 'origin', 'main');
+  git(work, 'fetch', '-q');
+  const summarize = inputs => run(action('Summarize branch'), 'edit', undefined, inputs);
+  assert.equal((await summarize()).message, 'ridge has no commits that aren’t on origin/main.');
+  await writeFile(join(work, 'guide.md'), '# Guide\n\nClimb the ridge.\n');
+  git(work, 'commit', '-qam', 'Suggest the ridge', '-m', 'The lake path floods.');
+  git(work, 'branch', 'release');
+  await writeFile(join(work, 'map.md'), 'Ridge map\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-qm', 'Add a map');
+  await writeFile(join(work, 'guide.md'), 'Uncommitted edit\n');
+
+  const result = await summarize();
+  assert.deepEqual([result.status, result.message, result.undo], ['done', 'The agent replied.', false]);
+  assert.match(result.answer, /Describe the ridge/);
+  const text = await prompt();
+  assert.match(text, /compared with origin\/main,/);
+  assert.match(text, /oldest first:\n- Suggest the ridge\n  The lake path floods\.\n- Add a map\n\nAll changes/);
+  assert.match(text, /\+Climb the ridge\.[\s\S]*\+Ridge map/);
+  assert.doesNotMatch(text, /Later work on main|Uncommitted edit/);
+
+  assert.equal((await summarize({ baseRef: 'refs/heads/release' })).status, 'done');
+  const chosen = await prompt();
+  assert.match(chosen, /compared with release,[\s\S]*oldest first:\n- Add a map\n/);
+  assert.doesNotMatch(chosen, /Climb the ridge/);
+});
+
 test('a missing agent command and cancellation are reported', async t => {
   const { work, tree, run } = await fixture(t);
   await writeFile(join(work, 'guide.md'), 'Changed\n');
@@ -269,10 +301,10 @@ test('adds new built-in actions to an older actions file once', () => {
   const older = JSON.stringify({ agents: defaultCatalog.agents, actions: [action('Update from main'), action('Draft commit message'), custom] });
   // Nothing recorded yet: an older file only gains the actions it lacks that were never offered.
   const upgraded = addNewDefaults(older, first);
-  assert.deepEqual(upgraded.added, ['Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
+  assert.deepEqual(upgraded.added, ['Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
   assert.deepEqual(parseCatalog(upgraded.text).actions.map(item => item.name),
-    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
-  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Blast radius']);
+    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
+  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
   // Once offered, a removed action stays removed.
   assert.deepEqual(addNewDefaults(older, defaultCatalog.actions.map(item => item.name)), { added: [] });
 });

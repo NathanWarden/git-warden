@@ -154,6 +154,8 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
       console.log(JSON.stringify({ risk: 46, summary: 'The new distance and climb flow into the trail guide and the summit marker list.',
         reasons: ['The guide quotes the route distance in prose', 'Adding a summit marker changes what the marker list shows'],
         dependents: [{ path: 'guide.md', reason: 'Describes the North Pass distance' }, { path: 'src/markers.js', reason: 'Lists the markers this route uses' }] }));
+    } else if (prompt.startsWith('Summarize what this branch')) {
+      console.log('The North Pass route now describes the winter trip instead of the summer one.\\n\\n- The listed distance is shorter, at 6.1 km instead of 8.4 km.\\n- The ranger hut is now marked on the route.');
     } else if (prompt.startsWith('Explain')) {
       console.log('Lengthens the North Pass route from 8.4 to 9.2 km and raises the climb from 610 to 675 m to match the new summit marker.\\n\\nCheck that the trail guide quotes the same distance.');
     } else {
@@ -371,6 +373,10 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   openBranch('winter', { file: 'src/routes.js', line: 7 });
   await watch("document.querySelector('.branch-header .description-toggle')?.textContent === '3 commits' && document.querySelectorAll('tr[data-target]').length === 2 && document.querySelectorAll('.history-file .hunk').length === 2", 'branch review');
   await capture('branch');
+  await click('.branch-header .agent-button');
+  await watch("!!document.querySelector('.agent-bar[data-status=done] .agent-answer')", 'branch summary');
+  await capture('branch-summary');
+  await click('[aria-label="Dismiss agent result"]');
   await click('.view-tabs button');
   const remoteBranches = ['origin/autumn-colors', 'origin/hut-hours', 'origin/main', 'upstream/main', 'upstream/trail-signs'];
   for (const name of remoteBranches) git('update-ref', 'refs/remotes/' + name, 'main');

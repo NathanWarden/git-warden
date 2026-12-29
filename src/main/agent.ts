@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { access, constants, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { reviewBranch } from './branch';
 import { redact } from './git';
 import type { Worktree } from './git';
 import type { AgentAction, AgentCommand, AgentContext, AgentInputs, AgentRequirement, AgentResult, AgentStep, Snapshot } from '../shared';
@@ -43,6 +44,22 @@ The hunk, as a diff of the current file:
 
 Edit only {file}, and keep your changes inside or right next to those lines. Do not stage, commit or run any Git \
 command that changes the repository. Finish with one sentence describing what you changed.`;
+
+const branchPrompt = `Summarize what this branch changes compared with {branchBase}, for someone who does not write code.
+
+Say what will be different for the people who use or run this project, and why it matters if the commits make that \
+clear. Use everyday words. Leave out file names, function names and technical terms, or explain a term if you cannot \
+avoid it. If nothing changes for users, say so and describe the benefit in one plain sentence. Describe only what the \
+commits and diff show, and do not guess at reasons.
+
+Reply with only the summary: one sentence with the main point, then, if it helps, up to four short lines that each start \
+with "- ". Use plain text without headings, bold or code formatting. Do not edit any files.
+
+Commits, oldest first:
+{branchCommits}
+
+All changes on the branch:
+{branchDiff}`;
 
 const blastPrompt = `Estimate the blast radius of this change: {scope}.
 
@@ -118,6 +135,12 @@ export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: Ag
       steps: [{ agent: revisePrompt, mode: 'edit' }],
     },
     {
+      name: 'Summarize branch',
+      description: 'Ask the agent for a short, plain-language summary of what this branch changes.',
+      contexts: ['menu', 'branch'],
+      steps: [{ agent: branchPrompt, mode: 'read' }],
+    },
+    {
       name: 'Blast radius',
       description: 'Ask the agent what depends on a change and how risky it is. Runs from the Blast radius tab.',
       contexts: ['blast'],
@@ -140,7 +163,7 @@ export function addNewDefaults(text: string, offered: string[]): { text?: string
   return { text: JSON.stringify(data, null, 2) + '\n', added: missing.map(action => action.name) };
 }
 
-const contexts: AgentContext[] = ['menu', 'operation', 'commit', 'hunk', 'conflict', 'blast'];
+const contexts: AgentContext[] = ['menu', 'operation', 'commit', 'hunk', 'conflict', 'branch', 'blast'];
 const requirements: AgentRequirement[] = ['clean', 'staged', 'conflicts', 'noOperation', 'remote'];
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
@@ -212,7 +235,8 @@ export function parseCatalog(text: string): { agents: Record<string, AgentComman
 const variable = /\{([A-Za-z]+)\}/g;
 /** Values the Blast radius tab passes: what was measured, the changed files and the diff. */
 export const blastVariables = ['scope', 'changedFiles', 'diff'] as const;
-const known = new Set(['branch', 'base', 'remote', 'upstream', 'operation', 'conflictedFiles', 'stagedDiff', 'recentCommits', 'repoName', ...blastVariables, ...agentInputs]);
+const known = new Set(['branch', 'base', 'remote', 'upstream', 'operation', 'conflictedFiles', 'stagedDiff', 'recentCommits', 'repoName',
+  'branchBase', 'branchCommits', 'branchDiff', ...blastVariables, ...agentInputs]);
 
 /** Replaces known `{name}` variables in one pass, so values are never expanded again. Unknown names stay as written. */
 export function fill(template: string, values: Record<string, string>): string {
@@ -220,6 +244,14 @@ export function fill(template: string, values: Record<string, string>): string {
 }
 
 const diffLimit = 120_000;
+const commitsLimit = 20_000;
+
+/** Reads a diff with its file summary first, shortened to fit in a prompt. */
+async function promptDiff(tree: Worktree, args: string[]): Promise<string> {
+  const diff = (await tree.run(['diff', ...args, '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch'],
+    { limit: 4 * 1024 * 1024 }).catch(() => tree.run(['diff', ...args, '--stat']))).toString('utf8');
+  return diff.length > diffLimit ? diff.slice(0, diffLimit) + '\n[Diff shortened to fit. Use the summary above for the rest.]' : diff;
+}
 
 async function variables(tree: Worktree, action: AgentAction, templates: string[], inputs: AgentInputs,
   values: Record<string, string> = {}): Promise<Record<string, string>> {
@@ -232,6 +264,16 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
   const remoteNames = async () => line(await tree.run(['remote'])).split('\n').filter(Boolean);
   if (inputs.remote !== undefined && !(await remoteNames()).includes(inputs.remote)) throw new Error('Choose a configured remote.');
   const status = () => tree.status();
+  let compared: Promise<{ base: string; range: [string, string] }> | undefined;
+  /** The commits the Branch tab shows: everything on the branch since it split from its base. */
+  const branchRange = () => compared ??= (async () => {
+    const { branch, base, commits, onMain, review } = await reviewBranch(tree, { base: inputs.baseRef, remote: inputs.remote });
+    if (!commits) {
+      throw new Error(onMain ? `${branch} is the main branch, so there is nothing to compare. Switch to another branch first.`
+        : `${branch} has no commits that aren’t on ${base.name}.`);
+    }
+    return { base: base.name, range: [review.comparison.base!, review.comparison.target] };
+  })();
   const get = (name: string): Promise<string> => {
     if (Object.hasOwn(fixed, name)) return Promise.resolve(fixed[name]);
     let value = cache.get(name);
@@ -280,12 +322,16 @@ async function variables(tree: Worktree, action: AgentAction, templates: string[
         const files = (await status()).changes.filter(item => item.area === 'conflict').map(item => '- ' + item.path);
         return files.join('\n') || '(none)';
       }
-      case 'stagedDiff': {
-        const diff = (await tree.run(['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch'],
-          { limit: 4 * 1024 * 1024 }).catch(() => tree.run(['diff', '--cached', '--stat']))).toString('utf8');
-        return diff.length > diffLimit ? diff.slice(0, diffLimit) + '\n[Diff shortened to fit. Use the summary above for the rest.]' : diff;
+      case 'stagedDiff': return promptDiff(tree, ['--cached']);
+      case 'branchBase': return (await branchRange()).base;
+      case 'branchDiff': return promptDiff(tree, (await branchRange()).range);
+      case 'branchCommits': {
+        const log = line(await tree.run(['log', '--reverse', '--no-merges', '-n', '200', '--format=- %s%n%w(0,2,2)%b%w(0,0,0)',
+          (await branchRange()).range.join('..')])).replace(/\n\s*\n/g, '\n');
+        return (log.length > commitsLimit ? log.slice(0, commitsLimit) + '\n[Commit list shortened to fit.]' : log) || '(only merges)';
       }
       case 'file': case 'hunk': case 'hunkLines': throw new Error('Start this action from a diff hunk or a conflicted file.');
+      case 'baseRef': throw new Error('Choose a branch under Compared with in the Branch tab first.');
       case 'input': throw new Error('This action needs your instructions. Add an "input" question to it.');
       case 'scope': case 'changedFiles': case 'diff': throw new Error('Start this action from the Blast radius tab.');
       case 'recentCommits': return line(await tree.run(['log', '-n', '10', '--format=%s'], { allowed: [128] })) || '(no commits yet)';

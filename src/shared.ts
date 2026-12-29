@@ -139,11 +139,14 @@ export function ignoreSuggestions(paths: string[], base: string) {
 }
 /**
  * Where an agent action appears: the Agent menu, the merge or rebase bar, the commit form, each diff hunk, a conflicted
- * file, or the Blast radius tab.
+ * file, the Branch tab, or the Blast radius tab.
  */
-export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk' | 'conflict' | 'blast';
-/** Values the app passes from where an action was started, such as the diff hunk or a chosen remote. */
-export const agentInputs = ['file', 'hunk', 'hunkLines', 'input', 'remote'] as const;
+export type AgentContext = 'menu' | 'operation' | 'commit' | 'hunk' | 'conflict' | 'branch' | 'blast';
+/**
+ * Values the app passes from where an action was started, such as the diff hunk or a chosen remote. `baseRef` is the full
+ * ref of the branch chosen under Compared with.
+ */
+export const agentInputs = ['file', 'hunk', 'hunkLines', 'input', 'remote', 'baseRef'] as const;
 export type AgentInputs = Partial<Record<typeof agentInputs[number], string>>;
 /** A state the repository must be in before the action runs. */
 export type AgentRequirement = 'clean' | 'staged' | 'conflicts' | 'noOperation' | 'remote';
