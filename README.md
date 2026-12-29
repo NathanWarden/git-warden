@@ -74,24 +74,36 @@ The **Agent** menu runs one-click actions with a coding agent CLI installed on y
 
   ![The Commit button reads Group 2 files into commits and shows a dot while Alt is held](docs/screenshots/generated/grouped-commit.png)
 
-- **Update from main** fetches the remote’s main branch and merges it into your branch. If the merge stops with conflicts, the agent resolves them. Hold Option on macOS, or Alt on Windows and Linux, while choosing it to pick the remote, such as the original project when you work on a fork. This works for any action in the menu that uses `{remote}`.
-- **Resolve conflicts** appears in the merge or rebase bar and asks the agent to resolve the conflicted files.
+- **Update from main** fetches the remote’s main branch and merges it into your branch. If the merge stops with conflicts, the agent resolves them and Git Warden commits the merge. Hold Option on macOS, or Alt on Windows and Linux, while choosing it to pick the remote, such as the original project when you work on a fork. This works for any action in the menu that uses `{remote}`.
+- **Resolve conflicts** appears in the merge or rebase bar and asks the agent to resolve the conflicted files and leaves them for you to review.
 - **Draft commit message** appears under the commit form. It sends the staged diff and your recent commit subjects to the agent and fills in the summary and description.
 - **Commit with an empty summary** to let the agent write the message. If nothing is staged, every change is staged first and the agent writes the message for all of them. Git Warden commits with that message right away. If you type a summary, **Commit** works as usual and doesn’t use the agent.
 - **Explain conflict** appears on each conflicted file. The agent gets the conflicted sections with a few lines around them, or all three versions if the markers are gone. It explains what each side changed and how to combine them, without editing anything.
 - **Blast radius** runs from the [Blast radius tab](#see-how-far-a-change-reaches). It sends the change, the changed files and a description of what was measured, and expects a JSON reply with a risk score, reasons and dependent files.
 - **Summarize branch** gives you a short summary of a branch in everyday language, for someone who doesn’t write code. Choose it in the menu or in the [Branch tab](#review-everything-a-branch-changes). It uses the base chosen under **Compared with** and sends the agent the commit messages and combined diff. Uncommitted changes are left out, and very long diffs are shortened.
+- **Clean up merged branches** finds local branches whose work is already on the remote’s main branch and lets you choose which to delete, along with their worktrees.
+
+  ![The cleanup dialog with two merged branches checked and one that only the agent considers merged left unchecked](docs/screenshots/generated/cleanup.png)
+
+  - Git Warden fetches first and drops remote branches that were deleted on the remote. Git then finds regular, squash and rebase merges. The agent is only asked about branches Git can’t decide on, up to 30 at a time.
+  - Branches that Git verified start checked. A branch starts unchecked if only the agent considers it merged, or if its worktree has ignored files or unsaved drafts that would be lost.
+  - The current branch, main branches, `develop` and new branches without commits stay. So do branches whose worktree has changes, is locked, is open in a tab or isn’t trusted yet. The result lists the merged branches it kept and why.
+  - Branches on the remote are never deleted. **Agent output** shows the full commit ID of each deleted branch, so you can restore one with `git branch <name> <commit>`.
 - **Explain hunk** and **Revise hunk** appear on each hunk in **Changes**. Explain also appears on hunks in **History** and revision comparisons, and shows the agent’s answer above the diff. Revise asks what to change, then lets the agent edit only those lines. It appears on unstaged hunks, and the edit shows up as a normal unstaged change.
 
 ![The agent resolved the guide conflict and its output sits at the bottom above the status bar, with the combined text in the Working result](docs/screenshots/generated/agent.png)
 
-The agent edits the files but never stages them. Each one stays in **Conflicts** until you check its **Working result** and stage it. A bar at the bottom of the window, just above the status bar, shows each step and the agent’s output while the action runs. Use **Cancel** to stop it. After **Update from main**, **Undo** aborts the merge and resets the branch to where it started, keeping new untracked files.
+After **Update from main**, look over the merge commit in **History**. If a conflict still needs you, Git Warden leaves the merge open and names the files. This happens when conflict markers remain or when both sides changed an image or other binary file and the agent didn’t choose a version. New files are never added to the merge commit.
+
+**Resolve conflicts** edits the files but doesn’t stage them. Each one stays in **Conflicts** until you check its **Working result** and stage it.
+
+A bar at the bottom of the window, just above the status bar, shows each step and the agent’s output while the action runs. Use **Cancel** to stop it. After **Update from main**, **Undo** removes the merge, or aborts it if it is still open, and resets the branch to where it started, keeping new untracked files.
 
 ![The agent explains a route hunk above the side-by-side diff, with Explain hunk, Revise hunk and Blast radius beside Stage hunk](docs/screenshots/generated/hunk-agent.png)
 
 ![The Agent menu with Update from main available and the other actions explaining what they need](docs/screenshots/generated/agent-menu.png)
 
-Git Warden uses the first agent it finds installed, so a computer with only Codex runs Codex. To always use one agent, choose it in **Settings**, where agents that can’t be found are marked. Choose **Edit actions…** to change the actions file, a JSON file in Git Warden’s settings folder. When an update adds a built-in action, Git Warden adds it to your file once; actions you delete stay deleted. **Reset agent actions** in **Settings** restores the built-in file after asking first. Each action lists Git argument lists and agent prompts to run in order, with placeholders such as `{branch}`, `{base}`, `{remote}`, `{conflictedFiles}`, `{stagedDiff}` and `{recentCommits}`. Actions shown on hunks or conflicted files also get `{file}`, `{hunk}` and `{hunkLines}`, and an action with an `input` question asks it first and passes the answer as `{input}`. For a whole branch, use `{branchBase}`, `{branchCommits}` and `{branchDiff}`, and add `branch` to an action’s `contexts` to show it in the Branch tab. The Blast radius action gets `{scope}`, `{changedFiles}` and `{diff}`. Each agent has a command for steps that edit files and one for steps that only answer. Git Warden passes the prompt on standard input and uses your login shell’s `PATH` to find the command. Actions that need a clean tree, staged changes or conflicts are disabled until the repository is ready, and the menu says why.
+Git Warden uses the first agent it finds installed, so a computer with only Codex runs Codex. To always use one agent, choose it in **Settings**, where agents that can’t be found are marked. Choose **Edit actions…** to change the actions file, a JSON file in Git Warden’s settings folder. When an update adds a built-in action, Git Warden adds it to your file once; actions you delete stay deleted. When an update improves a built-in action, your file gets the new version unless you edited that action. **Reset agent actions** in **Settings** restores the built-in file after asking first. Each action lists Git argument lists and agent prompts to run in order, with placeholders such as `{branch}`, `{base}`, `{remote}`, `{conflictedFiles}`, `{stagedDiff}` and `{recentCommits}`. To commit a merge after the agent resolves it, add `"commit": true` to an agent step that has `"when": "conflicts"`; remove it from **Update from main** to review the files first. Actions shown on hunks or conflicted files also get `{file}`, `{hunk}` and `{hunkLines}`, and an action with an `input` question asks it first and passes the answer as `{input}`. For a whole branch, use `{branchBase}`, `{branchCommits}` and `{branchDiff}`, and add `branch` to an action’s `contexts` to show it in the Branch tab. The Blast radius action gets `{scope}`, `{changedFiles}` and `{diff}`, and the cleanup action gets `{cleanupBase}`, `{cleanupBranches}` and `{cleanupCommits}`. Each agent has a command for steps that edit files and one for steps that only answer. Git Warden passes the prompt on standard input and uses your login shell’s `PATH` to find the command. Actions that need a clean tree, staged changes or conflicts are disabled until the repository is ready, and the menu says why.
 
 ## Review everything a branch changes
 
@@ -158,9 +170,9 @@ To open a branch or worktree in Git Warden, run `git-warden <folder> --branch <n
 
 ## Switch worktrees without losing your place
 
-Open the repository menu to see branches, folders and change counts for trusted worktrees. Create a worktree with a new or existing branch, choose whether to switch immediately, or review a linked worktree before removing it.
+Open the repository menu to see branches, folders and change counts for trusted worktrees. Type in the search box to filter worktrees by branch or folder. Create a worktree with a new or existing branch, choose whether to switch immediately, or review a linked worktree before removing it.
 
-![Worktree menu with three changes on main and a second worktree awaiting trust](docs/screenshots/generated/worktrees.png)
+![Worktree menu with a search box, three changes on main and a second worktree awaiting trust](docs/screenshots/generated/worktrees.png)
 
 Each worktree keeps its own commit draft. When you switch back during a session, Git Warden restores your selected file and scroll position. It also keeps unfinished conflict edits available for recovery if the file changes elsewhere.
 
@@ -240,7 +252,7 @@ Use the **+** beside **Stashes** to save changes, including untracked files, wit
 ## Repositories, branches and remotes
 
 - **Repositories.** Open recent projects in tabs, drag tabs to reorder them and retry disconnected repositories when they become available. Git Warden restores open tabs on restart.
-- **Branches.** Create, switch, rename or delete merged branches. Merge into the current branch or rebase it onto another revision.
+- **Branches.** Create, switch, rename or delete merged branches, or [clean up all of them at once](#hand-a-merge-to-your-coding-agent). Merge into the current branch or rebase it onto another revision.
 - **Remotes.** Add or remove remotes, edit fetch and push URLs separately, publish a branch, fetch and push. Ahead and behind counts show how the branch compares with its upstream.
 - **Pull.** A normal pull only fast-forwards. If the histories diverge, choose **Pull with merge** or **Pull with rebase**.
 - **Choose a remote.** Hold Option on macOS, or Alt on Windows and Linux, while clicking **Fetch**, **Pull**, **Pull with merge**, **Pull with rebase** or **Push** to pick the remote for that one action. A [dot](#keyboard-shortcuts) marks these buttons while you hold the key. Pull and push use the branch with the same name on that remote, or your upstream branch if the remote is the one you track. Your upstream doesn’t change. Without the key, **Fetch** covers every remote. **Publish** and **Push tag** always ask.
@@ -251,7 +263,7 @@ Use the **+** beside **Stashes** to save changes, including untracked files, wit
 
 Use Command in place of Ctrl on macOS for the actions below.
 
-Hold Option on macOS, or Alt on Windows and Linux, to see which buttons have an alternate behavior. A dot in a button’s upper right corner means that clicking it now does something different from a normal click. For fetch, pull, push and **Update from main**, the alternate behavior is choosing a remote.
+Hold Option on macOS, or Alt on Windows and Linux, to see which buttons have an alternate behavior. A dot in a button’s upper right corner means that clicking it now does something different from a normal click. For fetch, pull, push, **Update from main** and **Clean up merged branches**, the alternate behavior is choosing a remote.
 
 ![Fetch, Pull and Push with a dot in the upper right corner while Option is held](docs/screenshots/generated/option-held.png)
 
@@ -267,7 +279,7 @@ Hold Option on macOS, or Alt on Windows and Linux, to see which buttons have an 
 | Ctrl+U | Unstage selected staged files |
 | Ctrl+J | Review a discard or deletion before confirming |
 | Option-click (macOS) / Alt-click **Commit** | Let the agent group two or more files into commits when the summary and description are empty |
-| Option-click (macOS) / Alt-click | Choose the remote for a fetch, pull, push or **Update from main** |
+| Option-click (macOS) / Alt-click | Choose the remote for a fetch, pull, push, **Update from main** or **Clean up merged branches** |
 | Left / Right / Home / End on the sidebar divider | Resize Changes, Branch and History |
 | Shift+F10 | Open the focused file’s menu |
 

@@ -2,7 +2,10 @@ import { execFile, spawn } from 'node:child_process';
 import { access, constants, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { reviewBranch } from './branch';
+import { cleanUp } from './cleanup';
+import type { CleanupHost } from './cleanup';
 import { redact } from './git';
 import type { Worktree } from './git';
 import type { AgentAction, AgentCommand, AgentContext, AgentInputs, AgentRequirement, AgentResult, AgentStep, Snapshot } from '../shared';
@@ -16,6 +19,16 @@ Resolve every conflict in those files so the result keeps the intent of both sid
 Edit other files only when the result would not build without it. Do not stage, commit, abort or run any other Git \
 command that changes the repository: the user reviews and stages each file. Finish with a short summary of how you \
 resolved each file.`;
+
+const mergePrompt = `Git stopped a {operation} into {branch} with conflicts in these files:
+{conflictedFiles}
+
+Resolve every conflict in those files so the result keeps the intent of both sides. Remove all conflict markers. If a \
+listed file has no markers because one side deleted it, delete it or keep it, whichever fits the changes. Edit other \
+tracked files only when the result would not build without it, and do not create files. Do not stage, commit, abort or run \
+any other Git command that changes the repository: Git Warden commits the merge when you finish. If you cannot tell how to \
+resolve a conflict, leave its markers in place so the user can decide. Finish with a short summary of how you resolved \
+each file.`;
 
 const commitPrompt = `Write a commit message for the staged changes below. Match the style of these recent commit subjects:
 {recentCommits}
@@ -61,6 +74,24 @@ Commits, oldest first:
 All changes on the branch:
 {branchDiff}`;
 
+const cleanupPrompt = `Decide which of these Git branches were already merged into {cleanupBase}. Git found commits on them that \
+are not in {cleanupBase}, but a squash merge or a rebase with later edits can hide a merge.
+
+Compare each branch with the history of {cleanupBase}. Look for a commit there that carries the same work, and check the \
+diffs with read-only commands such as git log, git show and git diff. A similar subject or a deleted remote branch is a \
+hint, not proof. If any of the branch's work is missing from {cleanupBase}, or you are unsure, leave the branch out. Do not \
+edit files, delete anything or run any command that changes the repository: the user confirms each deletion.
+
+Reply with only a JSON array, with no code fences or commentary, that lists the merged branches:
+[{"branch": "exact/name", "reason": "One short sentence naming the commit that has its work"}]
+Reply with [] if none were merged.
+
+Branches:
+{cleanupBranches}
+
+Latest commits on {cleanupBase}, newest first:
+{cleanupCommits}`;
+
 const blastPrompt = `Estimate the blast radius of this change: {scope}.
 
 Changed files:
@@ -92,13 +123,13 @@ export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: Ag
   actions: [
     {
       name: 'Update from main',
-      description: 'Fetch the main branch, merge it into this branch, and let the agent resolve any conflicts.',
+      description: 'Fetch the main branch and merge it into this branch. The agent resolves any conflicts and the merge is committed.',
       contexts: ['menu'],
       requires: ['clean', 'noOperation', 'remote'],
       steps: [
         { git: ['fetch', '{remote}', '{base}'] },
         { git: ['merge', '--no-edit', '{remote}/{base}'], conflicts: 'allow' },
-        { agent: resolvePrompt, mode: 'edit', when: 'conflicts' },
+        { agent: mergePrompt, mode: 'edit', when: 'conflicts', commit: true },
       ],
     },
     {
@@ -141,6 +172,16 @@ export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: Ag
       steps: [{ agent: branchPrompt, mode: 'read' }],
     },
     {
+      name: 'Clean up merged branches',
+      description: 'Find local branches already merged into the main branch, then choose which to delete with their worktrees.',
+      contexts: ['menu'],
+      requires: ['noOperation', 'remote'],
+      steps: [
+        { git: ['fetch', '--prune', '{remote}'] },
+        { agent: cleanupPrompt, mode: 'read', output: 'cleanup' },
+      ],
+    },
+    {
       name: 'Blast radius',
       description: 'Ask the agent what depends on a change and how risky it is. Runs from the Blast radius tab.',
       contexts: ['blast'],
@@ -149,8 +190,21 @@ export const defaultCatalog: { agents: Record<string, AgentCommand>; actions: Ag
   ],
 };
 
+/** Earlier versions of built-in actions. A file that still has one unedited gets the current version. */
+const replacedDefaults: AgentAction[] = [{
+  name: 'Update from main',
+  description: 'Fetch the main branch, merge it into this branch, and let the agent resolve any conflicts.',
+  contexts: ['menu'],
+  requires: ['clean', 'noOperation', 'remote'],
+  steps: [
+    { git: ['fetch', '{remote}', '{base}'] },
+    { git: ['merge', '--no-edit', '{remote}/{base}'], conflicts: 'allow' },
+    { agent: resolvePrompt, mode: 'edit', when: 'conflicts' },
+  ],
+}];
+
 /**
- * Adds built-in actions that are new since the file was written. `offered` lists the built-in actions the user has
+ * Updates built-in actions the user has not edited and adds ones that are new since the file was written. `offered` lists the built-in actions the user has
  * already had, so an action they removed is not added again. Returns the new file text, or undefined if nothing changed.
  */
 export function addNewDefaults(text: string, offered: string[]): { text?: string; added: string[] } {
@@ -158,8 +212,14 @@ export function addNewDefaults(text: string, offered: string[]): { text?: string
   if (!isObject(data) || !Array.isArray(data.actions)) return { added: [] };
   const present = new Set(data.actions.map(action => isObject(action) ? action.name : undefined));
   const missing = defaultCatalog.actions.filter(action => !offered.includes(action.name) && !present.has(action.name));
-  if (!missing.length) return { added: [] };
-  data.actions.push(...missing);
+  let updated = false;
+  data.actions = data.actions.map(action => {
+    if (!replacedDefaults.some(old => isDeepStrictEqual(old, action))) return action;
+    updated = true;
+    return defaultCatalog.actions.find(item => item.name === action.name);
+  });
+  if (!missing.length && !updated) return { added: [] };
+  (data.actions as unknown[]).push(...missing);
   return { text: JSON.stringify(data, null, 2) + '\n', added: missing.map(action => action.name) };
 }
 
@@ -181,10 +241,16 @@ function readStep(value: unknown, where: string): AgentStep {
   const { mode = 'edit', when = 'always', output = 'log' } = value;
   if (mode !== 'edit' && mode !== 'read') throw new Error(`${where}: "mode" must be "edit" or "read".`);
   if (when !== 'always' && when !== 'conflicts') throw new Error(`${where}: "when" must be "always" or "conflicts".`);
-  if (output !== 'log' && output !== 'commitMessage' && output !== 'blastRadius') {
-    throw new Error(`${where}: "output" must be "log", "commitMessage" or "blastRadius".`);
+  if (output !== 'log' && output !== 'commitMessage' && output !== 'blastRadius' && output !== 'cleanup') {
+    throw new Error(`${where}: "output" must be "log", "commitMessage", "blastRadius" or "cleanup".`);
   }
-  return { agent: value.agent, mode, when, output };
+  if (output === 'cleanup' && mode !== 'read') throw new Error(`${where}: "cleanup" output needs "mode" to be "read".`);
+  const { commit } = value;
+  if (commit !== undefined && typeof commit !== 'boolean') throw new Error(`${where}: "commit" must be true or false.`);
+  if (commit && (mode !== 'edit' || when !== 'conflicts')) {
+    throw new Error(`${where}: "commit" needs "mode" to be "edit" and "when" to be "conflicts".`);
+  }
+  return { agent: value.agent, mode, when, output, ...(commit ? { commit } : {}) };
 }
 
 /** Reads an actions file. Throws an error that names the first problem. */
@@ -451,6 +517,8 @@ export interface AgentRun {
   tree: Worktree; action: AgentAction; agent: AgentCommand; env: NodeJS.ProcessEnv; signal: AbortSignal; inputs?: AgentInputs;
   /** Values for template variables that the app computed, such as the Blast radius diff. */
   values?: Record<string, string>;
+  /** Checks, confirms and removes worktrees for a step with `cleanup` output. */
+  cleanup?: CleanupHost;
   emit(kind: 'step' | 'output', text: string): void;
   /** Runs Git commands while no other Git Warden operation changes the repository. */
   lock<T>(operation: () => Promise<T>): Promise<T>;
@@ -538,6 +606,63 @@ Override any earlier reply format. Return only a JSON array in commit order, for
   });
 }
 
+const conflictText = (tree: Worktree, path: string) => readFile(join(tree.repo.path, path), 'utf8').catch(() => undefined);
+const countFiles = (count: number) => count === 1 ? '1 file' : `${count} files`;
+
+/**
+ * Notes the state of a stopped merge before the agent edits it. The returned function stages the agent's work and
+ * commits the merge, or throws and leaves the merge open when a conflict still needs the user.
+ */
+async function prepareMergeCommit({ tree, signal, emit, lock }: AgentRun) {
+  const position = async () => {
+    const kind = (await tree.operation())?.kind;
+    if (kind !== 'merge') return kind;
+    return (await tree.run(['rev-parse', 'HEAD', 'MERGE_HEAD'])).toString();
+  };
+  const paths = (changes: Snapshot['changes'], area: string) => changes.filter(item => item.area === area).map(item => item.path);
+  const start = await position();
+  if (!start?.includes('\n')) throw new Error('Only a merge can be committed automatically.');
+  const { changes } = await tree.status();
+  const conflicts = paths(changes, 'conflict');
+  const untracked = new Set(paths(changes, 'untracked'));
+  // Git cannot mark conflicts in images and other binary files. It leaves this branch's version in place, so committing
+  // one the agent did not touch would silently drop the incoming version.
+  const sides = new Map<string, number>();
+  for (const entry of (await tree.run(['ls-files', '--unmerged', '-z'])).toString().split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    if (!entry.slice(0, tab).endsWith(' 1')) sides.set(entry.slice(tab + 1), (sides.get(entry.slice(tab + 1)) ?? 0) + 1);
+  }
+  const unmarked = new Map<string, string | undefined>();
+  for (const path of conflicts) {
+    const text = await conflictText(tree, path);
+    if (sides.get(path) === 2 && !markers.test(text ?? '')) unmarked.set(path, text);
+  }
+  return () => lock(async () => {
+    signal.throwIfAborted();
+    if (await position() !== start) throw new Error('The merge changed while the agent was working. Check the branch before you continue.');
+    const unresolved: string[] = [];
+    for (const path of conflicts) {
+      const text = await conflictText(tree, path);
+      if (markers.test(text ?? '') || (unmarked.has(path) && unmarked.get(path) === text)) unresolved.push(path);
+    }
+    if (unresolved.length) {
+      throw new Error(`The merge was not committed. Resolve ${countFiles(unresolved.length)} yourself: ${unresolved.join(', ')}.`);
+    }
+    // Only tracked files are staged, so files the user or the agent left lying around stay out of the commit.
+    await tree.run(['add', '--update', '--', '.']);
+    signal.throwIfAborted();
+    emit('step', 'git commit --no-edit');
+    try {
+      await tree.run(['commit', '--no-edit', '--cleanup=strip'], { progress: text => emit('output', text + '\n') });
+    } catch (error) {
+      throw new Error('The conflicts are resolved and staged, but the merge could not be committed. ' + (error as Error).message);
+    }
+    const created = paths((await tree.status()).changes, 'untracked').filter(path => !untracked.has(path));
+    return `The agent resolved ${countFiles(conflicts.length)} and the merge was committed.` +
+      (created.length ? ` New files were left out of the commit: ${created.join(', ')}.` : '');
+  });
+}
+
 /** Runs each step of an action in order. `backup` is the commit to return to on Undo. */
 export async function runAgentAction(run: AgentRun): Promise<AgentResult & { backup?: string; blastReply?: string }> {
   const { tree, action, agent, emit, signal } = run;
@@ -546,6 +671,7 @@ export async function runAgentAction(run: AgentRun): Promise<AgentResult & { bac
   let answer: string | undefined;
   let blastReply: string | undefined;
   let edited = false;
+  let committed: string | undefined;
   try {
     const snapshot = await tree.snapshot();
     const blocker = agentBlocker(action, snapshot);
@@ -571,6 +697,14 @@ export async function runAgentAction(run: AgentRun): Promise<AgentResult & { bac
         }
         continue;
       }
+      if (step.output === 'cleanup') {
+        if (!run.cleanup) throw new Error('Start this action from the Agent menu.');
+        const { remote, base } = await variables(tree, action, ['{remote}{base}'], run.inputs ?? {});
+        return await cleanUp({ tree, remote, base, host: run.cleanup, signal, emit, lock: run.lock, ask: extra => {
+          emit('step', `${agent.name} · checking branches`);
+          return startAgent(agent.read, fill(step.agent, { ...values, ...extra }), tree.repo.path, run.env, text => emit('output', text), signal);
+        } });
+      }
       const conflicts = (await tree.status()).changes.filter(item => item.area === 'conflict');
       if (step.when === 'conflicts' && !conflicts.length) {
         emit('step', 'No conflicts, so the agent was not needed');
@@ -578,6 +712,7 @@ export async function runAgentAction(run: AgentRun): Promise<AgentResult & { bac
       }
       // Conflicted files change as the steps run, so read them again for each prompt.
       const prompt = fill(step.agent, { ...values, conflictedFiles: conflicts.map(item => '- ' + item.path).join('\n') || '(none)' });
+      const commitMerge = step.commit ? await prepareMergeCommit(run) : undefined;
       emit('step', `${agent.name} · ${step.mode === 'read' ? 'reading' : 'editing'}`);
       const reply = await startAgent(step.mode === 'read' ? agent.read : agent.edit, prompt, tree.repo.path, run.env,
         text => emit('output', text), signal);
@@ -588,9 +723,10 @@ export async function runAgentAction(run: AgentRun): Promise<AgentResult & { bac
         commitMessage = cleanMessage(reply);
         if (!commitMessage) throw new Error('The agent did not reply with a commit message.');
       }
+      if (commitMerge) committed = await commitMerge();
     }
-    const message = blastReply !== undefined && !edited && !commitMessage && !answer
-      ? 'The blast radius is ready.' : await summary(tree, edited, commitMessage, answer);
+    const message = committed ?? (blastReply !== undefined && !edited && !commitMessage && !answer
+      ? 'The blast radius is ready.' : await summary(tree, edited, commitMessage, answer));
     return { status: 'done', message, commitMessage, answer, blastReply, undo: Boolean(backup), backup };
   } catch (error) {
     const canceled = signal.aborted;
@@ -608,11 +744,9 @@ async function summary(tree: Worktree, edited: boolean, commitMessage?: string, 
   if (!conflicts.length) return (await tree.operation()) ? 'Ready to continue.' : 'Done.';
   const marked: string[] = [];
   for (const item of conflicts) {
-    const text = await readFile(join(tree.repo.path, item.path), 'utf8').catch(() => '');
-    if (markers.test(text)) marked.push(item.path);
+    if (markers.test(await conflictText(tree, item.path) ?? '')) marked.push(item.path);
   }
-  const files = (count: number) => count === 1 ? '1 file' : `${count} files`;
-  if (!edited) return `${files(conflicts.length)} still conflicted.`;
-  if (marked.length) return `${files(marked.length)} still contain conflict markers: ${marked.join(', ')}.`;
-  return `The agent resolved ${files(conflicts.length)}. Review each one, stage it, then choose Continue.`;
+  if (!edited) return `${countFiles(conflicts.length)} still conflicted.`;
+  if (marked.length) return `${countFiles(marked.length)} still contain conflict markers: ${marked.join(', ')}.`;
+  return `The agent resolved ${countFiles(conflicts.length)}. Review each one, stage it, then choose Continue.`;
 }

@@ -62,13 +62,15 @@ async function fixture(t) {
 
 test('the default actions file parses, and bad files name the problem', () => {
   const parsed = parseCatalog(JSON.stringify(defaultCatalog));
-  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
+  assert.deepEqual(parsed.actions.map(item => item.name), ['Update from main', 'Resolve conflicts', 'Draft commit message', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Clean up merged branches', 'Blast radius']);
   assert.equal(parsed.agents.claude.name, 'Claude Code');
   assert.throws(() => parseCatalog('{'), /not valid JSON/);
   assert.throws(() => parseCatalog(JSON.stringify({ agents: {}, actions: [] })), /at least one agent/);
   const agents = defaultCatalog.agents;
   assert.throws(() => parseCatalog(JSON.stringify({ agents, actions: [{ name: 'Empty', steps: [] }] })), /Action "Empty" needs at least one step/);
   assert.throws(() => parseCatalog(JSON.stringify({ agents, actions: [{ name: 'Odd', steps: [{ agent: 'Hi', mode: 'write' }] }] })), /"mode" must be/);
+  assert.throws(() => parseCatalog(JSON.stringify({ agents, actions: [{ name: 'Merge', steps: [{ agent: 'Hi', commit: true }] }] })), /"commit" needs/);
+  assert.throws(() => parseCatalog(JSON.stringify({ agents, actions: [{ name: 'Tidy', steps: [{ agent: 'Hi', output: 'cleanup' }] }] })), /needs "mode" to be "read"/);
   assert.throws(() => parseCatalog(JSON.stringify({ agents, actions: [{ name: 'A', steps: [{ git: ['status'] }] }, { name: 'A', steps: [{ git: ['status'] }] }] })), /listed twice/);
   assert.deepEqual(parseCatalog(JSON.stringify({ agents, actions: [{ name: 'Status', steps: [{ git: ['status'] }] }] })).actions[0].contexts, ['menu']);
 });
@@ -117,22 +119,68 @@ test('Update from main uses a chosen remote and finds its main branch', async t 
   assert.equal(missing.message, 'Choose a configured remote.');
 });
 
-test('Update from main hands conflicts to the agent and leaves them for review', async t => {
-  const { work, other, tree, run, prompt } = await fixture(t);
-  await writeFile(join(work, 'guide.md'), '# Guide\n\nClimb the ridge.\n');
-  git(work, 'commit', '-qam', 'Suggest the ridge');
-  await writeFile(join(other, 'guide.md'), '# Guide\n\nStart at the lake shore.\n');
-  git(other, 'commit', '-qam', 'Clarify the start');
+/** Commits different versions of a file on the branch and on origin's main. No text deletes it on that side. */
+async function conflict({ work, other }, file, ours, theirs) {
+  for (const [folder, text] of [[work, ours], [other, theirs]]) {
+    if (text === undefined) git(folder, 'rm', '-q', file);
+    else await writeFile(join(folder, file), text);
+    git(folder, 'add', '.');
+    git(folder, 'commit', '-qm', 'Edit ' + file);
+  }
   git(other, 'push', '-q', 'origin', 'main');
-  const result = await run(action('Update from main'));
+}
+
+test('Update from main commits the merge once the agent resolves the conflicts', async t => {
+  const context = await fixture(t);
+  const { work, tree, run, prompt } = context;
+  await conflict(context, 'guide.md', '# Guide\n\nClimb the ridge.\n', '# Guide\n\nStart at the lake shore.\n');
+  const before = git(work, 'rev-parse', 'HEAD');
+  await writeFile(join(work, 'notes.md'), 'Private notes\n');
+  const script = join(work, '..', 'agent.cjs');
+  const result = await run(action('Update from main'), 'edit', undefined, undefined, {
+    agent: { name: 'Test agent', read: 'unused', edit: `echo scratch > scratch.txt && ${quote(process.execPath)} ${quote(script)} edit` },
+  });
   assert.equal(result.status, 'done', result.message);
-  assert.equal(result.message, 'The agent resolved 1 file. Review each one, stage it, then choose Continue.');
+  assert.equal(result.message, 'The agent resolved 1 file and the merge was committed. New files were left out of the commit: scratch.txt.');
   assert.match(await prompt(), /Git stopped a merge into ridge with conflicts in these files:\n- guide\.md\n/);
-  assert.equal(await readFile(join(work, 'guide.md'), 'utf8'), '# Guide\n\nClimb the ridge from the lake.\n');
-  assert.equal((await tree.operation()).kind, 'merge');
-  assert.ok((await tree.status()).changes.some(item => item.area === 'conflict' && item.path === 'guide.md'), 'left unstaged for review');
+  assert.equal(git(work, 'show', 'HEAD:guide.md'), '# Guide\n\nClimb the ridge from the lake.');
+  assert.equal(git(work, 'log', '-1', '--format=%P'), `${before} ${git(work, 'rev-parse', 'origin/main')}`);
+  assert.equal(git(work, 'log', '-1', '--format=%B'), "Merge remote-tracking branch 'origin/main' into ridge");
+  assert.equal(git(work, 'status', '--porcelain'), '?? notes.md\n?? scratch.txt');
+  assert.equal(await tree.operation(), undefined);
+  assert.equal(result.backup, before);
   assert.ok(result.events.some(([kind, text]) => kind === 'output' && text.includes('Resolved the guide.')));
 });
+
+test('Update from main accepts a file the agent keeps after one side deleted it', async t => {
+  const context = await fixture(t);
+  await conflict(context, 'guide.md', '# Guide\n\nClimb the ridge.\n', undefined);
+  const result = await context.run(action('Update from main'), 'edit', undefined, undefined, { agent: { name: 'Test agent', edit: 'git --version', read: 'unused' } });
+  assert.equal(result.status, 'done', result.message);
+  assert.equal(git(context.work, 'show', 'HEAD:guide.md'), '# Guide\n\nClimb the ridge.');
+});
+
+for (const [name, { file = 'guide.md', ours = 'Ridge\n', theirs = 'Lake\n', edit = 'git --version', hook, message, open = true }] of Object.entries({
+  'conflict markers are left': { message: /not committed\. Resolve 1 file yourself: guide\.md\./ },
+  'the agent did not choose a binary version': { file: 'map.bin', ours: 'a\0ridge', theirs: 'a\0lake', message: /Resolve 1 file yourself: map\.bin\./ },
+  'the merge ended early': { edit: 'git merge --abort', message: /The merge changed while the agent was working/, open: false },
+  'a commit hook refuses': { hook: '#!/bin/sh\necho "No merges today" >&2\nexit 1\n', message: /resolved and staged, but the merge could not be committed[\s\S]*No merges today/ },
+})) {
+  test(`Update from main does not commit when ${name}`, async t => {
+    const context = await fixture(t);
+    const { work, tree, run } = context;
+    await conflict(context, file, ours, theirs);
+    if (hook) await writeFile(join(work, '.git', 'hooks', 'pre-commit'), hook, { mode: 0o755 });
+    const before = git(work, 'rev-parse', 'HEAD');
+    const result = await run(action('Update from main'), 'edit', undefined, undefined,
+      hook ? {} : { agent: { name: 'Test agent', edit, read: 'unused' } });
+    assert.equal(result.status, 'failed');
+    assert.match(result.message, message);
+    assert.equal(result.undo, true);
+    assert.equal(git(work, 'rev-parse', 'HEAD'), before);
+    assert.equal((await tree.operation())?.kind, open ? 'merge' : undefined);
+  });
+}
 
 test('actions refuse to run when the repository is not ready', async t => {
   const { work, run } = await fixture(t);
@@ -225,6 +273,124 @@ test('Summarize branch sends only the commits since the branch left its base', a
   assert.doesNotMatch(chosen, /Climb the ridge/);
 });
 
+/** Pushes branches to origin that were merged in different ways, and returns a runner for the cleanup action. */
+async function cleanupFixture(t) {
+  const context = await fixture(t);
+  const { root, work, tree, run } = context;
+  const commit = async (file, text, message = 'Edit ' + file) => {
+    await writeFile(join(work, file), text);
+    git(work, 'add', '.');
+    git(work, 'commit', '-qm', message);
+  };
+  const branch = async (name, ...files) => {
+    git(work, 'switch', '-qc', name, 'main');
+    for (const file of files) await commit(file, `${file} from ${name}\n`);
+    git(work, 'switch', '-q', 'main');
+  };
+  const cleanup = (reply, choose, options = {}) => {
+    const shown = [];
+    return run(action('Clean up merged branches'), 'edit', undefined, undefined, {
+      env: { ...process.env, WARDEN_TEST_GROUPS: typeof reply === 'string' ? reply : JSON.stringify(reply) },
+      cleanup: {
+        inspect: path => tree.inspectRemoval(path, 'identity'),
+        remove: preview => tree.removeWorktree(preview, 'identity', false),
+        choose: async choices => { shown.push(...choices); return choose(choices.map(item => item.id)); },
+      }, ...options,
+    }).then(result => ({ ...result, shown }));
+  };
+  const worktree = name => {
+    const path = join(tree.repo.path, '..', 'tree-' + name);
+    git(work, 'worktree', 'add', '-q', path, name);
+    return path;
+  };
+  const branches = () => git(work, 'branch', '--format=%(refname:short)').split('\n').sort();
+  git(work, 'switch', '-q', 'main');
+  return { ...context, root, commit, branch, cleanup, worktree, branches };
+}
+
+test('Clean up merged branches finds each kind of merge and deletes only the chosen ones', async t => {
+  const { work, commit, branch, cleanup, worktree, branches, prompt } = await cleanupFixture(t);
+  await writeFile(join(work, '.gitignore'), '.env\n');
+  await commit('develop.md', 'Shared work\n');
+  git(work, 'branch', 'develop');
+  await branch('merged', 'merged.md');
+  git(work, 'merge', '-q', '--no-ff', '--no-edit', 'merged');
+  await branch('squashed', 'squashed.md', 'squashed-2.md');
+  git(work, 'merge', '-q', '--squash', 'squashed');
+  git(work, 'commit', '-qm', 'Squash the work');
+  await commit('squashed.md', 'Later work on main\n');
+  await branch('rebased', 'rebased.md', 'rebased-2.md');
+  await commit('unrelated.md', 'Main moves on\n');
+  git(work, 'cherry-pick', 'main..rebased');
+  // The branch ends where main already is, without any single matching commit.
+  await branch('split', 'split.md', 'split-2.md');
+  await commit('split.md', 'draft\n');
+  await commit('split.md', 'split.md from split\n');
+  await commit('split-2.md', 'draft\n');
+  await commit('split-2.md', 'split-2.md from split\n');
+  await branch('dirty', 'dirty.md');
+  git(work, 'merge', '-q', '--no-ff', '--no-edit', 'dirty');
+  await branch('ignored', 'ignored.md');
+  git(work, 'merge', '-q', '--no-ff', '--no-edit', 'ignored');
+  await branch('edited', 'edited.md');
+  await commit('edited.md', 'Reworded before it was merged\n', 'Add the edited page');
+  await branch('active', 'active.md');
+  await branch('forwarded', 'forwarded.md');
+  git(work, 'merge', '-q', '--ff-only', 'forwarded');
+  git(work, 'branch', 'fresh');
+  git(work, 'push', '-q', 'origin', 'main');
+  const folders = Object.fromEntries(['merged', 'dirty', 'ignored', 'fresh'].map(name => [name, worktree(name)]));
+  await writeFile(join(folders.dirty, 'dirty.md'), 'Not committed\n');
+  await writeFile(join(folders.ignored, '.env'), 'secret\n');
+  const editedTip = git(work, 'rev-parse', 'edited');
+
+  const result = await cleanup([{ branch: 'edited', reason: 'Reworded on main' }, { branch: 'main', reason: 'Not offered' }],
+    ids => ids.filter(id => id !== 'rebased'));
+  assert.equal(result.status, 'done', result.message);
+  assert.deepEqual(Object.fromEntries(result.shown.map(item => [item.id, [item.checked, item.details[0]]])), {
+    merged: [true, 'Merged into origin/main'], forwarded: [true, 'Merged into origin/main'],
+    squashed: [true, 'Squash merged into origin/main'], rebased: [true, 'Rebased or cherry-picked onto origin/main'],
+    split: [true, 'origin/main already has all of its changes'], ignored: [false, 'Merged into origin/main'],
+    edited: [false, 'Git can’t confirm this one. The agent says: Reworded on main'],
+  });
+  assert.match(result.shown.find(item => item.id === 'ignored').details.join('\n'), /ignored files: \.env$/);
+  const text = await prompt();
+  assert.deepEqual([...text.matchAll(/^Branch: (.+)$/gm)].map(match => match[1]).sort(), ['active', 'edited']);
+  assert.match(text, /- [a-f0-9]+ Edit active\.md\nChanged files: active\.md[\s\S]*Latest commits on origin\/main[\s\S]*Add the edited page/);
+  assert.equal(result.message, 'Deleted 6 branches and 2 worktrees.');
+  assert.deepEqual(branches(), ['active', 'develop', 'dirty', 'fresh', 'main', 'rebased', 'ridge']);
+  assert.equal(git(work, 'worktree', 'list').split('\n').length, 3);
+  assert.deepEqual(result.removed.map(item => item.path).sort(), [folders.ignored, folders.merged].sort());
+  assert.match(result.answer, /- dirty: .*discard all changes/);
+  assert.match(result.answer, /- fresh: It has no commits of its own yet\./);
+  assert.ok(result.events.some(([, text]) => text === `Deleted edited (was ${editedTip}).\n`), 'names the commit that restores it');
+});
+
+test('Clean up merged branches keeps branches that change, and everything when canceled', async t => {
+  const { work, branch, cleanup, worktree, branches } = await cleanupFixture(t);
+  for (const name of ['first', 'second']) {
+    await branch(name, name + '.md');
+    git(work, 'merge', '-q', '--no-ff', '--no-edit', name);
+  }
+  await branch('active', 'active.md');
+  git(work, 'push', '-q', 'origin', 'main');
+  const path = worktree('second');
+  const before = branches();
+  assert.equal((await cleanup([], () => undefined)).message, 'Canceled. Nothing was deleted.');
+  assert.deepEqual(branches(), before);
+
+  // An unusable reply leaves the branches Git verified. Work added while the dialog is open is never deleted.
+  const result = await cleanup('No idea', ids => {
+    git(work, 'branch', '-f', 'first', 'active');
+    git(path, 'commit', '-q', '--allow-empty', '-m', 'More work');
+    return ids;
+  });
+  assert.deepEqual(result.shown.map(item => item.id).sort(), ['first', 'second']);
+  assert.deepEqual([result.status, result.message, result.removed], ['failed', 'Deleted 0 branches. Some could not be deleted.', []]);
+  assert.match(result.answer, /- active: Git can’t tell[\s\S]*- (?:first|second): It changed after it was checked\./);
+  assert.deepEqual(branches(), before);
+});
+
 test('a missing agent command and cancellation are reported', async t => {
   const { work, tree, run } = await fixture(t);
   await writeFile(join(work, 'guide.md'), 'Changed\n');
@@ -301,12 +467,25 @@ test('adds new built-in actions to an older actions file once', () => {
   const older = JSON.stringify({ agents: defaultCatalog.agents, actions: [action('Update from main'), action('Draft commit message'), custom] });
   // Nothing recorded yet: an older file only gains the actions it lacks that were never offered.
   const upgraded = addNewDefaults(older, first);
-  assert.deepEqual(upgraded.added, ['Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
+  assert.deepEqual(upgraded.added, ['Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Clean up merged branches', 'Blast radius']);
   assert.deepEqual(parseCatalog(upgraded.text).actions.map(item => item.name),
-    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
-  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Blast radius']);
+    ['Update from main', 'Draft commit message', 'Run tests', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Clean up merged branches', 'Blast radius']);
+  assert.deepEqual(addNewDefaults(older, []).added, ['Resolve conflicts', 'Explain hunk', 'Explain conflict', 'Revise hunk', 'Summarize branch', 'Clean up merged branches', 'Blast radius']);
   // Once offered, a removed action stays removed.
   assert.deepEqual(addNewDefaults(older, defaultCatalog.actions.map(item => item.name)), { added: [] });
+});
+
+test('updates a built-in action in the actions file only if the user has not edited it', () => {
+  const { addNewDefaults } = require('../dist/agent.cjs');
+  const offered = defaultCatalog.actions.map(item => item.name);
+  const current = action('Update from main');
+  // The version that left resolved files for review.
+  const old = { ...current, description: 'Fetch the main branch, merge it into this branch, and let the agent resolve any conflicts.',
+    steps: [...current.steps.slice(0, 2), { agent: action('Resolve conflicts').steps[0].agent, mode: 'edit', when: 'conflicts' }] };
+  const upgrade = item => addNewDefaults(JSON.stringify({ agents: defaultCatalog.agents, actions: [item] }), offered).text;
+  assert.deepEqual(JSON.parse(upgrade(old)).actions, [current]);
+  assert.equal(upgrade({ ...old, variables: { base: 'develop' } }), undefined);
+  assert.equal(upgrade(current), undefined);
 });
 
 test('finds conflicted sections with nearby lines and merges close ones', () => {

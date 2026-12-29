@@ -156,9 +156,11 @@ export type AgentStep =
   /**
    * A prompt sent to the selected agent on standard input. `edit` lets the agent change files; `read` only answers.
    * `when: 'conflicts'` skips the step when no files are conflicted. `output: 'commitMessage'` fills the commit form, and
-   * `output: 'blastRadius'` reads the reply as the JSON that draws the Blast radius graph.
+   * `output: 'blastRadius'` reads the reply as the JSON that draws the Blast radius graph. `output: 'cleanup'` finds merged
+   * branches, asks the agent about the ones Git cannot decide on, and deletes the ones the user picks. It ends the action.
+   * `commit: true` stages the resolved files and commits the merge, unless a conflict is left. It needs `when: 'conflicts'`.
    */
-  | { agent: string; mode?: 'edit' | 'read'; when?: 'always' | 'conflicts'; output?: 'log' | 'commitMessage' | 'blastRadius' };
+  | { agent: string; mode?: 'edit' | 'read'; when?: 'always' | 'conflicts'; output?: 'log' | 'commitMessage' | 'blastRadius' | 'cleanup'; commit?: boolean };
 export interface AgentAction {
   name: string; description?: string; contexts: AgentContext[]; requires?: AgentRequirement[];
   /** A question to ask before the action runs. The answer fills `{input}`. */
@@ -207,6 +209,8 @@ export interface AgentResult {
   status: 'done' | 'failed' | 'canceled'; message: string; commitMessage?: string;
   /** The reply of the last agent step that only answers, shown in full. */
   answer?: string;
+  /** Worktrees the action removed, so the window can drop what it saved for them. */
+  removed?: { path: string; identity: string }[];
   /** True when Undo can return the branch to where it was before the action. */
   undo: boolean;
 }
@@ -279,7 +283,16 @@ export interface Requested {
 }
 export interface Progress { repo?: string; message: string }
 export interface Credentials { id: string; prompt: string; secret: boolean }
-export interface Confirmation { id: string; title: string; detail: string; button: string; enterConfirms: boolean }
+export interface Confirmation {
+  id: string; title: string; detail: string; button: string; enterConfirms: boolean;
+  /** Items to pick from. The answer holds the ids of the checked ones. */
+  choices?: ConfirmationChoice[];
+}
+export interface ConfirmationChoice {
+  id: string; label: string; details: string[]; checked: boolean;
+  /** The worktree this choice deletes. Unsaved drafts in it are named in the dialog and leave the choice unchecked. */
+  worktree?: { path: string; identity: string };
+}
 export interface Warden {
   settings(): Promise<Settings>;
   workspace(): Promise<Workspace>;
@@ -316,7 +329,7 @@ export interface Warden {
   ignorePreview(repo: string, changes: Change[], request: IgnoreRequest): Promise<IgnorePreview>;
   action(repo: string, action: Action): Promise<void | false | string>;
   credential(id: string, answer?: string): Promise<void>;
-  confirm(id: string, approved: boolean): Promise<void>;
+  confirm(id: string, approved: boolean, chosen?: string[]): Promise<void>;
   onRefresh(callback: (repo?: string) => void): () => void;
   onProgress(callback: (progress: Progress) => void): () => void;
   onCredential(callback: (prompt: Credentials) => void): () => void;

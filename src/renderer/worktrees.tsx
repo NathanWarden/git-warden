@@ -14,6 +14,9 @@ export function WorktreeMenu({ active, name, busy, choose, create, remove }: {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
   const [actions, setActions] = useState<string>();
+  const [query, setQuery] = useState('');
+  const search = query.trim().toLowerCase();
+  const matches = rows.filter(row => row.branch.toLowerCase().includes(search) || row.path.toLowerCase().includes(search));
   function close() {
     setActions(undefined);
     setRows([]);
@@ -58,7 +61,7 @@ export function WorktreeMenu({ active, name, busy, choose, create, remove }: {
 
   return <details className="menu worktrees" ref={menu} onToggle={event => {
     setOpen(event.currentTarget.open);
-    if (!event.currentTarget.open) { setRows([]); setActions(undefined); }
+    if (!event.currentTarget.open) { setRows([]); setActions(undefined); setQuery(''); }
   }}
     onKeyDown={event => {
       if (event.key === 'Escape') {
@@ -74,37 +77,41 @@ export function WorktreeMenu({ active, name, busy, choose, create, remove }: {
         <button className="small" disabled={busy || !rows.length} onClick={() => { close(); create(rows); }}>
           <Plus size={15} /> Create worktree</button>
       </header>
-      {!rows.length && <p>{error || 'Loading worktrees…'}</p>}
-      {rows.map(row => {
-        const selected = path === row.path;
-        const count = selected ? currentCount : row.count ?? counts.get(JSON.stringify([common, row.path]));
-        const status = row.state === 'missing' ? 'Unavailable' : row.state === 'untrusted' ? 'Trust required'
-          : row.failed ? 'Unknown' : count === undefined ? 'Checking…'
-          : (count ? count + (count === 1 ? ' change' : ' changes') : 'Clean') + (!selected && row.count === undefined ? ' …' : '');
-        const blocked = row.locked ? 'Unlock this worktree in Git first.' : row.state === 'missing' ? 'Worktree unavailable.'
-          : row.state === 'untrusted' ? 'Open and trust this worktree first.' : '';
-        return <div key={row.path} className="tree-item">
-          <button className="tree-choice" aria-current={selected} disabled={busy || row.state === 'missing'} title={row.path}
-            onClick={() => {
-              close();
-              if (!selected) choose(row.path);
-            }}>
-            <span>{selected && <Check size={16} />}</span>
-            <span><strong dir="rtl"><bdi>{row.branch}</bdi></strong><small dir="rtl"><bdi>{row.path}</bdi></small></span>
-            <span>{status}</span>
-          </button>
-          {!row.main && <button className="tree-more icon" aria-label={'Actions for ' + row.branch}
-            aria-expanded={actions === row.path} disabled={busy}
-            onClick={() => setActions(actions === row.path ? undefined : row.path)}><MoreHorizontal size={17} /></button>}
-          {actions === row.path && <div className="tree-actions">
-            <button className="danger" disabled={busy || !!blocked} onClick={() => {
-              close();
-              remove(row.path);
-            }}><Trash2 size={15} /> Remove worktree</button>
-            {blocked && <small>{blocked}</small>}
-          </div>}
-        </div>;
-      })}
+      <input type="search" aria-label="Filter worktrees" placeholder="Filter by branch or folder" autoFocus
+        value={query} onChange={event => { setQuery(event.target.value); setActions(undefined); }} />
+      <div className="tree-rows">
+        {!matches.length && <p>{rows.length ? `No worktrees match “${query.trim()}”` : error || 'Loading worktrees…'}</p>}
+        {matches.map(row => {
+          const selected = path === row.path;
+          const count = selected ? currentCount : row.count ?? counts.get(JSON.stringify([common, row.path]));
+          const status = row.state === 'missing' ? 'Unavailable' : row.state === 'untrusted' ? 'Trust required'
+            : row.failed ? 'Unknown' : count === undefined ? 'Checking…'
+            : (count ? count + (count === 1 ? ' change' : ' changes') : 'Clean') + (!selected && row.count === undefined ? ' …' : '');
+          const blocked = row.locked ? 'Unlock this worktree in Git first.' : row.state === 'missing' ? 'Worktree unavailable.'
+            : row.state === 'untrusted' ? 'Open and trust this worktree first.' : '';
+          return <div key={row.path} className="tree-item">
+            <button className="tree-choice" aria-current={selected} disabled={busy || row.state === 'missing'} title={row.path}
+              onClick={() => {
+                close();
+                if (!selected) choose(row.path);
+              }}>
+              <span>{selected && <Check size={16} />}</span>
+              <span><strong dir="rtl"><bdi>{row.branch}</bdi></strong><small dir="rtl"><bdi>{row.path}</bdi></small></span>
+              <span>{status}</span>
+            </button>
+            {!row.main && <button className="tree-more icon" aria-label={'Actions for ' + row.branch}
+              aria-expanded={actions === row.path} disabled={busy}
+              onClick={() => setActions(actions === row.path ? undefined : row.path)}><MoreHorizontal size={17} /></button>}
+            {actions === row.path && <div className="tree-actions">
+              <button className="danger" disabled={busy || !!blocked} onClick={() => {
+                close();
+                remove(row.path);
+              }}><Trash2 size={15} /> Remove worktree</button>
+              {blocked && <small>{blocked}</small>}
+            </div>}
+          </div>;
+        })}
+      </div>
     </div>}
   </details>;
 }

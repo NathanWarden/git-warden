@@ -51,14 +51,27 @@ const versionOrder = new Intl.Collator(undefined, { numeric: true });
 const newestVersionFirst = (a: string, b: string) => versionOrder.compare(b, a);
 const choices = (values: string[]) => values.map(value => ({ name: value.replace(/^refs\/(?:heads|tags|remotes)\//, ''), value }));
 
-function ConfirmationModal({ prompt, finish }: { prompt: Confirmation; finish: (approved: boolean) => void }) {
+function ConfirmationModal({ prompt, drafts, finish }: {
+  prompt: Confirmation; drafts: (owner: string) => string[]; finish: (approved: boolean, chosen?: string[]) => void;
+}) {
+  const [items] = useState(() => prompt.choices?.map(choice => {
+    const lost = choice.worktree ? drafts(JSON.stringify([choice.worktree.path, choice.worktree.identity])) : [];
+    return lost.length ? { ...choice, checked: false, details: [...choice.details, `Discards ${lost.join(' and ')}`] } : choice;
+  }));
+  const [chosen, setChosen] = useState(() => items?.filter(item => item.checked).map(item => item.id) ?? []);
   const defaultButton = useRef<HTMLButtonElement>(null);
   const descriptionId = useId();
   return <Modal title={prompt.title} onCancel={() => finish(false)} initialFocus={defaultButton} descriptionId={descriptionId}>
     <p className="confirmation-detail" id={descriptionId}>{prompt.detail}</p>
+    {items && <div className="confirmation-choices">{items.map(item => <label className="check" key={item.id}>
+      <input type="checkbox" checked={chosen.includes(item.id)} onChange={event =>
+        setChosen(event.target.checked ? [...chosen, item.id] : chosen.filter(id => id !== item.id))} />
+      <span><strong>{item.label}</strong>{item.details.map(detail => <small key={detail}>{detail}</small>)}</span>
+    </label>)}</div>}
     <div className="modal-actions">
       <button ref={prompt.enterConfirms ? undefined : defaultButton} onClick={() => finish(false)}>Cancel</button>
-      <button className="primary" ref={prompt.enterConfirms ? defaultButton : undefined} onClick={() => finish(true)}>{prompt.button}</button>
+      <button className="primary" ref={prompt.enterConfirms ? defaultButton : undefined} disabled={items && !chosen.length}
+        onClick={() => finish(true, items && chosen)}>{prompt.button}</button>
     </div>
   </Modal>;
 }
@@ -766,11 +779,28 @@ function App() {
       const preview = await api.inspectRemoval(repo, path);
       if (path === repo && !preview.mainPath) throw new Error('Switch to another worktree first. No main worktree is available.');
       const owner = JSON.stringify([path, preview.identity]);
-      const drafts = [];
-      if (localStorage.getItem('commit:' + owner)) drafts.push('an unfinished commit message');
-      if ([...conflictDrafts.keys()].some(key => JSON.parse(key)[0] === owner)) drafts.push('unfinished conflict edits');
-      setRemoval({ preview, drafts });
+      setRemoval({ preview, drafts: worktreeDrafts(owner) });
     });
+  }
+
+  /** Names the unsaved work kept for a worktree, which `owner` identifies by path and identity. */
+  function worktreeDrafts(owner: string) {
+    const drafts = [];
+    if (localStorage.getItem('commit:' + owner)) drafts.push('an unfinished commit message');
+    if ([...conflictDrafts.keys()].some(key => JSON.parse(key)[0] === owner)) drafts.push('unfinished conflict edits');
+    return drafts;
+  }
+
+  /** Drops everything the window saved for a worktree that was removed. */
+  function forgetWorktree(common: string, { path, identity }: { path: string; identity: string }) {
+    const owner = JSON.stringify([path, identity]);
+    views.current.delete(owner);
+    for (const cache of [positions.current, imageViews.current, reading.current]) {
+      for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
+    }
+    setConflictDrafts(previous => new Map([...previous].filter(([key]) => JSON.parse(key)[0] !== owner)));
+    forgetCount(common, path);
+    localStorage.removeItem('commit:' + owner);
   }
 
   function removeWorktree(deleteBranch: boolean) {
@@ -789,14 +819,7 @@ function App() {
         if (!await saveSession({ tabs, activePath: survivor.path })) return;
       }
       const warning = await api.removeWorktree(survivor.id, preview, deleteBranch);
-      const owner = JSON.stringify([preview.path, preview.identity]);
-      views.current.delete(owner);
-      for (const cache of [positions.current, imageViews.current, reading.current]) {
-        for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
-      }
-      setConflictDrafts(previous => new Map([...previous].filter(([key]) => JSON.parse(key)[0] !== owner)));
-      forgetCount(original.common, preview.path);
-      localStorage.removeItem('commit:' + owner);
+      forgetWorktree(original.common, preview);
       setSettings(await api.settings());
       await refresh(survivor.id);
       if (warning) setError(warning);
@@ -974,9 +997,14 @@ function App() {
     }
     const id = repo;
     const key = draftKey;
+    const common = active?.repo.common;
     const finish = beginRun(id, action.name);
     void api.runAgentAction(id, action.name, inputs, commit === 'grouped').then(result => {
       finish(result);
+      if (result.removed?.length && common) {
+        for (const worktree of result.removed) forgetWorktree(common, worktree);
+        void api.settings().then(setSettings, failure => setError(message(failure)));
+      }
       if (!result.commitMessage) return;
       const [first, ...rest] = result.commitMessage.split('\n');
       const summary = first.trim();
@@ -1413,9 +1441,9 @@ function App() {
     {prompts[0] && <CredentialModal key={prompts[0].id} prompt={prompts[0]} finish={answer => {
       void api.credential(prompts[0].id, answer).then(() => setPrompts(items => items.slice(1)), failure => setError(message(failure)));
     }} />}
-    {confirmations[0] && <ConfirmationModal key={confirmations[0].id} prompt={confirmations[0]} finish={approved => {
+    {confirmations[0] && <ConfirmationModal key={confirmations[0].id} prompt={confirmations[0]} drafts={worktreeDrafts} finish={(approved, chosen) => {
       const { id } = confirmations[0];
-      void api.confirm(id, approved).then(() => setConfirmations(items => items.filter(item => item.id !== id)),
+      void api.confirm(id, approved, chosen).then(() => setConfirmations(items => items.filter(item => item.id !== id)),
         failure => setError(message(failure)));
     }} />}
   </div>;

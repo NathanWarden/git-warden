@@ -8,13 +8,14 @@ import { isAbsolute, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Git, redact, Worktree } from './git';
 import { agentInputs } from '../shared';
+import type { CleanupHost } from './cleanup';
 import { addNewDefaults, agentEnvironment, defaultCatalog, loginPath, parseCatalog, pickAgent, runAgentAction } from './agent';
 import { findBase, reviewBranch } from './branch';
 import { findTrustedRepository, isTrusted, repositoryIdentity } from './trust';
 import { readLink, readRequest, scheme, sendReply } from './command';
 import type { OpenReply, OpenRequest } from './command';
 import { blastCacheLimit, blastResult, branchKey, forgetCodebase, codebase, DiskFifoCache, isBlastResult, measure } from './blast';
-import type { Action, BranchBase, BranchFocus, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal, Requested } from '../shared';
+import type { Action, BranchBase, BranchFocus, AgentCatalog, AgentInputs, AgentResult, BlastResult, BlastRun, BlastTarget, BlastView, Change, CommitTags, IgnoreRequest, Comparison, Confirmation, ConfirmationChoice, FindOptions, HistorySearch, Settings, Theme, Workspace, WorktreeEntry, NewWorktree, Removal, Requested } from '../shared';
 
 const squirrel = process.platform === 'win32' && require('electron-squirrel-startup');
 // Packaged copies share one window. Development builds can run beside the installed app.
@@ -25,7 +26,7 @@ const page = origin + '/index.html';
 const repos = new Map<string, { tree: Worktree; stop(): void; acknowledge(): void }>();
 const locks = new Map<string, Promise<unknown>>();
 const pending = new Map<string, (answer?: string) => void>();
-const confirmations = new Map<string, (approved: boolean) => void>();
+const confirmations = new Map<string, (approved: boolean, chosen?: string[]) => void>();
 const themeValues: Theme[] = ['dark', 'light', 'system'];
 type WindowState = { width: number; height: number; maximized: boolean };
 type StoredSettings = Settings & {
@@ -97,6 +98,16 @@ function confirm(title: string, detail: string, button: string, enterConfirms = 
   return new Promise<boolean>(resolve => {
     active().webContents.send('confirmationPrompt', prompt);
     confirmations.set(prompt.id, resolve);
+  });
+}
+
+/** Shows a dialog with a checkbox for each choice. Resolves to the checked ids, or undefined when the user cancels. */
+function choose(title: string, detail: string, button: string, choices: ConfirmationChoice[]) {
+  const prompt: Confirmation = { id: randomUUID(), title, detail, button, enterConfirms: false, choices };
+  return new Promise<string[] | undefined>(resolve => {
+    active().webContents.send('confirmationPrompt', prompt);
+    confirmations.set(prompt.id, (approved, chosen = []) =>
+      resolve(approved ? choices.map(choice => choice.id).filter(id => chosen.includes(id)) : undefined));
   });
 }
 
@@ -402,6 +413,31 @@ async function trustedIdentity(path: string) {
   return trusted.identity;
 }
 
+/** Removes a reviewed worktree and forgets its trust. Call it while holding the repository lock. */
+async function removeLinkedWorktree(tree: Worktree, preview: Removal, deleteBranch: boolean) {
+  const identity = await trustedIdentity(preview.path);
+  if (identity !== preview.identity || repos.has(preview.path)) throw new Error('Switch away from the worktree and review it again.');
+  const warning = await tree.removeWorktree(preview, identity, deleteBranch);
+  const trustedRepositories = { ...settings.trustedRepositories };
+  delete trustedRepositories[preview.path];
+  try { writeSettings({ ...settings, trustedRepositories, recent: settings.recent.filter(path => path !== preview.path) }); }
+  catch { return [warning, 'Worktree removed, but its saved settings could not be cleared.'].filter(Boolean).join(' '); }
+  return warning;
+}
+
+function cleanupHost(tree: Worktree): CleanupHost {
+  return {
+    inspect: async path => {
+      if (repos.has(path) || settings.workspace.paths.includes(path)) throw new Error('Its worktree is open in a tab.');
+      return tree.inspectRemoval(path, await trustedIdentity(path));
+    },
+    remove: preview => removeLinkedWorktree(tree, preview, false),
+    choose: (choices, base) => choose('Delete merged branches?',
+      `Git Warden will delete the branches you check from ${tree.repo.name}. Branches on the remote stay. Compared with ${base}.`,
+      'Delete selected', choices),
+  };
+}
+
 async function readActions() {
   const file = actionsFile();
   const text = await readFile(file, 'utf8').catch(async (error: NodeJS.ErrnoException) => {
@@ -413,7 +449,6 @@ async function readActions() {
   const catalog = parseCatalog(text);
   const builtIn = defaultCatalog.actions.map(action => action.name);
   const offered = settings.offeredActions ?? [];
-  if (builtIn.every(name => offered.includes(name))) return catalog;
   const upgrade = addNewDefaults(text, offered);
   if (upgrade.text) {
     // Write only if the file is unchanged since it was read, so an edit in progress is never overwritten.
@@ -421,7 +456,9 @@ async function readActions() {
     await writeFile(file + '.tmp', upgrade.text);
     await rename(file + '.tmp', file);
   }
-  writeSettings({ ...settings, offeredActions: [...new Set([...offered, ...builtIn])] });
+  if (!builtIn.every(name => offered.includes(name))) {
+    writeSettings({ ...settings, offeredActions: [...new Set([...offered, ...builtIn])] });
+  }
   return upgrade.text ? parseCatalog(upgrade.text) : catalog;
 }
 
@@ -478,7 +515,7 @@ async function startAgentAction(id: string, name: string, rawInputs?: unknown, g
     const env = agentEnvironment(await loginPath());
     const { agent } = await pickAgent(agents, settings.agent, env);
     return runAgentAction({
-      tree, action, agent: agents[agent], env, inputs, signal, grouped: grouped === true,
+      tree, action, agent: agents[agent], env, inputs, signal, grouped: grouped === true, cleanup: cleanupHost(tree),
       emit: (kind, text) => send('agentEvent', { repo: id, kind, text }),
       lock: operation => withRepositoryLock(tree, operation),
     });
@@ -613,16 +650,7 @@ function installRoutes() {
   });
   route('removeWorktree', (id: string, preview: Removal, deleteBranch: boolean) => {
     const tree = lookup(id);
-    return withRepositoryLock(tree, async () => {
-      const identity = await trustedIdentity(preview.path);
-      if (identity !== preview.identity || repos.has(preview.path)) throw new Error('Switch away from the worktree and review it again.');
-      const warning = await tree.removeWorktree(preview, identity, deleteBranch === true);
-      const trustedRepositories = { ...settings.trustedRepositories };
-      delete trustedRepositories[preview.path];
-      try { writeSettings({ ...settings, trustedRepositories, recent: settings.recent.filter(path => path !== preview.path) }); }
-      catch { return [warning, 'Worktree removed, but its saved settings could not be cleared.'].filter(Boolean).join(' '); }
-      return warning;
-    });
+    return withRepositoryLock(tree, () => removeLinkedWorktree(tree, preview, deleteBranch === true));
   });
   route('changeCount', async (id: string, path: string) => {
     const source = lookup(id);
@@ -659,10 +687,10 @@ function installRoutes() {
     if (answer !== undefined && (typeof answer !== 'string' || /[\r\n\0]/.test(answer))) throw new Error('Enter a single line.');
     pending.get(id)?.(answer);
   });
-  route('confirmation', (id: string, approved: boolean) => {
+  route('confirmation', (id: string, approved: boolean, chosen?: unknown) => {
     const resolve = confirmations.get(id);
     confirmations.delete(id);
-    resolve?.(approved === true);
+    resolve?.(approved === true, Array.isArray(chosen) ? chosen : undefined);
   });
   route('agentActions', agentCatalog);
   // An empty name returns to picking the first installed agent.

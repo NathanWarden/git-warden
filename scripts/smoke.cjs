@@ -3,7 +3,7 @@ const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
 const { createServer: createSocketServer } = require('node:net');
-const { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const root = process.env.WARDEN_SMOKE_ROOT;
@@ -1278,6 +1278,21 @@ async function main() {
   await waitTree(activeFolder, '');
   assert.equal(inActive('branch', '--list', 'feature/generated').toString().trim(), '');
   console.log('Worktree creation, cancellation, ignored files, draft cleanup and branch deletion passed.');
+  const treeTitles = "JSON.stringify([...document.querySelectorAll('.tree-choice')].map(item => item.title))";
+  const filterTrees = async (query, folders) => {
+    await setControl('.worktrees input', query);
+    await watch(`${treeTitles} === ${JSON.stringify(JSON.stringify(folders))}`, 'worktrees matching ' + query);
+  };
+  await run("document.querySelector('.branch-context').click()");
+  await watch("document.querySelectorAll('.tree-choice').length === 3", 'every worktree listed');
+  assert.ok(await run("document.activeElement === document.querySelector('.worktrees input')"), 'worktree filter focused');
+  await filterTrees(' FEATURE/T', [linkedFolder]);
+  await filterTrees('unavailable WORK', [unavailable]);
+  await filterTrees('no such tree', []);
+  assert.ok(await run("document.querySelector('.tree-rows').textContent.includes('No worktrees match “no such tree”')"));
+  await run("document.querySelector('.branch-context').click()");
+  await watch("!document.querySelector('.worktrees').open && !document.querySelector('.worktrees input')", 'worktree menu closed');
+  // Reopening here starts with an empty filter, so the unavailable worktree is listed again.
   await setDraft('Main draft');
   await chooseTree(linkedFolder, 'Trust required');
   await waitForConfirmation('Trust this repository?');
@@ -1516,6 +1531,7 @@ async function main() {
     const revise = /^In (.+), change/.exec(prompt);
     if (prompt.includes('Explain what each side changed')) console.log('Both sides rewrote collision.txt.');
     else if (prompt.startsWith('Summarize what this branch')) console.log('Visitors get a new guide.');
+    else if (prompt.startsWith('Decide which of these Git branches')) console.log('[{"branch": "stray", "reason": "Reworded on main"}]');
     else if (prompt.startsWith('Explain what this change')) console.log('It repeats the linked edit.');
     else if (revise) { writeFileSync(revise[1], 'revised by agent\\n'); console.log('Shortened ' + revise[1]); }
     else if (prompt.startsWith('Group these staged files')) console.log(JSON.stringify([
@@ -1655,6 +1671,27 @@ async function main() {
   await run("document.querySelector('.view-tabs button:first-child').click()");
   await watch("!!document.querySelector('#commit-summary')", 'back to Changes after the summary');
   git(['-C', linkedFolder, 'branch', '-D', 'summary-base']);
+  // Clean up merged branches deletes only what stays checked, along with its worktree and saved draft.
+  const inLinked = (...args) => git(['-C', linkedFolder, ...args]).trim();
+  const tidyFolder = join(linkedFolder, 'tidy tree');
+  git(['init', '-q', '--bare', '-b', 'main', join(root, 'cleanup.git')]);
+  inLinked('remote', 'add', 'origin', join(root, 'cleanup.git'));
+  writeFileSync(join(inLinked('rev-parse', '--path-format=absolute', '--git-common-dir'), 'info', 'exclude'), 'tidy tree\n', { flag: 'a' });
+  inLinked('worktree', 'add', '-q', '-b', 'tidy', tidyFolder);
+  git(['-C', tidyFolder, 'commit', '-q', '--allow-empty', '-m', 'Tidy']);
+  inLinked('push', 'origin', 'tidy:refs/heads/main');
+  inLinked('update-ref', 'refs/heads/stray', inLinked('commit-tree', 'HEAD~2^{tree}', '-p', 'HEAD', '-m', 'Stray work'));
+  await run("document.querySelector('[aria-label=\"Refresh repository\"]').click()");
+  await watch(`!!${agentItem('Clean up merged branches')} && !${agentItem('Clean up merged branches')}.disabled`, 'cleanup available');
+  await run(`${agentItem('Clean up merged branches')}.click()`);
+  await waitForConfirmation('Delete merged branches?');
+  const choice = name => `[...document.querySelectorAll('.confirmation-choices .check')].find(item => item.querySelector('strong').textContent === ${JSON.stringify(name)})`;
+  assert.deepEqual(await run(`[${choice('tidy')}, ${choice('stray')}].map(item => item.querySelector('input').checked)`), [true, false]);
+  assert.ok((await run(`${choice('tidy')}.textContent`)).includes('Also deletes its worktree: ' + tidyFolder));
+  await acceptConfirmation();
+  await watch("document.querySelector('.agent-bar[data-status=done] .agent-answer')?.textContent.includes('- tidy (was ')", 'merged branch deleted');
+  assert.ok(!existsSync(tidyFolder) && !inLinked('branch', '--list', 'tidy') && inLinked('branch', '--list', 'stray'));
+  await dismissAgent();
   await setDraft('Linked draft');
   await run("document.querySelector('.settings-button').click()");
   await run("[...document.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Reset agent actions').click()");

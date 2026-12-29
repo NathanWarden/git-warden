@@ -101,7 +101,10 @@ code, pre { font-family: var(--mono); }
 .worktrees summary { background: transparent; border-color: transparent; padding: 3px 5px; text-align: left; }
 .worktrees summary small { text-align: left; }
 .worktrees[open] summary { background: var(--hover); }
-.worktrees .popover { width: min(440px, 84vw); max-height: 60vh; overflow: auto; }
+.worktrees .popover { display: flex; flex-direction: column; width: min(440px, 84vw); max-height: 60vh; }
+.worktrees .popover input { flex: none; width: auto; margin: 0 5px 5px; padding: 5px 9px; }
+.tree-rows { min-height: 0; overflow-y: auto; }
+.tree-rows button:focus-visible { outline-offset: -2px; }
 .worktrees .popover header, .worktrees .popover p { display: block; margin: 7px 10px; color: var(--muted); overflow-wrap: anywhere; }
 .worktrees .popover .tree-choice { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 9px; text-align: left; padding: 9px; }
 .worktrees button[aria-current=true] { color: var(--accent); background: var(--accent-bg); }
@@ -411,6 +414,11 @@ dialog label { display: grid; gap: 6px; margin: 10px 0; overflow-wrap: anywhere;
 .ignore-warning { color: var(--warn); }
 .ignore-dialog [role=alert] { color: var(--bad); white-space: pre-wrap; }
 .confirmation-detail { max-height: 48vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.55; color: var(--muted); }
+.confirmation-choices { max-height: 48vh; overflow: auto; }
+.confirmation-choices .check { align-items: flex-start; gap: 10px; margin: 0; padding: 9px 0; color: var(--text); font-size: 13px; }
+.confirmation-choices .check input { flex: none; margin-top: 3px; }
+.confirmation-choices .check span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.confirmation-choices small { color: var(--muted); font-size: 12px; line-height: 1.45; }
 .manage-list > div { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 8px 0; }
 .manage-list span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .manage-list small { display: block; margin-top: 3px; }

@@ -65,7 +65,7 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
     // Substitute a stable demo path before capture so no local username appears.
     await run(`(async () => {
       document.activeElement.blur();
-      for (const label of document.querySelectorAll('bdi')) {
+      for (const label of document.querySelectorAll('bdi, .confirmation-choices small')) {
         label.textContent = label.textContent.replace(${JSON.stringify(root)}, 'Projects');
       }
       await document.fonts.ready;
@@ -156,6 +156,8 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
         dependents: [{ path: 'guide.md', reason: 'Describes the North Pass distance' }, { path: 'src/markers.js', reason: 'Lists the markers this route uses' }] }));
     } else if (prompt.startsWith('Summarize what this branch')) {
       console.log('The North Pass route now describes the winter trip instead of the summer one.\\n\\n- The listed distance is shorter, at 6.1 km instead of 8.4 km.\\n- The ranger hut is now marked on the route.');
+    } else if (prompt.startsWith('Decide which of these Git branches')) {
+      console.log(JSON.stringify([{ branch: 'lake-signs', reason: 'Main has the same signs, reworded, in “Add signs around the lake”.' }]));
     } else if (prompt.startsWith('Explain')) {
       console.log('Lengthens the North Pass route from 8.4 to 9.2 km and raises the climb from 610 to 675 m to match the new summit marker.\\n\\nCheck that the trail guide quotes the same distance.');
     } else {
@@ -460,4 +462,30 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await watch("document.querySelector('.agent-bar[data-status=done]') && document.getElementById('working-result')?.value.includes('eastern ridge')", 'agent resolution');
   await click('.agent-log summary');
   await capture('agent');
+  git('merge', '--abort');
+  write('.git/info/exclude', 'worktrees/\n');
+  const finished = (name, file, text) => {
+    // Worktrees inside the repository folder share its trust.
+    const path = join(repo, 'worktrees', name);
+    git('worktree', 'add', path, '-b', name);
+    writeFileSync(join(path, file), text);
+    git('-C', path, 'add', '.');
+    git('-C', path, 'commit', '-m', 'Work on ' + name);
+    return path;
+  };
+  finished('hut-map', 'hut.md', 'The ranger hut has six bunks.\n');
+  git('worktree', 'remove', finished('lake-signs', 'signs.md', 'Turn left at the lake.\n'));
+  git('merge', '--squash', 'hut-map');
+  git('commit', '-m', 'Map the ranger hut');
+  write('signs.md', 'Turn left when you reach the lake.\n');
+  commit('Add signs around the lake');
+  git('push', 'origin', 'main');
+  await click('[aria-label="Refresh repository"]');
+  const cleanup = "[...document.querySelectorAll('.agent-menu .popover button')].find(button => button.textContent.startsWith('Clean up merged branches'))";
+  await watch(`!!${cleanup} && !${cleanup}.disabled`, 'cleanup action');
+  await run(`${cleanup}.click()`);
+  await waitForConfirmation('Delete merged branches?');
+  await capture('cleanup', 'dialog[open]');
+  await acceptConfirmation();
+  await watch("document.querySelector('.agent-bar[data-status=done]')?.textContent.includes('Deleted')", 'cleanup result');
 };
