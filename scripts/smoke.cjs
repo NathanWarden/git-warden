@@ -1365,6 +1365,35 @@ async function main() {
   assert.ok(await run("[...document.querySelectorAll('.view-tabs, .view-tabs button')].every(item => item.scrollWidth <= item.clientWidth)"), 'the view tabs fit the smallest window');
   if (process.env.WARDEN_NARROW) writeFileSync(process.env.WARDEN_NARROW, (await window.webContents.capturePage()).toPNG());
   window.setContentSize(...fullSize);
+  const sidebarWidth = () => run("Math.round(document.querySelector('.sidebar').getBoundingClientRect().width)");
+  const waitWidth = (width, label) => until(async () => await sidebarWidth() === width, label);
+  const defaultWidth = await sidebarWidth();
+  const dragSidebar = async distance => {
+    const { x, y } = await run("(() => { const box = document.querySelector('.sidebar-resizer').getBoundingClientRect(); return { x: Math.round(box.x + 4), y: Math.round(box.y + box.height / 2) }; })()");
+    window.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    window.webContents.sendInputEvent({ type: 'mouseMove', x: x + distance, y, modifiers: ['leftButtonDown'] });
+    window.webContents.sendInputEvent({ type: 'mouseUp', x: x + distance, y, button: 'left', clickCount: 1 });
+  };
+  await dragSidebar(100);
+  await waitWidth(defaultWidth + 100, 'dragged sidebar width');
+  await watch(`localStorage.getItem('sidebar-width') === '${defaultWidth + 100}'`, 'saved sidebar width');
+  await run("document.querySelector('.brand').click()");
+  await watch("!document.querySelector('.sidebar')", 'repository home');
+  await selectTab(activeName);
+  await watch("!!document.querySelector('.history-diffs')", 'review after returning');
+  assert.equal(await sidebarWidth(), defaultWidth + 100, 'the sidebar keeps its width');
+  window.setContentSize(850, 570);
+  await waitWidth(370, 'the review pane keeps its space in a small window');
+  window.setContentSize(...fullSize);
+  await waitWidth(defaultWidth + 100, 'the chosen width returns with the space');
+  await dragSidebar(-1000);
+  await waitWidth(235, 'narrowest sidebar');
+  await run("document.querySelector('.sidebar-resizer').focus()");
+  pressKey('Right');
+  await waitWidth(251, 'sidebar resized from the keyboard');
+  await run("document.querySelector('.sidebar-resizer').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))");
+  await waitWidth(defaultWidth, 'default sidebar width');
+  assert.equal(await run("localStorage.getItem('sidebar-width')"), null);
   assert.match(await run("document.querySelector('.history-diffs').textContent"), /edited first.*edited second/);
   for (const mode of ['unified', 'wipe', 'split']) {
     await textMode(mode);

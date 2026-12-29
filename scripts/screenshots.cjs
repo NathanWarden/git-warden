@@ -410,6 +410,14 @@ module.exports = async ({ window, run, watch, repo, root, command: git, wav, acc
   await click('.view-tabs button:last-child');
   await watch("document.querySelectorAll('.commit-row').length >= 6 && document.querySelectorAll('.history-file .text-diff').length === 2 && document.querySelector('.history-diffs').textContent.includes('northPass') && document.querySelector('.description-toggle') && !document.querySelector('.commit-message')", 'graph');
   await capture('history');
+  // Capture during a drag so the divider is highlighted.
+  const divider = await run("(() => { const box = document.querySelector('.sidebar-resizer').getBoundingClientRect(); return { x: Math.round(box.x + 4), y: Math.round(box.y + box.height / 2) }; })()");
+  window.webContents.sendInputEvent({ type: 'mouseDown', ...divider, button: 'left', clickCount: 1 });
+  window.webContents.sendInputEvent({ type: 'mouseMove', x: divider.x + 160, y: divider.y, modifiers: ['leftButtonDown'] });
+  await watch("document.querySelector('.sidebar').getBoundingClientRect().width > 470", 'wider sidebar');
+  await capture('resize-sidebar');
+  window.webContents.sendInputEvent({ type: 'mouseUp', x: divider.x + 160, y: divider.y, button: 'left', clickCount: 1 });
+  await run("document.querySelector('.sidebar-resizer').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))");
   await run("[...document.querySelectorAll('.file-actions button')].find(b => b.textContent === 'Edit Tags').click()");
   await watch("document.querySelector('.tag-status')?.textContent === 'Not pushed'", 'tag status');
   await capture('tags', 'dialog[open]');

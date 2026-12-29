@@ -158,8 +158,12 @@ button[data-alternate]::after {
 .error-bar pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 0; max-height: 130px; overflow: auto; flex: 1; }
 .error-bar svg, .operation-bar svg { flex: none; }
 .operation-bar span { flex: 1; color: var(--text); }
-.workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(235px, 24vw, 320px) minmax(0, 1fr); }
-.sidebar { container-type: inline-size; background: var(--bar); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(235px, var(--sidebar-width, clamp(235px, 24vw, 320px)), max(235px, 100% - 480px)) minmax(0, 1fr); }
+.sidebar { position: relative; container-type: inline-size; background: var(--bar); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.sidebar-resizer { position: absolute; z-index: 2; inset-block: 0; right: -5px; width: 8px; cursor: col-resize; touch-action: none; user-select: none; }
+.sidebar-resizer::after { content: ''; position: absolute; inset-block: 0; left: 3px; width: 2px; }
+.sidebar-resizer:hover::after, .sidebar-resizer:active::after, .sidebar-resizer:focus-visible::after { background: var(--accent); }
+.sidebar-resizer:focus-visible { outline: none; }
 .view-tabs { display: grid; grid-template-columns: auto auto auto; padding: 12px 8px; gap: 3px; border-bottom: 1px solid var(--line); }
 .view-tabs button { border-color: transparent; background: transparent; color: var(--muted); padding: 6px 4px; gap: 5px; min-width: 0; }
 .view-tabs button svg { flex: none; }

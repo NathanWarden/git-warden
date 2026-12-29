@@ -21,6 +21,7 @@ import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './wor
 import { RefList } from './refs';
 import { optionKey, RemoteButton, useOptionKey } from './remotes';
 import { RepositoryTabs } from './tabs';
+import { SidebarResizer } from './sidebar';
 import { Modal } from './modal';
 import { IgnoreDialog } from './ignore';
 import { AgentBar, AgentButtons, AgentMenu, AgentStatus, conflictInputs, editsFiles, hunkInputs } from './agent';
@@ -1256,6 +1257,7 @@ function App() {
               }} clear={() => { setHistoryPath(undefined); setCommit(undefined); }} count={historyLimit}
                 more={() => setHistoryLimit(limit => Math.min(1000, limit + 150))} />
             </>}
+            <SidebarResizer />
           </aside>
           <section className="review-panel" aria-label="Repository review"><HighlightProvider value={{ result: find.open ? findResult : undefined, active: findCurrent }}>
             {/* The Diff tab stays mounted while Blast radius shows, so its scroll position and previews are kept. */}

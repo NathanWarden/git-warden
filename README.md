@@ -211,8 +211,11 @@ Use the operation bar to continue after resolving conflicts, abort the operation
 - Shift-click a range or Ctrl-click individual files. Right-click to stage, unstage, ignore or discard the selection. Check the confirmation carefully when it includes untracked files to delete.
 - Enter a commit summary and optional description, or amend the latest commit. With an agent installed, leave the summary empty to have it write the message.
 - If nothing is staged, **Commit** stages and commits every change, including untracked files.
+- Drag the divider beside the file list to make **Changes**, **Branch** and **History** wider or narrower. All three share one width, which Git Warden remembers after a restart. Double-click the divider to return to the default. You can also focus it and use the arrow keys, or **Home** and **End** for the narrowest and widest sizes.
 
 ![The file filter narrowing Changes to the one file under src](docs/screenshots/generated/file-filter.png)
+
+![The highlighted divider being dragged right to give the History list more room](docs/screenshots/generated/resize-sidebar.png)
 
 ### Ignore files
 
@@ -261,6 +264,7 @@ Hold Option on macOS, or Alt on Windows and Linux, to see which buttons have an 
 | Ctrl+J | Review a discard or deletion before confirming |
 | Option-click (macOS) / Alt-click **Commit** | Let the agent group two or more files into commits when the summary and description are empty |
 | Option-click (macOS) / Alt-click | Choose the remote for a fetch, pull, push or **Update from main** |
+| Left / Right / Home / End on the sidebar divider | Resize Changes, Branch and History |
 | Shift+F10 | Open the focused file’s menu |
 
 ## Run locally
