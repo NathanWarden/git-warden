@@ -8,6 +8,8 @@ When a button does something different while Option (Alt on Windows and Linux) i
 
 Document every command-line command and option in its `--help` output in the same change. Include arguments and their defaults, exit codes, waits or time limits, prompts that need the user, and examples. Write it so a person or a coding agent can use the command from `--help` alone, and keep the README consistent with it.
 
+Run tests and screenshot captures hidden, so they never show a window, play sound or take focus from the user. `npm run smoke` and `npm run screenshots` do this by default. Keep new desktop checks working while hidden, and send input through `webContents` instead of focusing the window. Set `WARDEN_SHOW_WINDOW=1` only when a check needs a visible window, such as debugging or testing maximized window restoration on Windows.
+
 After every change to the repository, run `npm run package` to rebuild the runnable desktop app in `out` before handing off. Run `npm run make` when an installer or other distributable is needed.
 
 After every change to the repository, ask the user in the final response to commit and push the changes. Ask even when the change only updates documentation or repository instructions.
