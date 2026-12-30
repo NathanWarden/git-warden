@@ -133,6 +133,8 @@ async function main() {
   const tabButton = name => `[...document.querySelectorAll('.repo-tab-button')].find(button =>
     button.querySelector('.repo-tab-name').textContent === ${JSON.stringify(name)})`;
   const tabNames = "[...document.querySelectorAll('.repo-tab-name')].map(label => label.textContent)";
+  // Scroll events arrive with the next frame. A person cannot act before then, but a test can.
+  const settleScroll = () => run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
   const selectTab = name => run(`${tabButton(name)}.click()`);
   const activeTab = "document.querySelector('.repo-tab-button[aria-current=page] .repo-tab-name')?.textContent";
   const retry = () => run("document.querySelector('[aria-label=\"Repository unavailable\"] .primary').click()");
@@ -874,6 +876,7 @@ async function main() {
   const trailView = '.history-file[data-path="src/trail-30.txt"]';
   await run(`document.querySelector('${trailView} .wipe-code').scrollIntoView(); ${historyDiffs}.scrollTop += 500`);
   await watch(pinned('.history-diffs', trailView), 'history keeps the handle at the top of its own scroller');
+  await settleScroll();
   await run("document.querySelector('[aria-label=\"Previous match\"]').click()");
   await watch(currentMatch + " === 'src/trail-00.txt' && " + matchInView, 'previous file match');
   await run("document.querySelector('[aria-label=\"Only show files with matches\"]').click()");
@@ -1226,13 +1229,21 @@ async function main() {
     await until(() => run(`(() => {
       const row = (${button});
       if (!row || row.disabled || !row.textContent.includes(${JSON.stringify(status)})) return false;
+      const started = performance.now(), frames = window.switchFrames = { loading: [], dimmed: 0 };
+      (function sample() {
+        if (window.switchFrames !== frames) return;
+        // A slow switch is meant to look busy, so only its start has to stay undimmed.
+        if (performance.now() - started < 250 && document.querySelector('.commit-form .primary:disabled')) frames.dimmed++;
+        frames.loading.push(...[...document.querySelectorAll('.empty.loading h2')].map(item => item.textContent));
+        requestAnimationFrame(sample);
+      })();
       row.click();
       return true;
     })()`), 'choose worktree ' + folder);
   };
   const waitTree = (folder, draft) => watch(`document.querySelector('.branch-context small')?.textContent === ${JSON.stringify(folder)}
     && document.querySelector('#commit-summary')?.value === ${JSON.stringify(draft)}
-    && !document.querySelector('.new-tab').disabled`, 'selected worktree ' + folder);
+    && document.querySelector('.shell').getAttribute('aria-busy') === 'false'`, 'selected worktree ' + folder);
   const generated = activeFolder + '-feature-generated';
   const createDialog = "document.querySelector('dialog[aria-label=\"Create worktree\"]')";
   const removeDialog = "document.querySelector('dialog[aria-label=\"Remove worktree\"]')";
@@ -1342,6 +1353,7 @@ async function main() {
   await chooseTree(linkedFolder, '1 change');
   await waitTree(linkedFolder, 'Linked draft');
   await watch("!!document.querySelector('.split-code')", 'remembered split diff');
+  assert.deepEqual(await run('window.switchFrames'), { loading: [], dimmed: 0 }, 'returning to a worktree does not flicker');
   assert.deepEqual(await run(tabNames), [missingName, repoName, activeName]);
   await watch("document.querySelector('.text-diff')?.scrollTop === 300", 'diff scroll restored');
 
@@ -1505,6 +1517,7 @@ async function main() {
         }).map(file => file.dataset.path + (file.querySelector('.text-diff, table') ? '' : ' loading')) };
     })()`;
     await watch(`(() => { const { files } = ${shown}; return files.length && !files.some(file => file.endsWith('loading')); })()`, label + ' drawn');
+    await settleScroll();
     const before = await run(shown);
     await selectTab(missingName);
     await watch("document.querySelector('.view-tabs button')?.getAttribute('aria-pressed') === 'true'", 'other tab');

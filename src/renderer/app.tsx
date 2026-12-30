@@ -328,7 +328,10 @@ function App() {
   const [conflict, setConflict] = useState<Conflict>();
   const [diffError, setDiffError] = useState<string>();
   const [revision, setRevision] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [working, setWorking] = useState(false);
+  // The first moments of a worktree switch, when the window blocks clicks without dimming its buttons.
+  const [quiet, setQuiet] = useState(false);
+  const busy = working && !quiet;
   const [progress, setProgress] = useState('');
   const [openRequested, setOpenRequested] = useState(false);
   const [error, setError] = useState('');
@@ -383,8 +386,8 @@ function App() {
   const positions = useRef(new RecentViews<[number, number]>());
   const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, fileQuery, amend, head: snapshot?.head };
   const views = useRef(new RecentViews<typeof view>());
-  /** What each background tab last showed. Drawn on return while a refresh runs, so switching tabs does not flash a loading message. */
-  const lastShown = useRef(new Map<string, ShownTab>());
+  /** What background tabs and worktrees last showed. Drawn on return while a refresh runs, so switching does not flash a loading message. */
+  const lastShown = useRef(new RecentViews<ShownTab>(24));
   const [restoredDiff, setRestoredDiff] = useState<ShownDiff>();
   const [keptPreviews, setKeptPreviews] = useState<KeptPreviews>();
   const pendingSnapshot = useRef<Snapshot>(undefined);
@@ -408,13 +411,14 @@ function App() {
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
     setFileQuery(saved?.fileQuery);
-    setAmend(Boolean(shown && saved?.amend));
+    const next = pending ?? shown?.snapshot;
+    setAmend(Boolean(shown && saved?.amend && saved.head === next?.head));
     setFocus(undefined);
     setDiff(undefined);
     setRestoredDiff(shown?.diff);
     setDiffError(undefined);
     setConflict(undefined);
-    setSnapshot(pending ?? shown?.snapshot);
+    setSnapshot(next);
     setError('');
     movedFiles.current = undefined;
     try {
@@ -522,15 +526,18 @@ function App() {
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
   useEffect(() => { if (repo) void refresh(repo); }, [repo, refresh]);
 
-  const guarded = useCallback(async (operation: () => Promise<void>) => {
+  /** Runs one operation at a time. A `quick` one only looks busy once it takes longer than usual. */
+  const guarded = useCallback(async (operation: () => Promise<void>, quick = false) => {
     if (running.current) return;
     running.current = true;
-    setBusy(true);
+    setWorking(true);
+    setQuiet(quick);
+    const slow = quick ? setTimeout(() => setQuiet(false), 300) : undefined;
     setError('');
     setProgress('');
     try { await operation(); }
     catch (failure) { setError(message(failure)); }
-    finally { running.current = false; setBusy(false); setProgress(''); }
+    finally { clearTimeout(slow); running.current = false; setWorking(false); setQuiet(false); setProgress(''); }
   }, []);
 
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
@@ -587,7 +594,7 @@ function App() {
     if (comparisonKey) reading.current.set(readingKey, saved);
     return saved;
   }, [readingKey]);
-  const idle = !busy && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
+  const idle = !working && !creating && !removal && !form && !ignoring && !tagCommit && !showSettings && !showRemotes && !showStashes && !prompts.length && !confirmations.length;
   const fileActionsAvailable = mode === 'changes' && Boolean(active) && idle;
 
   const { blastOpen, setBlastOpen, blastLevel, setBlastLevel, blastChoices,
@@ -750,7 +757,7 @@ function App() {
         selected: reviewing ? selectionKey : selected,
       });
       // Only text is kept, because image and audio previews can be large. A tab that is closing keeps nothing.
-      if (next.tabs.some(tab => tab.repository?.id === repo)) lastShown.current.set(identity, {
+      if (next.tabs.some(tab => tab.repository?.common === active.repo.common)) lastShown.current.set(identity, {
         snapshot: active, diff: shownDiff?.kind === 'text' && !reviewing ? { key: diffKey, diff: shownDiff } : undefined,
         history: shownHistory, branch: withoutFocus(branchReview), previews: keepPreviews(source),
       });
@@ -764,12 +771,31 @@ function App() {
       .then(() => true, failure => { setError(message(failure)); return false; });
   }
 
+  /** Reads what a worktree shows first, so the window can go straight from one worktree to the other. */
+  async function prepareWorktree(opened: Repository) {
+    const snapshot = await api.snapshot(opened.id);
+    const key = JSON.stringify([opened.id, opened.identity]);
+    const first = snapshot.changes[0];
+    if (!lastShown.current.has(key) && first && first.area !== 'conflict') {
+      const token = crypto.randomUUID();
+      const diff = await Promise.race([
+        api.diff(opened.id, first, undefined, token).catch(() => undefined),
+        new Promise<undefined>(resolve => setTimeout(resolve, 300)),
+      ]);
+      if (!diff) void api.cancelRead(token);
+      if (diff?.kind === 'text') lastShown.current.set(key, {
+        snapshot, diff: { key: JSON.stringify([key, fileKey(first)]), diff }, history: { history: [] },
+      });
+    }
+    pendingSnapshot.current = snapshot;
+  }
+
   async function activateWorktree(path: string) {
     if (!repo || !current) return;
     const opened = await api.switchWorktree(repo, path);
     if (!opened) return;
     try {
-      pendingSnapshot.current = await api.snapshot(opened.id);
+      await prepareWorktree(opened);
     } catch (failure) {
       await api.close(opened.id);
       throw failure;
@@ -933,6 +959,8 @@ function App() {
     const existing = latest.tabs.find(tab => tab.repository?.common === opened.common)
       ?? latest.tabs.find(tab => tab.path === opened.path);
     if (existing?.repository) {
+      // The refresh after the switch reports a failure here.
+      if (existing.repository.id !== opened.id) await prepareWorktree(opened).catch(() => {});
       const tabs = latest.tabs.filter(tab => tab === existing || tab.path !== retryPath)
         .map(tab => tab === existing ? { ...tab, repository: opened } : tab);
       await saveSession({ tabs, activePath: existing.path });
@@ -983,7 +1011,9 @@ function App() {
     if (agentRuns[id]?.result && !agentRuns[id].result.undo) dismissRun(id);
     const owner = JSON.stringify([tab.repository?.id ?? path, tab.repository?.identity]);
     views.current.delete(owner);
-    lastShown.current.delete(owner);
+    for (const [key, shown] of lastShown.current) {
+      if (shown.snapshot.repo.common === tab.repository?.common) lastShown.current.delete(key);
+    }
     for (const cache of [positions.current, imageViews.current, reading.current]) {
       for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
     }
@@ -1167,7 +1197,9 @@ function App() {
     start={action => startAgentLatest.current(action, hunkInputs(change, hunk))} />{blastHunkButton(change, hunk)}</>, [agentCatalog, agentRunning, active]);
 
 
-  return <div className="shell">
+  const blockClicks = quiet && !prompts.length && !confirmations.length;
+  return <div className="shell" aria-busy={working}
+    onClickCapture={blockClicks ? event => { event.preventDefault(); event.stopPropagation(); } : undefined}>
     <header className="navbar">
       <button className="brand" title="Repository home" aria-label="Repository home" onClick={() => selectTab(null)}><img src="./icon.png" width={32} height={32} alt="" />Git Warden</button>
       <RepositoryTabs tabs={session.tabs} activePath={session.activePath} disabled={busy || !sessionReady}
@@ -1186,10 +1218,10 @@ function App() {
           <button onClick={() => closeTab(current.path)}>Close tab</button>
         </div>
       </section> :
-      !active ? <div className="loading-repository"><Empty title="Loading repository…" detail={current.path} /></div> : <>
+      !active ? <Empty title="Loading repository…" detail={current.path} /> : <>
         <div className="repo-toolbar">
           <WorktreeMenu key={repo} active={active} name={current.name} busy={busy}
-            choose={path => void guarded(async () => { await activateWorktree(path); })}
+            choose={path => void guarded(async () => { await activateWorktree(path); }, true)}
             create={entries => { setCreationError(''); setCreating(entries); void refresh(active.repo.id); }}
             remove={inspectRemoval} />
           <details className="menu branch-menu" onToggle={event => setBranchMenuOpen(event.currentTarget.open)}>

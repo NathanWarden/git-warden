@@ -25,9 +25,10 @@ export function coordinateRefresh(load: (id: string) => Promise<void>) {
 
 /** Keep recent reading positions without retaining every file visited during a session. */
 export class RecentViews<T> extends Map<string, T> {
+  constructor(private readonly limit = 512) { super(); }
   override set(key: string, value: T) {
     this.delete(key);
-    if (this.size >= 512) this.delete(this.keys().next().value!);
+    if (this.size >= this.limit) this.delete(this.keys().next().value!);
     return super.set(key, value);
   }
 }

@@ -19,7 +19,8 @@ export function FileIcon({ path, size = 15 }: { path: string; size?: number }) {
   return <File size={size} />;
 }
 export function Empty({ title, detail }: { title: string; detail?: string }) {
-  return <div className="empty"><span className="empty-icon"><FileCode2 size={24} /></span><h2>{title}</h2>{detail && <p>{detail}</p>}</div>;
+  // A title that ends in an ellipsis reports progress. style.css delays it, so quick loads do not flash a message.
+  return <div className={title.endsWith('…') ? 'empty loading' : 'empty'}><span className="empty-icon"><FileCode2 size={24} /></span><h2>{title}</h2>{detail && <p>{detail}</p>}</div>;
 }
 
 type Pair = [TextRow | undefined, TextRow | undefined];
