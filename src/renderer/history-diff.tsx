@@ -4,6 +4,7 @@ import type { Change, Diff, Hunk, Review } from '../shared';
 import { diffSegments, findMatches, hunkRows, matchLimit } from '../search';
 import type { FindOptions, FindResult } from '../search';
 import { HighlightProvider } from './find';
+import { sameDiff } from './refresh';
 import { ReviewPane } from './review';
 import type { ImageView, TextDiffMode } from './review';
 
@@ -112,7 +113,7 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
   return { source, scan, pending };
 }
 
-/** Only text is kept, because image and audio previews can be large. */
+/** Only text is kept here. Images are kept with their view, and audio previews can be large. */
 export function keepPreviews(source: Source | undefined): KeptPreviews | undefined {
   if (!source) return;
   const files = new Map<string, Preview>();
@@ -250,7 +251,10 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
         if (source.visible.has(item.path)) continue;
         const preview = await source.load(item, () => canceled);
         if (canceled) return;
-        source.visible.set(item.path, preview);
+        const view = views.get(viewKey(item.path));
+        const kept = view?.kept?.diff;
+        source.visible.set(item.path, kept && preview.diff && sameDiff(kept, preview.diff) ? { diff: kept } : preview);
+        if (view) view.kept = undefined;
         redraw(value => value + 1);
       }
     }
@@ -270,7 +274,8 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
       const matches = scan?.files.get(item.path);
       const local = matches ? active - matches.first : -1;
       const key = viewKey(item.path);
-      const preview = source.preview(item.path);
+      const kept = views.get(key)?.kept;
+      const preview = source.preview(item.path) ?? (kept && { diff: kept.diff });
       if ((preview?.diff?.kind === 'image' || preview?.diff?.svg) && !views.has(key)) views.set(key, { ...defaultView });
       const view = views.get(key) ?? defaultView;
       return <FileSection key={item.path} change={item} preview={preview} height={heights.current.get(item.path) ?? estimate}

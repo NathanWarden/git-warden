@@ -1,4 +1,4 @@
-import type { Diff, Version } from '../shared';
+import type { Conflict, Diff, Version } from '../shared';
 
 /** Collapse a burst into one read plus a trailing read for changes arriving during it. */
 export function coordinateRefresh(load: (id: string) => Promise<void>) {
@@ -36,6 +36,10 @@ export class RecentViews<T> extends Map<string, T> {
 function sameVersion(previous: Version, next: Version) {
   return previous.kind === next.kind && previous.size === next.size && previous.hash === next.hash && previous.text === next.text &&
     (previous.kind !== 'audio' || next.kind !== 'audio' || previous.mime === next.mime);
+}
+
+export function sameConflict(previous: Conflict, next: Conflict) {
+  return (['base', 'current', 'incoming', 'result'] as const).every(key => sameVersion(previous[key], next[key]));
 }
 
 /** Whether a refreshed diff shows the same thing, so its preview, playback and scroll position can be kept. */

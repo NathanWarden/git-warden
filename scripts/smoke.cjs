@@ -3,7 +3,7 @@ const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
 const { createServer: createSocketServer } = require('node:net');
-const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const root = process.env.WARDEN_SMOKE_ROOT;
@@ -1204,6 +1204,39 @@ async function main() {
   assert.deepEqual([returned.loading, returned.files], [[], ['away.txt']]);
   assert.match(returned.diff, /written while away/);
   rmSync(join(missingRepo, 'away.txt'));
+
+  // Image comparisons come back with the same pixels, although their files are decoded again.
+  const drawnImages = "[...document.querySelectorAll('.image-panels canvas')].map(canvas => canvas.style.visibility + canvas.width + canvas.toDataURL())";
+  const imageReturns = async label => {
+    await watch("(() => { const drawn = [...document.querySelectorAll('.image-panels canvas')]; return drawn.length === 2 && drawn.every(canvas => canvas.width > 1 && !canvas.style.visibility); })()", label + ' drawn');
+    await settleScroll();
+    const before = await run(drawnImages);
+    assert.notEqual(before[0], before[1], 'the diff differs from the added image');
+    await selectTab(activeName);
+    await watch("!!document.querySelector('.repo-toolbar') && !document.querySelector('.image-panels')", 'tab without images');
+    const [loading, after] = await run(`(${tabButton(missingName)}.click(), new Promise(resolve => requestAnimationFrame(() =>
+      resolve([[...document.querySelectorAll('.empty.loading h2')].map(item => item.textContent), ${drawnImages}]))))`);
+    assert.deepEqual(loading, [], label + ' returns without loading');
+    assert.ok(JSON.stringify(after) === JSON.stringify(before), label + ' returns with the same pixels');
+    await delay(500);
+    assert.ok(JSON.stringify(await run(drawnImages)) === JSON.stringify(before), label + ' keeps its pixels once decoded again');
+    // The decoder must be answering again, not only the kept picture.
+    const width = "document.querySelector('.image-panels canvas').width";
+    const fitted = await run(width);
+    await run("document.querySelector('[aria-label=\"Zoom out\"]').click()");
+    await watch(`${width} !== ${fitted} && !document.querySelector('.image-panels canvas').style.visibility`, label + ' redraws after zooming');
+    await run("document.querySelector('[aria-label=\"Fit images\"]').click()");
+    await watch(`${width} === ${fitted}`, label + ' fits again');
+  };
+  copyFileSync(join(__dirname, '../assets/icon.png'), join(missingRepo, 'away.png'));
+  await selectTab(missingName);
+  await imageReturns('Changed image');
+  git(['-C', missingRepo, 'add', 'away.png']);
+  git(['-C', missingRepo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'Add image']);
+  await run("document.querySelector('.view-tabs button:last-child').click()");
+  await watch("!!document.querySelector('.history-file .image-panels')", 'image in History');
+  await imageReturns('Image in History');
+  await run("document.querySelector('.view-tabs button').click()");
   await selectTab(activeName);
   await watch("!!document.querySelector('.repo-toolbar')", 'original tab active again');
 
@@ -1574,6 +1607,7 @@ async function main() {
   await chooseTree(activeFolder, '2 changes');
   await waitTree(activeFolder, 'Main draft');
   await watch("document.querySelector('#working-result')?.value === 'unfinished resolution'", 'conflict draft restored');
+  assert.deepEqual((await run('window.switchFrames')).loading, [], 'returning to a conflict does not flash a loading message');
   await chooseTree(linkedFolder, '1 change');
   await waitTree(linkedFolder, 'Linked draft');
   writeFileSync(conflictPath, 'external edit');

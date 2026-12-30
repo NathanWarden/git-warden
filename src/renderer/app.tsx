@@ -4,7 +4,7 @@ import { HistoryList, useHistory } from './history';
 import type { ShownHistory } from './history';
 import { message } from './message';
 import { startRead } from './read';
-import { coordinateRefresh, RecentViews, sameDiff } from './refresh';
+import { coordinateRefresh, RecentViews, sameConflict, sameDiff } from './refresh';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode, RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -17,7 +17,7 @@ import type {
   Action, ActionName, AgentAction, AgentInputs, Change, Commit, Hunk, CommitTags, TagStatus, Confirmation, Conflict, Credentials, Diff, Settings, Snapshot, Theme, Version, Warden, WorktreeEntry, NewWorktree, Removal, Repository, BranchFocus, Requested,
 } from '../shared';
 import type { ImageView } from './review';
-import { ConflictPane, Empty, ImageModeProvider, ReviewPane, useTextMode } from './review';
+import { ConflictPane, Empty, ImageModeProvider, keepImages, ReviewPane, useTextMode } from './review';
 import { CreateWorktree, RemoveWorktree, WorktreeMenu, forgetCount } from './worktrees';
 import { RefList } from './refs';
 import { optionKey, RemoteButton, useOptionKey } from './remotes';
@@ -309,9 +309,12 @@ function useMenuDismissal() {
 }
 
 interface ShownDiff { key: string; diff: Diff }
+interface ShownConflict { key: string; conflict: Conflict }
 interface ShownTab {
-  snapshot: Snapshot; diff?: ShownDiff; history: ShownHistory; branch?: BranchState; previews?: KeptPreviews;
+  snapshot: Snapshot; diff?: ShownDiff; conflict?: ShownConflict; history: ShownHistory; branch?: BranchState; previews?: KeptPreviews;
 }
+
+const textOnly = (conflict: Conflict) => [conflict.base, conflict.current, conflict.incoming, conflict.result].every(version => !version.bytes);
 
 function App() {
   useMenuDismissal();
@@ -389,6 +392,7 @@ function App() {
   /** What background tabs and worktrees last showed. Drawn on return while a refresh runs, so switching does not flash a loading message. */
   const lastShown = useRef(new RecentViews<ShownTab>(24));
   const [restoredDiff, setRestoredDiff] = useState<ShownDiff>();
+  const [restoredConflict, setRestoredConflict] = useState<ShownConflict>();
   const [keptPreviews, setKeptPreviews] = useState<KeptPreviews>();
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
@@ -416,6 +420,7 @@ function App() {
     setFocus(undefined);
     setDiff(undefined);
     setRestoredDiff(shown?.diff);
+    setRestoredConflict(shown?.conflict);
     setDiffError(undefined);
     setConflict(undefined);
     setSnapshot(next);
@@ -586,8 +591,11 @@ function App() {
   const selectionKey = change ? fileKey(change) : undefined;
   const changeSignature = JSON.stringify(change);
   const diffKey = JSON.stringify([identity, selectionKey]);
-  const currentDiff = diff ?? (!reviewing && restoredDiff?.key === diffKey ? restoredDiff.diff : undefined);
   const comparisonKey = JSON.stringify(review?.comparison);
+  const imageKey = JSON.stringify([identity, mode, 'image', [selectionKey, comparisonKey]]);
+  const imageView = imageViews.current.get(imageKey) ?? { wipe: 50 };
+  const currentDiff = diff ?? (reviewing ? undefined : restoredDiff?.key === diffKey ? restoredDiff.diff : imageView.kept?.diff);
+  const currentConflict = conflict ?? (restoredConflict?.key === diffKey ? restoredConflict.conflict : undefined);
   const readingKey = JSON.stringify([identity, comparisonKey]);
   const position = useMemo(() => {
     const saved = reading.current.get(readingKey) ?? { path: '', offset: 0 };
@@ -605,7 +613,13 @@ function App() {
     if (reviewing || !repo || !active || !change) { setDiff(undefined); setConflict(undefined); setDiffError(undefined); return; }
     setDiffError(undefined);
     const failed = (failure: unknown) => setDiffError(message(failure));
-    if (change.area === 'conflict') return startRead(token => api.conflict(repo, change, token), setConflict, failed);
+    if (change.area === 'conflict') return startRead(token => api.conflict(repo, change, token), value => {
+      setConflict(previous => {
+        const shown = previous ?? currentConflict;
+        return shown && sameConflict(shown, value) ? shown : value;
+      });
+      setRestoredConflict(undefined);
+    }, failed);
     return startRead(token => api.diff(repo, change, undefined, token), value => {
       setDiff(previous => {
         const shown = previous ?? currentDiff;
@@ -625,7 +639,7 @@ function App() {
       return next;
     });
   }
-  const shownConflict = change?.area === 'conflict' ? conflict : undefined;
+  const shownConflict = change?.area === 'conflict' ? currentConflict : undefined;
   const shownDiff = change && change.area !== 'conflict' && !diffError ? currentDiff : undefined;
   const segments = useMemo(() => !find.open || reviewing ? [] : shownConflict ? conflictSegments(shownConflict)
     : shownDiff?.kind === 'text' ? diffSegments(shownDiff.hunks) : [], [find.open, mode, shownConflict, shownDiff]);
@@ -722,8 +736,8 @@ function App() {
   const scrollTargets = '.sidebar-scroll,.history-list,.text-diff,.conflict-pane,.audio-review,#working-result';
   const scrollKey = (name: string) => JSON.stringify([identity, mode, name,
     name === 'sidebar-scroll' || name === 'history-list' ? null : [selectionKey, comparisonKey]]);
-  const imageKey = scrollKey('image');
-  const imageView = imageViews.current.get(imageKey) ?? { wipe: 50 };
+  // The preview has taken over what it kept by the time the file is read again.
+  useEffect(() => { if (diff) imageView.kept = undefined; }, [diff, imageView]);
   useLayoutEffect(() => {
     if (currentDiff?.kind === 'image' || currentDiff?.svg) imageViews.current.set(imageKey, imageView);
   }, [currentDiff, imageKey, imageView]);
@@ -738,7 +752,7 @@ function App() {
       const position = positions.current.get(scrollKey(node.id || node.classList[0]));
       if (position) node.scrollTo(...position);
     }
-  }, [identity, Boolean(active), mode, history, selectionKey, comparisonKey, currentDiff, conflict]);
+  }, [identity, Boolean(active), mode, history, selectionKey, comparisonKey, currentDiff, currentConflict]);
 
   function switchMode(next: Mode) {
     setFocus(undefined);
@@ -756,11 +770,15 @@ function App() {
         fileSelection: mode === 'changes' ? { ...fileSelection, current: selectionKey } : fileSelection,
         selected: reviewing ? selectionKey : selected,
       });
-      // Only text is kept, because image and audio previews can be large. A tab that is closing keeps nothing.
-      if (next.tabs.some(tab => tab.repository?.common === active.repo.common)) lastShown.current.set(identity, {
-        snapshot: active, diff: shownDiff?.kind === 'text' && !reviewing ? { key: diffKey, diff: shownDiff } : undefined,
-        history: shownHistory, branch: withoutFocus(branchReview), previews: keepPreviews(source),
-      });
+      // Images are kept with their view, up to a memory limit. Audio is not kept. A tab that is closing keeps nothing.
+      if (next.tabs.some(tab => tab.repository?.common === active.repo.common)) {
+        keepImages(imageViews.current);
+        lastShown.current.set(identity, {
+          snapshot: active, conflict: !diffError && shownConflict && textOnly(shownConflict) ? { key: diffKey, conflict: shownConflict } : undefined,
+          diff: shownDiff?.kind === 'text' && !reviewing ? { key: diffKey, diff: shownDiff } : undefined,
+          history: shownHistory, branch: withoutFocus(branchReview), previews: keepPreviews(source),
+        });
+      }
     }
     updateSession(next);
     const worktrees = Object.fromEntries(next.tabs.flatMap(tab => {
@@ -776,15 +794,16 @@ function App() {
     const snapshot = await api.snapshot(opened.id);
     const key = JSON.stringify([opened.id, opened.identity]);
     const first = snapshot.changes[0];
-    if (!lastShown.current.has(key) && first && first.area !== 'conflict') {
+    if (!lastShown.current.has(key) && first) {
       const token = crypto.randomUUID();
-      const diff = await Promise.race([
-        api.diff(opened.id, first, undefined, token).catch(() => undefined),
-        new Promise<undefined>(resolve => setTimeout(resolve, 300)),
-      ]);
-      if (!diff) void api.cancelRead(token);
-      if (diff?.kind === 'text') lastShown.current.set(key, {
-        snapshot, diff: { key: JSON.stringify([key, fileKey(first)]), diff }, history: { history: [] },
+      const read = first.area === 'conflict' ? api.conflict(opened.id, first, token).then(conflict => ({ conflict, diff: undefined }))
+        : api.diff(opened.id, first, undefined, token).then(diff => ({ diff, conflict: undefined }));
+      const shown = await Promise.race([read.catch(() => undefined), new Promise<undefined>(resolve => setTimeout(resolve, 300))]);
+      if (!shown) void api.cancelRead(token);
+      const { diff, conflict } = shown ?? {};
+      const owner = JSON.stringify([key, fileKey(first)]);
+      if (diff?.kind === 'text' || (conflict && textOnly(conflict))) lastShown.current.set(key, {
+        snapshot, diff: diff && { key: owner, diff }, conflict: conflict && { key: owner, conflict }, history: { history: [] },
       });
     }
     pendingSnapshot.current = snapshot;
@@ -1012,7 +1031,9 @@ function App() {
     const owner = JSON.stringify([tab.repository?.id ?? path, tab.repository?.identity]);
     views.current.delete(owner);
     for (const [key, shown] of lastShown.current) {
-      if (shown.snapshot.repo.common === tab.repository?.common) lastShown.current.delete(key);
+      if (shown.snapshot.repo.common !== tab.repository?.common) continue;
+      lastShown.current.delete(key);
+      for (const [name, view] of imageViews.current) if (JSON.parse(name)[0] === key) view.kept = undefined;
     }
     for (const cache of [positions.current, imageViews.current, reading.current]) {
       for (const key of cache.keys()) if (JSON.parse(key)[0] === owner) cache.delete(key);
@@ -1408,10 +1429,10 @@ function App() {
             {!change && mode === 'branch' && !allChanges.length ? <Empty {...branchEmpty(branchReview)} /> :
               !change ? <Empty title={allChanges.length ? 'No matching files' : mode === 'changes' ? 'Working tree clean' : review ? 'No file changes' : commit || comparison ? 'Loading revision…' : 'No commit selected'}
               detail={allChanges.length ? nameFilter && !namedChanges.length ? `No file name matches “${nameFilter}”. Close the file filter to see every file.` : 'No file name or change matches the search. Turn off file filtering to see every file.' : mode === 'changes' ? 'New changes will show up here as you work.' : undefined} />
-              : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={conflict} operation={active.operation}
+              : change.area === 'conflict' ? <ConflictPane key={conflictKey} draft={conflictDrafts.get(conflictKey)} update={updateConflictDraft} change={change} conflict={currentConflict} operation={active.operation}
                 busy={busy} onAction={value => void run(value, () => updateConflictDraft())} error={diffError}
-                actions={working => conflict && <AgentButtons catalog={agentCatalog} context="conflict" snapshot={active}
-                  running={agentRunning} start={action => startAgent(action, conflictInputs(change, conflict, working))} />} /> :
+                actions={working => currentConflict && <AgentButtons catalog={agentCatalog} context="conflict" snapshot={active}
+                  running={agentRunning} start={action => startAgent(action, conflictInputs(change, currentConflict, working))} />} /> :
                 source ? <HistoryDiff key={readingKey} source={source} changes={changes} position={position}
                   select={path => setSelected(fileKey({ area: 'history', path }))} navigation={navigation}
                   textMode={textMode} setTextMode={setTextMode} scan={find.open ? scan : undefined} active={findCurrent} views={imageViews.current}

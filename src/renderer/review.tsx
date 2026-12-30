@@ -281,7 +281,28 @@ export function ImageModeProvider({ children }: { children: React.ReactNode }) {
   return <ImageMode.Provider value={[mode, changeMode]}>{children}</ImageMode.Provider>;
 }
 
-export interface ImageView { zoom?: number; wipe: number; left?: number; top?: number }
+export interface ImageView {
+  zoom?: number; wipe: number; left?: number; top?: number;
+  /** What the comparison last drew. A tab or worktree that is shown again paints it while the images are decoded. */
+  kept?: KeptImage;
+  /** Fills `kept`. Set while the comparison is on screen. */
+  keep?: () => void;
+}
+interface KeptImage {
+  diff: Diff; size?: string; result: ImageInfo; rendered: PreviewRequest; fit: number;
+  frames: (OffscreenCanvas | undefined)[]; bytes: number; time: number;
+}
+const keptImageLimit = 128 * 1024 * 1024;
+
+/** Keeps the comparisons on screen before their tab or worktree is left, dropping the oldest ones over the memory limit. */
+export function keepImages(views: Map<string, ImageView>) {
+  for (const view of views.values()) view.keep?.();
+  let bytes = 0;
+  for (const view of [...views.values()].filter(view => view.kept).sort((a, b) => b.kept!.time - a.kept!.time)) {
+    bytes += view.kept!.bytes;
+    if (bytes > keptImageLimit) view.kept = undefined;
+  }
+}
 
 // Keep repository markup out of the live document. Strip external image elements
 // so a blocked resource cannot paint a broken-image placeholder over the artwork.
@@ -316,30 +337,42 @@ async function svgBitmap(text?: string) {
   }
 }
 
+/** Lays a canvas over the part of the image that it draws. */
+function place(canvas: HTMLCanvasElement, { x, y, width, height, fullWidth, fullHeight }: PreviewRequest['region']) {
+  Object.assign(canvas.style, { left: x / fullWidth * 100 + '%', top: y / fullHeight * 100 + '%',
+    width: width / fullWidth * 100 + '%', height: height / fullHeight * 100 + '%' });
+}
+
 type IconChoice = ReturnType<typeof iconChoices>['initial'];
 function ImageDiff({ diff, view, icon, fallback }: {
   diff: Diff; view: ImageView; icon?: IconChoice; fallback: (error: string) => void;
 }) {
-  const [result, setResult] = useState<ImageInfo>();
+  // Only the first render and its effects use the kept picture.
+  const restored = useRef(view.kept?.diff === diff && view.kept.size === icon?.size ? view.kept : undefined);
+  const kept = restored.current;
+  const [result, setResult] = useState(kept?.result);
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(view.zoom);
-  const [fit, setFit] = useState(1);
+  const [fit, setFit] = useState(kept?.fit ?? 1);
   const [mode, changeMode] = useContext(ImageMode)!;
   const [wipe, setWipe] = useState(view.wipe);
-  const [rendered, setRendered] = useState<PreviewRequest>();
+  const [rendered, setRendered] = useState(kept?.rendered);
   const scale = Math.max(0.001, zoom ?? fit);
   const canvases = useRef<(HTMLCanvasElement | null)[]>([]);
   const viewports = useRef<(HTMLDivElement | null)[]>([]);
-  const request = useRef<(value: PreviewRequest) => void>(() => {});
+  const early = useRef<PreviewRequest>(undefined);
+  const request = useRef<(value: PreviewRequest) => void>(value => { early.current = value; });
   const drag = useRef<{ x: number; y: number; left: number; top: number } | undefined>(undefined);
 
   useEffect(() => {
     const worker = new Worker(new URL('./image-worker.js', import.meta.url), { type: 'module' });
-    setResult(undefined);
-    setRendered(undefined);
+    // The kept picture stays up until this worker has decoded the same images and draws over it.
+    const waiting = Boolean(restored.current);
+    restored.current = undefined;
+    if (!waiting) { setResult(undefined); setRendered(undefined); }
     setError('');
-    let busy = false;
-    let queued: PreviewRequest | undefined;
+    let busy = waiting;
+    let queued = waiting ? early.current : undefined;
     let previous = '';
     let paintedRegion = '';
     // Keep just the newest pending view during a drag or a burst of resize events.
@@ -366,18 +399,20 @@ function ImageDiff({ diff, view, icon, fallback }: {
         worker.terminate();
       } else if ('frames' in data) {
         const { region, mode } = data;
-        const { x, y, width, height, fullWidth, fullHeight } = region;
+        const { width, height } = region;
         canvases.current.forEach((canvas, index) => {
           if (!canvas || (data.reuseSources && index !== 2)) return;
           if (canvas.width !== width) canvas.width = width;
           if (canvas.height !== height) canvas.height = height;
-          Object.assign(canvas.style, { left: x / fullWidth * 100 + '%', top: y / fullHeight * 100 + '%',
-            width: width / fullWidth * 100 + '%', height: height / fullHeight * 100 + '%' });
+          place(canvas, region);
           const frame = data.frames[index];
           if (frame) canvas.getContext('2d')!.putImageData(frame, 0, 0);
         });
         paintedRegion = JSON.stringify(region);
         setRendered({ region, mode });
+        busy = false;
+        if (queued) { send(queued); queued = undefined; }
+      } else if (waiting) {
         busy = false;
         if (queued) { send(queued); queued = undefined; }
       } else setResult(data);
@@ -413,6 +448,38 @@ function ImageDiff({ diff, view, icon, fallback }: {
   useEffect(() => {
     if (error && diff.svg) fallback(error);
   }, [error, diff.svg, fallback]);
+
+  useLayoutEffect(() => {
+    const kept = restored.current;
+    if (!kept) return;
+    canvases.current.forEach((canvas, index) => {
+      const frame = kept.frames[index];
+      if (!canvas || !frame?.width) return;
+      canvas.width = frame.width;
+      canvas.height = frame.height;
+      place(canvas, kept.rendered.region);
+      canvas.getContext('2d')!.drawImage(frame, 0, 0);
+    });
+  }, []);
+  useLayoutEffect(() => {
+    view.keep = () => {
+      if (!result || !rendered || error) return;
+      const frames = canvases.current.map(canvas => {
+        if (!canvas?.width || !canvas.height) return;
+        const copy = new OffscreenCanvas(canvas.width, canvas.height);
+        copy.getContext('2d')!.drawImage(canvas, 0, 0);
+        return copy;
+      });
+      const sizes = [diff.before, diff.after].map(version => version.bytes?.byteLength ?? (version.text?.length ?? 0) * 2);
+      view.kept = { diff, size: icon?.size, result, rendered, fit, frames, time: performance.now(),
+        bytes: frames.reduce((total, frame) => total + (frame ? frame.width * frame.height * 4 : 0), sizes[0] + sizes[1]) };
+    };
+    return () => { view.keep = undefined; };
+  });
+  // Scroll before the visible region is measured below.
+  useLayoutEffect(() => {
+    if (result) viewports.current.forEach(node => node?.scrollTo(view.left ?? 0, view.top ?? 0));
+  }, [result, view]);
 
   useLayoutEffect(() => {
     if (!result) return;
@@ -458,9 +525,6 @@ function ImageDiff({ diff, view, icon, fallback }: {
   }, [result]);
 
   useEffect(() => { Object.assign(view, { zoom, wipe }); }, [view, zoom, wipe]);
-  useEffect(() => {
-    if (result) viewports.current.forEach(node => node?.scrollTo(view.left ?? 0, view.top ?? 0));
-  }, [result, view]);
 
   useLayoutEffect(() => {
     if (mode !== 'wipe' || !rendered || rendered.mode !== 'wipe') return;
