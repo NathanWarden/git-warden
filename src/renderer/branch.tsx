@@ -30,7 +30,7 @@ export function useBranchBase(active: Snapshot | undefined) {
   return [chosen && active?.refs.includes(chosen) ? chosen : undefined, setBase] as const;
 }
 
-interface BranchState { repo: string; view?: BranchReview; error?: string }
+export interface BranchState { repo: string; view?: BranchReview; error?: string }
 
 export function useBranchReview(active: Snapshot | undefined, shown: boolean, base?: string, remote?: string, focus?: BranchFocus) {
   const [state, setState] = useState<BranchState>();
@@ -43,7 +43,14 @@ export function useBranchReview(active: Snapshot | undefined, shown: boolean, ba
       setState(previous => previous?.repo === repo && JSON.stringify(previous.view) === JSON.stringify(view) ? previous : { repo, view });
     }, failure => setState({ repo, error: message(failure) }));
   }, [key, shown]);
-  return state?.repo === repo ? state : undefined;
+  return [state?.repo === repo ? state : undefined, setState] as const;
+}
+
+/** A branch review to show again later, without the line it was opened at or an unchanged file that was added for it. */
+export function withoutFocus(state: BranchState | undefined): BranchState | undefined {
+  if (!state?.view?.review.focus) return state;
+  const { focus: _focus, ...review } = state.view.review;
+  return { ...state, view: { ...state.view, review: { ...review, changes: review.changes.filter(item => item.status !== '=') } } };
 }
 
 export function branchEmpty(state: BranchState | undefined): { title: string; detail?: string } {

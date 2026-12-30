@@ -72,6 +72,9 @@ interface SavedHistory {
   comparison?: [string, string]; query: string; searchMode: SearchMode;
 }
 
+interface LoadedReview { key: string; review: Review }
+export interface ShownHistory { history: Commit[]; loaded?: LoadedReview }
+
 export function useHistory(active: Snapshot | undefined, mode: string,
   setFind: Dispatch<SetStateAction<FindState>>, setError: (error: string) => void) {
   const api = window.warden;
@@ -81,7 +84,7 @@ export function useHistory(active: Snapshot | undefined, mode: string,
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyLimit, setHistoryLimit] = useState(150);
   const [commit, setCommit] = useState<Commit>();
-  const [review, setReview] = useState<Review>();
+  const [loaded, setLoaded] = useState<LoadedReview>();
   const [parentChoice, chooseParent] = useState<{ id?: string; index: number }>({ index: 0 });
   const parent = parentChoice.id === commit?.id ? parentChoice.index : 0;
   const setParent = (index: number) => chooseParent({ id: commit?.id, index });
@@ -89,17 +92,21 @@ export function useHistory(active: Snapshot | undefined, mode: string,
   const [query, setQuery] = useState('');
   const [searchMode, setSearchMode] = useState<SearchMode>('loaded');
   const [historyQuery, setHistoryQuery] = useState('');
-  function restoreHistory(saved?: SavedHistory) {
+  // The review belongs to these choices, so one for another commit or repository is never shown.
+  const reviewKey = JSON.stringify([repo, commit?.id, comparison, parent]);
+  const review = loaded?.key === reviewKey ? loaded.review : undefined;
+  /** `shown` is what the tab last displayed. It stays up while the same reads run again. */
+  function restoreHistory(saved?: SavedHistory, shown?: ShownHistory) {
     setHistoryPath(saved?.historyPath);
     setHistoryLimit(saved?.historyLimit ?? 150);
-    setHistory([]);
+    setHistory(shown?.history ?? []);
     setCommit(saved?.commit);
     chooseParent({ id: saved?.commit?.id, index: saved?.parent ?? 0 });
     setComparison(saved?.comparison);
     setQuery(saved?.query ?? '');
     setSearchMode(saved?.searchMode ?? 'loaded');
     setHistoryQuery(saved?.query.trim() ?? '');
-    setReview(undefined);
+    setLoaded(shown?.loaded);
   }
   const head = active?.head;
   useEffect(() => {
@@ -126,14 +133,16 @@ export function useHistory(active: Snapshot | undefined, mode: string,
   const commitId = commit?.id;
   useEffect(() => {
     if (!repo || !active || mode !== 'history') return;
-    if (!commitId && !comparison) { setReview(undefined); return; }
+    if (!commitId && !comparison) return;
     const target = comparison?.[1] ?? commitId!;
-    setReview(undefined);
-    return startRead(token => api.review(repo, target, comparison?.[0], parent, token), setReview,
-      failure => setError(message(failure)));
+    return startRead(token => api.review(repo, target, comparison?.[0], parent, token), review => {
+      // Keep the same review while nothing changed, so its previews stay.
+      setLoaded(previous => previous?.key === reviewKey && JSON.stringify(previous.review) === JSON.stringify(review)
+        ? previous : { key: reviewKey, review });
+    }, failure => { setLoaded(undefined); setError(message(failure)); });
   }, [repo, Boolean(active), mode, commitId, parent, comparison]);
 
   return { history, historyLoading, historyPath, setHistoryPath, historyLimit, setHistoryLimit,
     query, setQuery, searchMode, setSearchMode, commit, commitId, setCommit, parent, setParent,
-    comparison, setComparison, review, restoreHistory };
+    comparison, setComparison, review, restoreHistory, shownHistory: { history, loaded } };
 }

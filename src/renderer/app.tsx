@@ -1,6 +1,7 @@
 import { FileFilter, fileKey, FileList, isWorktreeFile, matchesFileFilter, useFileSelection } from './files';
 import type { FileAction } from './files';
 import { HistoryList, useHistory } from './history';
+import type { ShownHistory } from './history';
 import { message } from './message';
 import { startRead } from './read';
 import { coordinateRefresh, RecentViews, sameDiff } from './refresh';
@@ -28,14 +29,15 @@ import { AgentBar, AgentButtons, AgentMenu, AgentStatus, conflictInputs, editsFi
 import { useAgentRuns } from './agent-runs';
 import { BlastPanel, ReviewTabs } from './blast';
 import { useBlastRadius } from './use-blast';
-import { BranchHeader, branchEmpty, useBranchBase, useBranchReview } from './branch';
+import { BranchHeader, branchEmpty, useBranchBase, useBranchReview, withoutFocus } from './branch';
+import type { BranchState } from './branch';
 import { closedFind, FindBar, HighlightProvider, Marked } from './find';
 import type { FindState } from './find';
 import { compile, conflictSegments, diffSegments, findMatches } from '../search';
 import type { Segment } from '../search';
 import type { RepositoryTab } from './tabs';
-import { HistoryDiff, useHistoryDiff } from './history-diff';
-import type { HistoryNavigation, ReadingPosition } from './history-diff';
+import { HistoryDiff, keepPreviews, useHistoryDiff } from './history-diff';
+import type { HistoryNavigation, KeptPreviews, ReadingPosition } from './history-diff';
 import './style.css';
 
 declare global { interface Window { warden: Warden } }
@@ -307,6 +309,9 @@ function useMenuDismissal() {
 }
 
 interface ShownDiff { key: string; diff: Diff }
+interface ShownTab {
+  snapshot: Snapshot; diff?: ShownDiff; history: ShownHistory; branch?: BranchState; previews?: KeptPreviews;
+}
 
 function App() {
   useMenuDismissal();
@@ -347,7 +352,7 @@ function App() {
   const { fileSelection, setFileSelection, movedFiles, selectFile, reconcile } = useFileSelection();
   const { history, historyLoading, historyPath, setHistoryPath, historyLimit, setHistoryLimit,
     query, setQuery, searchMode, setSearchMode, commit, commitId, setCommit, parent, setParent,
-    comparison, setComparison, review: historyReview, restoreHistory } = useHistory(active, mode, setFind, setError);
+    comparison, setComparison, review: historyReview, restoreHistory, shownHistory } = useHistory(active, mode, setFind, setError);
   // The Branch and History tabs both review committed changes in one continuous diff.
   const reviewing = mode !== 'changes';
   const [branchBase, setBranchBase] = useBranchBase(active);
@@ -357,7 +362,7 @@ function App() {
   const baseRemote = active?.remotes.some(item => item.name === chosenRemote) ? chosenRemote : undefined;
   const [focus, setFocus] = useState<BranchFocus>();
   const [requestedView, setRequestedView] = useState<NonNullable<Requested['view']> & { repo: string }>();
-  const branchReview = useBranchReview(active, mode === 'branch', branchBase, branchBase ? undefined : baseRemote, focus);
+  const [branchReview, restoreBranch] = useBranchReview(active, mode === 'branch', branchBase, branchBase ? undefined : baseRemote, focus);
   const review = mode === 'branch' ? branchReview?.view?.review : historyReview;
   const [findQuery, setFindQuery] = useState('');
   /** The text in the file list's own filter. Unset while the filter is closed. */
@@ -379,8 +384,9 @@ function App() {
   const view = { mode, selected, fileSelection, historyPath, historyLimit, commit, parent, comparison, query, searchMode, find, fileQuery, amend, head: snapshot?.head };
   const views = useRef(new RecentViews<typeof view>());
   /** What each background tab last showed. Drawn on return while a refresh runs, so switching tabs does not flash a loading message. */
-  const lastShown = useRef(new Map<string, { snapshot: Snapshot; diff?: ShownDiff }>());
+  const lastShown = useRef(new Map<string, ShownTab>());
   const [restoredDiff, setRestoredDiff] = useState<ShownDiff>();
+  const [keptPreviews, setKeptPreviews] = useState<KeptPreviews>();
   const pendingSnapshot = useRef<Snapshot>(undefined);
   const request = useRef(0);
   const running = useRef(false);
@@ -396,7 +402,9 @@ function App() {
     setMode(saved?.mode ?? 'changes');
     setSelected(saved?.selected);
     setFileSelection(saved?.fileSelection ?? { keys: new Set(), version: 0 });
-    restoreHistory(saved);
+    restoreHistory(saved, shown?.history);
+    restoreBranch(shown?.branch);
+    setKeptPreviews(shown?.previews);
     setFind(saved?.find ?? closedFind);
     setFindQuery(saved?.find?.query ?? '');
     setFileQuery(saved?.fileQuery);
@@ -543,7 +551,7 @@ function App() {
   }, [historyHeader, comparison, commit, messageBody, findQuery, find.caseSensitive, find.regex]);
   const descriptionShown = Boolean(messageBody) && (showDescription || (find.open && headerMatches.segments.has('message')));
   const { source, scan, pending } = useHistoryDiff(repo, reviewing ? review : undefined, namedChanges,
-    { ...findOptions, query: find.open ? findQuery : '' }, headerMatches);
+    { ...findOptions, query: find.open ? findQuery : '' }, headerMatches, keptPreviews);
   const fileFilter = find.open && find.filterFiles && Boolean(findQuery) && !compile(findOptions).error;
   const searchComparison = reviewing ? review?.comparison : undefined;
   const fileSearchContext = JSON.stringify([repo, mode, searchComparison ?? null]);
@@ -744,6 +752,7 @@ function App() {
       // Only text is kept, because image and audio previews can be large. A tab that is closing keeps nothing.
       if (next.tabs.some(tab => tab.repository?.id === repo)) lastShown.current.set(identity, {
         snapshot: active, diff: shownDiff?.kind === 'text' && !reviewing ? { key: diffKey, diff: shownDiff } : undefined,
+        history: shownHistory, branch: withoutFocus(branchReview), previews: keepPreviews(source),
       });
     }
     updateSession(next);

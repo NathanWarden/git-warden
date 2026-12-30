@@ -1185,7 +1185,7 @@ async function main() {
   const nextFrame = async name => {
     await selectTab(name);
     return run(`new Promise(resolve => requestAnimationFrame(() => resolve({
-      loading: [...document.querySelectorAll('.empty h2')].map(item => item.textContent).filter(text => text.startsWith('Loading')),
+      loading: [...document.querySelectorAll('.empty h2, .sidebar-empty')].map(item => item.textContent).filter(text => text.startsWith('Loading')),
       files: [...document.querySelectorAll('.sidebar .file-row strong')].map(item => item.textContent),
       diff: document.querySelector('.text-diff')?.textContent ?? '',
     })))`);
@@ -1494,8 +1494,33 @@ async function main() {
     base.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await watch("document.querySelector('.branch-header .description-toggle')?.textContent === '2 commits'", 'automatic base');
+  // Branch and History reviews also come back in the next frame, at the same place.
+  const returnsAtOnce = async label => {
+    const shown = `(() => {
+      const pane = document.querySelector('.history-diffs'), box = pane.getBoundingClientRect();
+      return { top: Math.round(pane.scrollTop), rows: document.querySelectorAll('.commit-row').length,
+        files: [...pane.querySelectorAll('.history-file')].filter(file => {
+          const { top, bottom } = file.getBoundingClientRect();
+          return bottom > box.top && top < box.bottom;
+        }).map(file => file.dataset.path + (file.querySelector('.text-diff, table') ? '' : ' loading')) };
+    })()`;
+    await watch(`(() => { const { files } = ${shown}; return files.length && !files.some(file => file.endsWith('loading')); })()`, label + ' drawn');
+    const before = await run(shown);
+    await selectTab(missingName);
+    await watch("document.querySelector('.view-tabs button')?.getAttribute('aria-pressed') === 'true'", 'other tab');
+    assert.deepEqual((await nextFrame(activeName)).loading, [], label + ' returns without loading');
+    assert.deepEqual(await run(shown), before, label + ' keeps its place');
+    return before;
+  };
+  assert.deepEqual((await returnsAtOnce('Branch')).files, ['long.txt']);
   await run("document.querySelector('.branch-header .description-toggle').click()");
   await watch("document.querySelectorAll('.commit-row').length >= 3", 'commits in History');
+  await run("[...document.querySelectorAll('.commit-row')].find(row => row.textContent.includes('Add long files')).click()");
+  await watch("document.querySelectorAll('.history-file').length && document.querySelector('.history-header h2').textContent === 'Add long files'", 'commit with two files');
+  await run("(() => { const files = document.querySelector('.history-files'); files.value = files.options[1].value; files.dispatchEvent(new Event('change', { bubbles: true })); })()");
+  await watch("document.querySelector('.history-file[data-path=\"other.txt\"] table') && document.querySelector('.history-diffs').scrollTop > 0", 'second file');
+  await run("document.querySelector('.history-diffs').scrollTop -= 200");
+  assert.deepEqual((await returnsAtOnce('History')).files, ['long.txt', 'other.txt']);
   await run("[...document.querySelectorAll('.view-tabs button')].find(button => button.textContent.includes('Branch')).click()");
   await openFromCommand(activeFolder, 'main');
   await watch("document.querySelector('.review-panel .empty')?.textContent.includes('main is the main branch')", 'main has no branch changes');

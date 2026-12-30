@@ -18,13 +18,19 @@ interface Scan {
   done: number;
 }
 
+/** The text previews of a review, kept while its tab is in the background. Comparisons name commits, so they never go stale. */
+export interface KeptPreviews { repo: string; comparison: string; files: Map<string, Preview> }
+
 /** `changes` holds the files of `review` to search. Keep its identity while they are unchanged. */
-export function useHistoryDiff(repo: string | undefined, review: Review | undefined, changes: Change[], options: FindOptions, header: FindResult) {
+export function useHistoryDiff(repo: string | undefined, review: Review | undefined, changes: Change[], options: FindOptions, header: FindResult, kept?: KeptPreviews) {
   // Share in-flight requests between the viewport and Find. Only mounted files retain previews.
   const source = useMemo(() => {
     if (!repo || !review) return;
     const pending = new Map<string, Promise<Preview>>();
     const visible = new Map<string, Preview>();
+    const restored = kept?.repo === repo && kept.comparison === JSON.stringify(review.comparison) ? kept.files : undefined;
+    // A review opened at a line reads that file again, because a kept preview may leave the line out.
+    const preview = (path: string) => visible.get(path) ?? (path === review.focus?.path ? undefined : restored?.get(path));
     const tokens = new Map<string, string>();
     // A fast scroll can replace the viewport queue before earlier Git reads finish.
     const load = async (change: Change, canceled: () => boolean): Promise<Preview> => {
@@ -32,7 +38,7 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
         await Promise.race(pending.values());
         if (canceled()) return {};
       }
-      const cached = visible.get(change.path);
+      const cached = preview(change.path);
       if (cached) return cached;
       const existing = pending.get(change.path);
       if (existing) return existing;
@@ -45,7 +51,7 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
       pending.set(change.path, request);
       return request;
     };
-    return { repo, comparison: review.comparison, load, visible, tokens, changes: review.changes, focus: review.focus };
+    return { repo, comparison: review.comparison, load, visible, preview, tokens, changes: review.changes, focus: review.focus };
   }, [repo, review]);
 
   useEffect(() => () => {
@@ -106,10 +112,23 @@ export function useHistoryDiff(repo: string | undefined, review: Review | undefi
   return { source, scan, pending };
 }
 
+/** Only text is kept, because image and audio previews can be large. */
+export function keepPreviews(source: Source | undefined): KeptPreviews | undefined {
+  if (!source) return;
+  const files = new Map<string, Preview>();
+  for (const { path } of source.changes) {
+    const preview = source.preview(path);
+    if (preview?.diff?.kind === 'text') files.set(path, preview);
+  }
+  return { repo: source.repo, comparison: JSON.stringify(source.comparison), files };
+}
+
 type Source = NonNullable<ReturnType<typeof useHistoryDiff>['source']>;
 export interface HistoryNavigation { jump: (path: string) => void }
 export interface ReadingPosition { path: string; offset: number }
 const estimate = 220;
+/** The last pane height, so a review that opens again draws enough files in its first frame. */
+let lastViewport = 600;
 const noop = () => {};
 const defaultView: ImageView = { wipe: 50 };
 
@@ -148,7 +167,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
   // The scroll position last seen, and the layout it was measured against.
   const placed = useRef<{ y: number; changes: Change[]; offsets: number[] }>(undefined);
   const [version, resize] = useState(0);
-  const [viewport, setViewport] = useState(600);
+  const [viewport, setViewport] = useState(lastViewport);
   const [loaded, redraw] = useState(0);
   const [anchor, setAnchor] = useState(() => ({ ...position }));
   const index = useMemo(() => Math.max(0, changes.findIndex(item => item.path === anchor.path)), [changes, anchor.path]);
@@ -181,7 +200,8 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
       // Keep the last viewport height while Blast radius hides the diff.
       // A zero height removes the space needed to jump to the final file.
       if (!node.clientHeight) return;
-      setViewport(node.clientHeight);
+      lastViewport = node.clientHeight;
+      setViewport(lastViewport);
       resize(value => value + 1);
     });
     observer.observe(node);
@@ -250,7 +270,7 @@ export function HistoryDiff({ source, changes, position, select, navigation, tex
       const matches = scan?.files.get(item.path);
       const local = matches ? active - matches.first : -1;
       const key = viewKey(item.path);
-      const preview = source.visible.get(item.path);
+      const preview = source.preview(item.path);
       if ((preview?.diff?.kind === 'image' || preview?.diff?.svg) && !views.has(key)) views.set(key, { ...defaultView });
       const view = views.get(key) ?? defaultView;
       return <FileSection key={item.path} change={item} preview={preview} height={heights.current.get(item.path) ?? estimate}
